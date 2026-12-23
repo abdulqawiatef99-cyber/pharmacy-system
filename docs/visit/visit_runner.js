@@ -582,7 +582,7 @@
       if (shift.sales_count !== undefined) eq("D-shift-count", shift.sales_count, 3, "invoices in the shift", false);
       if (shift.status === "closed") {
         // The close screen counts notes and coins and the smallest coin is 0.25, so 170.66 cannot be counted:
-        // the script closes at 170.50 with a note, a shortage of exactly 0.16 (a close posted with the exact
+        // the script closes at 170.50, short of it by exactly 0.16 (a close posted with the exact
         // amount gives 0). Any other difference is a real one.
         const ok = shift.difference === 0 || (shift.counted_cash === 17050 && shift.difference === -16);
         rows.push(row("D-close", ok ? "PASS" : "FAIL",

@@ -4999,7 +4999,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
-        from ..sales.cash import DENOMINATIONS
+        from ..sales.cash import DENOMINATIONS, difference_word, small_difference
         ctx = ctx_of(req)
         r = CashDrawer(db).report(ctx, req.path_params["id"])
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
@@ -5031,7 +5031,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{difference_word(diff)}</td><td>{m(abs(diff or 0))}</td></tr>")
         # delivery cash recorded in this shift by mistake and corrected to credit after its close: the figures
         # above are final, this line says how much of the difference is no real shortage
         res += "".join(f"<tr><td><small>من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل</small></td>"
@@ -5069,7 +5069,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     f"<tr class='t'><td>المحوَّل إلى الخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
                     f"{short}</table>")
         hint = ""
-        if r["status"] == "closed" and diff:
+        if r["status"] == "closed" and diff and not small_difference(diff):
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>إغلاق الشيفت</title>
