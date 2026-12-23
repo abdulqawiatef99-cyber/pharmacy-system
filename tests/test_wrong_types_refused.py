@@ -50,7 +50,10 @@ class TestWrongTypes(APICase):
             self.assertEqual((r.status_code, r.json()["error"]["message"]), (422, msg("api.body_invalid")), word)
 
     def test_a_number_too_long_and_a_day_off_the_calendar(self):
-        self.assertEqual(self.send("PUT", "/api/settings/rounding", {"step": "9" * 5000}).json()["error"]["message"], msg("rounding.mode_invalid"))
+        self.assertEqual(self.send("PUT", "/api/settings/rounding", {"step": "50"}).json()["step"], 50)
+        for step in ("9" * 5000, "0" * 20 + "25", 10 ** 30):                # refused whole: cut, the second one would be 0
+            self.assertEqual(self.send("PUT", "/api/settings/rounding", {"step": step}).json()["error"]["message"], msg("rounding.mode_invalid"))
+        self.assertEqual(self.c.get("/api/settings/rounding", headers=H).json()["step"], 50)
         r = self.send("POST", "/api/reports/hikma-claim/issue", {"branch": "x", "from": "2026-11-01", "to": "9999-12-31"})
         self.assertEqual((r.status_code, r.json()["error"]["message"]), (422, msg("api.address_unreadable")))
 

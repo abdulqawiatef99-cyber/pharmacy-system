@@ -1631,7 +1631,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
                 raise ValidationFailed(msg("rounding.limit_invalid"))      # nothing saved
             if "step" in b:
-                rnd.set_step(db, ctx, str(b["step"])[:20] if isinstance(b["step"], str) else b["step"])
+                rnd.set_step(db, ctx, b["step"] if len(str(b["step"])) <= 20 else -1)      # no step is that long: refused, never cut
             if "manual_limit" in b:
                 rnd.set_manual_limit(db, ctx, b.get("manual_limit"))
             return J({"step": rnd.step(db, ctx.org_id), "manual_limit": rnd.manual_limit(db, ctx.org_id)})
