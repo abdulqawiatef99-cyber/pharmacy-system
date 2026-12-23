@@ -55,9 +55,11 @@ const { chromium } = require('playwright');
   await tab(0);                                  // back to the credit invoice
   out.first_back = await method();
   out.first_done = await complete();             // the sale is saved from here
-  await p.waitForFunction(() => document.querySelectorAll('[data-tab]').length === 1);
-  await p.waitForSelector('#posSide [data-m]');
-  out.after_first = await method();              // the remaining invoice is the card one
+  // the invoice that waits stays in its tab, beside a new empty one (it used to come back by itself, and the next
+  // customer's box went on it, 23/12/2026): he presses it, and it is the card one
+  await p.waitForFunction(() => { const t = document.querySelectorAll('[data-tab]'); return t.length === 2 && t[1].classList.contains('on'); });
+  await tab(0);
+  out.after_first = await method();
   out.second_done = await complete();
   console.log(JSON.stringify(out));
   await b.close();

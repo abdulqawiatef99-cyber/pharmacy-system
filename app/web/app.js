@@ -10199,6 +10199,7 @@ const draftHere = (tabs) => {
 const keepDraftHere = () => { try { localStorage.setItem(`posLast:${ME.user.id}`, SALE.id); } catch { /* not kept here */ } };
 async function openDraft(id) {
   SALE = id ? await api(`/api/sales/${id}`, { works: true }) : await api("/api/sales", { method: "POST", body: {} });
+  POS.saving = POS.refused = null;               // a change refused on one invoice never holds the press of another
   keepDraftHere();
   POS.details = false;                           // the payment is not reset: it stays with the invoice (POS_PAY)
 }
@@ -11308,7 +11309,7 @@ function bindCartRows(fresh) {
     const l = line(box.dataset.qline);
     const save = (back) => {
       const q = mixedQty(box.querySelector("[data-qp]").value, box.querySelector("[data-qu]").value, l.item.pack_size);
-      if (q == null) { POS.saving = Promise.resolve(false); toast("الكمية غير صحيحة: اكتب عدد العلب وعدد الشرايط أرقام صحيحة", true); renderCart(); }
+      if (q == null) { POS.saving = Promise.resolve(false); toast(POS.refused = "الكمية غير صحيحة: اكتب عدد العلب وعدد الشرايط أرقام صحيحة", true); renderCart(); }
       else if (q !== l.qty_base) patchLine(l.id, { qty_base: q }).then(() => back && $("#posQ")?.focus());
       else if (back) $("#posQ")?.focus();
     };
@@ -11333,8 +11334,10 @@ function bindCartRows(fresh) {
   // whole number changes nothing and says so; the server still refuses beyond stock.
   made("[data-qty]").forEach((inp) => {
     const l = line(inp.dataset.qty);
+    let sent = null;
     const save = async () => {
-      if (POS.redrawing || !inp.isConnected) return;
+      if (POS.redrawing || !inp.isConnected || inp.value === sent) return;
+      sent = inp.value;                      // once for each number, though the field tells of it twice (below)
       const q = typedLineQty(inp.value);
       if (q == null) {                       // never saved: the field goes back to the number the line holds
         POS.saving = Promise.resolve(false);                  // an invalid quantity stops F9 too, as the box and strip pair does
@@ -11345,8 +11348,13 @@ function bindCartRows(fresh) {
       if (q === 0) return dropLine(l);
       await patchLine(l.id, { qty_base: q });
     };
+    // The browser tells of a change only for what was typed into this very field. A number put back into a field that was drawn
+    // again (another line's answer came while he was typing here) was shown and never saved, and the sale went out at the old
+    // quantity (review of 958, 23/12/2026): so leaving the field saves by itself.
+    inp.addEventListener("input", () => { sent = null; });
     inp.addEventListener("focus", () => inp.select());
     inp.addEventListener("change", save);
+    inp.addEventListener("blur", save);
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); inp.blur(); $("#posQ")?.focus(); } });
   });
   // One change, not two: a number typed and + / − pressed straight away (the field never left) is saved by the
@@ -11373,7 +11381,7 @@ function bindCartRows(fresh) {
   // UX-27 PR2: typing in one field fills the other; the typed one is what is saved (and remembered)
   const sendDisc = (id, mode, text) => {
     const body = discBody(mode, text);
-    if (!body) { POS.saving = Promise.resolve(false); return toast(mode === "egp" ? "مبلغ الخصم غير صحيح" : "نسبة الخصم غير صحيحة", true); }
+    if (!body) { POS.saving = Promise.resolve(false); return toast(POS.refused = mode === "egp" ? "مبلغ الخصم غير صحيح" : "نسبة الخصم غير صحيحة", true); }
     return patchLine(id, body).then((ok) => { if (ok) setDiscMode(mode); return ok; });
   };
   [["damt", "egp", "disc"], ["disc", "pct", "damt"]].forEach(([key, mode, other]) => {
@@ -11675,7 +11683,7 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
     const typed = discBody(mode, $(mode === "egp" ? "#posInvAmt" : "#posInvDisc").value);
     if (!typed) {
       POS.saving = Promise.resolve(false);          // an invalid discount stops F9 too (Codex #400)
-      return toast("الخصم غير صحيح", true);
+      return toast(POS.refused = "الخصم غير صحيح", true);
     }
     const body = mode === "egp" ? { amount: typed.discount_amount } : { bp: typed.discount_bp };
     POS.saving = (async () => {          // complete() waits for it; false = not saved, the sale waits (Codex #400)
