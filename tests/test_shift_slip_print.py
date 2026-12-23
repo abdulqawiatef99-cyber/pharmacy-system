@@ -67,8 +67,8 @@ class TestTheSlipPrintsLikeEveryOtherPaper(SlipCase):
         from app.sales import cash as cash_mod
         r = cash_mod.slip_figures(self.db, self.ctx, sid)
         t = text(docs.slip_rows(r["org"], r, rs.get(self.db, self.ctx.org_id)))
-        for part in ("إيصال تسليم خزينة", "رصيد البداية (الفكة)", "اللي اتعده في الخزينة",
-                     "الفكة اللي فضلت للشيفت الجاي", "اللي بيتسلّم", "الاسم والتوقيع", "100.00", "50.00"):
+        for part in ("إيصال تسليم خزينة", "رصيد البداية (الفكة)", "ما عُدّ في الخزينة",
+                     "الفكة المتروكة للشيفت التالي", "المبلغ المسلَّم", "الاسم والتوقيع", "100.00", "50.00"):
             self.assertIn(part, t, part)
         for hidden in ("المتوقع", "الفرق", "عجز", "المعدود"):     # a blind count stays blind on paper too
             self.assertNotIn(hidden, t, hidden)

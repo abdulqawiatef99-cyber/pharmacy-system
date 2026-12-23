@@ -117,7 +117,7 @@ class TestApi(PlanCase):
                                                        "float_left": 30000, "handover": False})
         self.call("GET", f"/api/cash/shifts/{r['id']}/hunt")
         page = self.c.get(f"/shift-report/{r['id']}", headers={"X-Requested-With": "pharm"}).text
-        for text in ("فتح الدرج من غير بيع", "توقيع الكاشير", "اتحوّل للخزينة الرئيسية", "مدة الشيفت", "100 × 3"):
+        for text in ("فتح الدرج من غير بيع", "توقيع الكاشير", "المحوَّل إلى الخزينة الرئيسية", "مدة الشيفت", "100 × 3"):
             self.assertIn(text, page)
         self.assertNotIn("يدويًا", page)
 

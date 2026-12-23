@@ -337,8 +337,13 @@ tr.has-err > td { background: var(--err-bg) !important; }
 #toast.error::before { content: "✕ "; font-weight: 700; }
 .muted { font-size: 0.875rem; }
 a { color: var(--brand); }
-[data-theme="dark"] a:not(.topbar a):not(.alertbar) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
+/* a link the pointer rests on is without its address for that while (app.js, quietLinks): what the browser gives a link
+   by itself. No weight of its own, so every rule that draws a link otherwise still wins */
+:where(a[data-quiet]) { text-decoration: underline; cursor: pointer; }
+[data-theme="dark"] a:not(.topbar a):not(.alertbar):not(:where(.btn, .stock-alert)) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
    warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
+/* the dark look's red is a light one: what is written on it is dark (white was 2.0 to 1) */
+[data-theme="dark"] :is(.btn.danger, .stock-alert, #toast.error, .bell .badge) { color: #2a0d0a; }
 .search-hint { margin: 6px 0; }
 .iname-ar { display: block; color: var(--muted); font-size: 0.875rem; font-weight: 400; }
 /* appearance settings */
@@ -471,6 +476,7 @@ input.narrow { width: 104px; }
 th.big { font-size: 1.5rem; }
 .result { font-size: 1.6rem; font-weight: 700; padding: 14px 18px; border-radius: 12px; }
 
+.t-ok { color: var(--ok); } .t-warn { color: var(--warn); } .t-err { color: var(--err); }      /* a sentence of its own too, not a total only */
 .totals .t-ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .totals .t-warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .totals .t-err { background: var(--err-bg); color: var(--err); border-color: currentColor; }
@@ -673,7 +679,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 }
 .invoice-side-scroll { overflow: auto; overscroll-behavior: contain; min-block-size: 0; padding: 10px; }
 .invoice-actions { flex: none; padding: 8px 10px; border-block-start: 1px solid var(--line); }
-.invoice-lines { overflow: auto; overscroll-behavior: contain; scroll-padding-block-start: 2rem; }
+.invoice-lines { overflow: auto; overscroll-behavior: contain; scroll-padding-block-start: 2rem;
+  isolation: isolate; overflow-anchor: none; }      /* typing beside a long invoice does not paint its lines again; its place moves only when it is moved */
 .invoice-lines th { z-index: 1; }
 
 .pos-work { display: flex; flex-direction: column; gap: 6px; max-block-size: max(360px, var(--invoice-space)); }
@@ -1183,7 +1190,7 @@ body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
     body[data-estock] #posCart .cart { min-inline-size: 720px; }
     body[data-estock] #posCart .line-stock { display: none; }              /* the stock has its own column here */
     /* Only the ten-column cart shows Balance; separate it from Before discount in both screen directions. */
-    body[data-estock] #posCart .cart:has(thead th:nth-child(10)) :is(th, td):nth-child(7) {
+    body[data-estock] #posCart .cart.ten-columns :is(th, td):nth-child(7) {
       border-inline-start: 2px solid var(--muted);
     }
   }
