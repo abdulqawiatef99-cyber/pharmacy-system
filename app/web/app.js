@@ -11101,6 +11101,7 @@ function drawPos(tabs) {
       if (await withBusy(button, () => packFix(item.id, null, packAsk(item))) && q.isConnected) await search(false, true);
     }));
     $("#posRes").querySelectorAll("[data-alt]").forEach((b) => b.addEventListener("click", () => altPanel(res[+b.dataset.alt].id, $("#posRes"), addItem)));
+    $("#posRes").style.setProperty("--res-top", `${Math.round($("#posRes").getBoundingClientRect().top)}px`);      // down to the edge of the screen from where it stands (app.css)
     pick = onEnter; walked = false; markPick();
     if (live) q.dataset.searched = v;                                   // Enter now adds the first result shown
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
@@ -11306,7 +11307,9 @@ function posMark(reveal = true) {
   const rows = [...document.querySelectorAll("#posCart tbody tr")].filter((r) => !r.querySelector("td[colspan]"));
   if (POS_SEL >= rows.length) POS_SEL = rows.length - 1;
   POS_SEL_ID = POS_SEL < 0 ? null : posRowId(rows[POS_SEL]);
-  rows.forEach((r, i) => r.classList.toggle("sel", i === POS_SEL));
+  // the strip under the rows speaks of the line he is on, or of the last one added (app.css: .line-more)
+  const last = SALE?.lines.reduce((a, l) => (!a || l.line_no > a.line_no ? l : a), null)?.id, said = POS_SEL >= 0 ? rows[POS_SEL] : rows.find((r) => posRowId(r) === last);
+  rows.forEach((r, i) => { r.classList.toggle("sel", i === POS_SEL); r.classList.toggle("in-strip", r === said); });
   syncEstockSaleActions();
   if (POS_SEL >= 0 && reveal) revealCartRow(rows[POS_SEL]);
 }
@@ -11692,7 +11695,7 @@ const canPrice = () => ME.permissions.includes("sales.price") && SALE?.stock_own
 function linePriceCell(l, text) {
   const was = l.price_set == null ? "" : `<div class="muted small price-was"><span>المسجل</span> <s>${l.price_was == null ? "—" : money(l.price_was)}</s></div>`;
   if (!canPrice()) return text + was;
-  return `<button type="button" class="pricepick ${was ? "changed" : ""}" data-price-pick="${esc(l.id)}" title="اضغط لتغيير السعر في هذه الفاتورة وحدها">${text || "—"}</button>${was}`;
+  return `<button type="button" class="pricepick ${was ? "changed" : ""}" data-price-pick="${esc(l.id)}" title="اضغط لتغيير السعر في هذه الفاتورة وحدها">${text || "—"}</button> ${was}`;
 }
 function priceDialog(l) {
   const sid = SALE.id, it = l.item, unit = it.pack_size > 1 ? packName(it) : unitName(it);
@@ -11880,25 +11883,26 @@ function renderCart(findings = null) {
     ${dn.length ? `<div class="badge b-err dnotes reg-strip" role="alert">${dn.map((n) => `⛔ <b>${esc(n.item || n.ingredient)}</b>${n.group ? ` (${esc(n.group)})` : ""}: ${esc(n.injectable_banned ? "حقن ممنوع صرفها من الصيدلية" : n.rules.join(" · "))}${n.source ? ` <span class="small">(${esc(n.source)})</span>` : ""}`).join("<br>")}</div>` : ""}
     ${s.lines.length > 1 ? `<p class="muted small">${s.line_order === "entry" ? "الأصناف بترتيب إدخالها" : "الأصناف مرتبة أبجديًا A→Z (أسرع في التحضير)"} — آخر صنف مُضاف عليه علامة ★ ورقم كل صنف هو ترتيب إدخاله</p>` : ""}
     <div class="tablewrap invoice-lines" tabindex="0" role="region" aria-label="أصناف فاتورة البيع"><table class="cart">
-      <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
+      <thead><tr><th title="${s.line_order === "entry" ? "الأصناف بترتيب إدخالها" : "الأصناف مرتبة أبجديًا A→Z (أسرع في التحضير)"}">الصنف</th><th>الكمية</th><th>السعر</th><th>الصلاحية</th><th>خصم</th><th>الإجمالي</th><th><span class="sr">حذف</span></th></tr></thead>
       <tbody>${s.lines.length ? "" : `<tr><td colspan="7" class="muted c-empty">امسح أول صنف</td></tr>`}</tbody>
     </table></div>`;
-  const row = (l) => `<tr class="${l.problem ? "has-err" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
-        <td class="c-name"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-name-card="${esc(l.id)}">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
-          ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
-          ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}
-          ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
+  const row = (l) => `<tr class="${l.problem ? "has-err" : ""} ${l.last_month ? "last-month" : ""} ${packAsk(l.item) && canFixPack() ? "asks" : ""} ${l.item.mark ? `m-${l.item.mark}` : ""} ${l.line_no === lastNo && s.lines.length > 1 ? "just-added" : ""}">
+        <td class="c-name"><div class="nline"><span class="lno" title="ترتيب الإدخال">${l.line_no === lastNo && s.lines.length > 1 ? "★" : ""}${l.line_no}</span> <span class="name-line" data-name-card="${esc(l.id)}">${lineDiscount(l)}<b>${itemHtml({ name_en: l.item.name_en, name_ar: l.item.name_ar })}</b></span> ${markChip(l.item.mark)}
+          ${l.item.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${l.item.hide_on_receipt ? `<span class="badge" title="لن يظهر اسمه في الإيصال">🙈</span>` : ""}${l.item.rx_required ? `<span class="badge b-err" title="يُصرف بوصفة طبية فقط">📋 وصفة طبية</span>` : ""}${l.item.misuse_risk ? `<span class="badge b-warn" title="يُساء استخدامه">⚠ سوء استخدام</span>` : ""}${l.item.sale_note ? `<span class="badge b-info row-note" title="${esc(l.item.sale_note)}">📝 ${esc(l.item.sale_note.slice(0, 30))}</span>` : ""}
+          ${l.problem ? `<span class="badge b-err refusal">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}${l.last_month ? `<span class="badge b-warn refusal" role="note">آخر شهر في صلاحيته: عرّف العميل</span>` : ""}</div>
+          <div class="line-more" data-of="${l.line_no} · ${esc(upperEn(l.item.name_en || l.item.name_ar || ""))}">${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
+          ${PREFS.names === "both" && l.item.name_en && l.item.name_ar ? `<bdi class="strip-only">${esc(l.item.name_ar)}</bdi>` : ""}
+          ${l.item.sale_note ? `<span class="badge b-info strip-only">📝 ${esc(l.item.sale_note)}</span>` : ""}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
-          ${l.last_month ? `<div class="badge b-warn small" role="note">آخر شهر في صلاحيته: عرّف العميل</div>` : ""}
-          ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
-        <td class="c-qty"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
+          ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</div></td>
+        <td class="c-qty"><div class="qcell ${l.item.pack_size > 1 && !l.item.is_service ? "packed" : ""}"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
             ? `<b>${qtyText(l.qty_base, l.item)}</b>`
             : `<input class="qn qtyin" data-qty="${esc(l.id)}" data-was="${l.qty_base}" inputmode="numeric" autocomplete="off" placeholder="كمية" value="${l.qty_base}" aria-label="الكمية (${esc(unitName(l.item))})"> <span class="qtyu">${esc(unitName(l.item))}</span>`}<button class="btn small secondary" data-plus="${esc(l.id)}" aria-label="زيادة">+</button></div>
           ${l.item.pack_size > 1 && !l.item.is_service ? `<div class="qty mix" data-qline="${esc(l.id)}" data-was="${l.qty_base}">
             <input class="qn" data-qp="${esc(l.id)}" inputmode="numeric" autocomplete="off" placeholder="0" value="${Math.floor(l.qty_base / l.item.pack_size)}" aria-label="${esc(packName(l.item))}"> <span>${esc(packName(l.item))}</span> +
-            <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" placeholder="0" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}
+            <input class="qn" data-qu="${esc(l.id)}" inputmode="numeric" autocomplete="off" placeholder="0" value="${l.qty_base % l.item.pack_size}" aria-label="${esc(unitName(l.item))}"> <span>${esc(unitName(l.item))}</span></div>` : ""}</div>
           ${packAsk(l.item) && canFixPack()
             ? `<button type="button" class="btn small secondary" data-cart-pack="${esc(l.id)}">${PACK_QUESTIONS[packAsk(l.item)][0]}</button>` : ""}</td>
         <td class="num c-price">${linePrice(l)}</td>

@@ -276,7 +276,7 @@ class TestTheSaleScreenOnAPhone(APICase):
         self.assertEqual(o["barOnRows"], 0, o)
         self.assertFalse(o["book"]["inTabs"], o["book"])
         self.assertNotIn("pos-book-tab", o["book"]["chip"], o["book"])
-        self.assertEqual(o["cardButtons"], 3, o)
+        self.assertEqual(o["cardButtons"], 1, "in the strip, for the line he is on (owner 23/12/2026: one text row for each item)")
         self.assertEqual((o["opened"], o["nameTitle"]), (0, ""), "a click on a name opens nothing on the counter")
         phone = self.out["phone"]
         self.assertTrue(phone["book"]["inTabs"], phone["book"])

@@ -798,6 +798,66 @@ th[data-sort]::after { content: " " attr(data-dir); }
    and it is the first thing on the row, so the pane edge never cuts it (review on PR657) */
 #posCart .name-line .line-disc { margin-inline-end: 6px; }
 #posCart > p { flex: none; margin: 0 0 4px; font-size: var(--table-small); }
+#posCart :is(.nline, .line-more, .qcell) { display: contents; }
+#posCart .strip-only { display: none; }
+/* The counter: one text row for each item (owner 23/12/2026: «فاتورة المبيعات تستوعب عدد اصناف اكتر»). What else is known of a
+   line (its card, balance, cost, lots, another open invoice, the question about its pack) stands in one strip under the rows, for
+   the line he is on, and the strip keeps its place whichever line it is. Warnings and refusals stay in the row itself. */
+@media screen and (min-width: 1001px) and (min-height: 651px) {
+  .pos-entry { position: relative; }
+  .pos-entry > label.small { position: absolute; inset-block-start: 0; inset-inline-end: 0; margin: 0; line-height: 18px; }
+  .pos-entry > label.small input { inline-size: 16px; block-size: 16px; min-block-size: 0; margin: 0; vertical-align: middle; }
+  .pos-work #posRes { position: absolute; inset-block-start: calc(100% + 4px); inset-inline: 0; z-index: 5; max-block-size: calc(100dvh - var(--res-top, 250px) - max(12px, var(--alertbar-h, 0px)));
+    padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 28px rgba(0, 0, 0, .22); }
+  .pos-work #posRes .res { padding: 4px 10px; }
+  .pos-work #posRes .iname-ar { display: inline; margin-inline-start: 8px; }
+  #posCart { position: relative; }
+  #posCart > p.muted.small { display: none; }
+  #posCart { padding-block: 6px; }
+  #posCart .invoice-lines { margin-block-end: 40px; }
+  #posCart .cart :is(th, td) { padding-inline: 5px; }
+  #posCart .cart th:first-child { text-align: start; }
+  #posCart .cart td { padding-block: 0; }
+  #posCart .nline { display: flex; align-items: center; gap: 6px; }
+  #posCart .nline > .lno { flex: none; }
+  /* the name is never cut (its strength stands at its end): the Arabic one beside it gives way first, then the marks, never a refusal */
+  #posCart .nline > .name-line { flex: 1 0 auto; min-inline-size: 0; max-inline-size: calc(100% - 2.2rem); display: flex; align-items: baseline; gap: 6px; }
+  #posCart .nline > .name-line:not(:last-child) { max-inline-size: calc(100% - 7rem); }             /* room for two marks */
+  #posCart .nline > :is(.badge, .chip) { flex: 0 100 auto; min-inline-size: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #posCart .nline > .refusal { flex: none; }
+  #posCart :is(.has-err, .last-month) .nline { flex-wrap: wrap; gap: 0 6px; }              /* a refused line may take a second text line: its reason is read whole */
+  #posCart .nline > .row-note { display: none; }                         /* in the strip, whole */
+  #posCart .name-line > b { flex: 1 1 auto; min-inline-size: 0; display: flex; align-items: baseline; gap: 8px; }
+  #posCart .name-line .iname-ar { flex: 1 1 0; inline-size: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body[data-estock] #posCart .name-line .iname-ar { display: none; }     /* its ten columns leave no room: the strip has it */
+  body[data-estock] #posCart .nline { flex-wrap: wrap; max-inline-size: 13rem; }
+  body:not([data-estock]) #posCart .cart td.c-name { inline-size: 100%; max-inline-size: 0; }
+  body:not([data-estock]) #posCart .cart td:not(.c-name) { white-space: nowrap; }
+  body:not([data-estock]) #posCart .qcell { display: flex; align-items: center; gap: 4px; }
+  body:not([data-estock]) #posCart .qcell > .qty:not(.mix) { gap: 4px; }
+  body:not([data-estock]) #posCart .qcell.packed > .qty:not(.mix) { display: contents; }
+  body:not([data-estock]) #posCart .qcell.packed > .qty > b { display: none; }
+  body:not([data-estock]) #posCart .qcell .qty.mix { order: 1; margin: 0; }
+  body:not([data-estock]) #posCart .qcell .qty [data-plus] { order: 2; }
+  body:not([data-estock]) #posCart .qty .btn { min-inline-size: 30px; }
+  body:not([data-estock]) #posCart .disc2 { flex-wrap: nowrap; gap: 4px; }
+  body:not([data-estock]) #posCart .disc2 .dfield input { inline-size: 3.2em; }
+  body:not([data-estock]) #posCart .qcell.packed .qn { inline-size: 2.6em; }
+  body:not([data-estock]) #posCart :is(.c-disc > .muted.small, .price-was) { display: inline; }
+  #posCart .line-more { display: none; }
+  #posCart .in-strip .line-more {
+    display: flex; align-items: center; gap: 12px; position: absolute; inset-inline: 8px; inset-block-end: 4px; block-size: 38px; padding-inline: 6px;
+    white-space: nowrap; overflow: auto hidden; background: var(--panel); border-block-start: 1px solid var(--line);
+  }
+  #posCart .in-strip .line-more::before { content: attr(data-of); font-weight: 700; }
+  #posCart .in-strip .strip-only { display: inline-block; }
+  #posCart .in-strip .line-cost { display: inline; }                     /* the strip has room for the owner's figures at every width */
+  #posCart .in-strip .cost-hint { display: none; }
+  #posCart .line-more .line-note { flex-wrap: nowrap; white-space: nowrap; }
+  #posCart .in-strip.asks .line-more { padding-inline-end: 150px; }      /* the question about its pack stands at the strip's end */
+  #posCart [data-cart-pack] { display: none; }
+  #posCart .in-strip [data-cart-pack] { display: inline-flex; position: absolute; inset-inline-end: 14px; inset-block-end: 7px; z-index: 1; }
+}
 #posCart .dnotes { flex: none; max-block-size: 20dvh; overflow: auto; display: block; }
 .pos-side { block-size: max(120px, var(--invoice-space)); }
 .pos-side .invoice-side-scroll { flex: 1 1 auto; }
@@ -1041,13 +1101,13 @@ th[data-sort]::after { content: " " attr(data-dir); }
      row keeps its height so whole rows fit the cart pane, and the discount is written first so the part cut off at
      the end of the line is a batch, never the money (owner: the cashier device is the small screen) */
   #posCart .cart td { padding-block: 2px; }
-  #posCart .cart td > .muted.small { display: inline; }
+  #posCart .cart :is(td, .line-more) > .muted.small { display: inline; }
   #posCart .line-notes { display: inline; white-space: nowrap; }
   #posCart .line-notes:empty { display: none; }
   #posCart .line-note { display: inline; white-space: nowrap; margin-inline-start: 6px; }
   #posCart .name-line .line-disc { display: inline; margin-inline-start: 0; line-height: 1.2; }
   #posCart .cart td .btn.small { padding-block: 0; min-block-size: 0; line-height: 1.2; }
-  #posCart .cart td > .badge { line-height: 1.2; }
+  #posCart .cart :is(td, .nline, .line-more) > .badge { line-height: 1.2; }
   #posCart .line-note .badge { padding: 0; border: 0; background: none; line-height: 1.2; }
   #posCart .line-notes * { line-height: 1.2; }
   /* the same rule as the narrow tall window above, and the same mark on the line: on the compact layout the figures
@@ -1161,8 +1221,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
   /* the name band is one 44px row: the line's name (clamped to two lines) and the stock figure beside it, never on a
      line of its own - that second line was what made a long Arabic name's card 157px instead of 137px. */
   #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
-  #posCart .cart tbody tr > td.c-name > .name-line { flex: 1 1 auto; min-inline-size: 0; }
-  #posCart .cart tbody tr > td.c-name > .muted.small { flex: none; white-space: nowrap; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 auto; min-inline-size: 0; }
+  #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: none; white-space: nowrap; }
   #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   #posCart .cart tbody tr > td.c-price { grid-area: price; }
   #posCart .cart tbody tr > td.c-exp { grid-area: exp; }
