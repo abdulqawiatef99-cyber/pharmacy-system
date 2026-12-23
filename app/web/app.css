@@ -340,8 +340,10 @@ a { color: var(--brand); }
 /* a link the pointer rests on is without its address for that while (app.js, quietLinks): what the browser gives a link
    by itself. No weight of its own, so every rule that draws a link otherwise still wins */
 :where(a[data-quiet]) { text-decoration: underline; cursor: pointer; }
-[data-theme="dark"] a:not(.topbar a):not(.alertbar) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
+[data-theme="dark"] a:not(.topbar a):not(.alertbar):not(:where(.btn, .stock-alert)) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
    warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
+/* the dark look's red is a light one: what is written on it is dark (white was 2.0 to 1) */
+[data-theme="dark"] :is(.btn.danger, .stock-alert, #toast.error, .bell .badge) { color: #2a0d0a; }
 .search-hint { margin: 6px 0; }
 .iname-ar { display: block; color: var(--muted); font-size: 0.875rem; font-weight: 400; }
 /* appearance settings */
@@ -474,6 +476,7 @@ input.narrow { width: 104px; }
 th.big { font-size: 1.5rem; }
 .result { font-size: 1.6rem; font-weight: 700; padding: 14px 18px; border-radius: 12px; }
 
+.t-ok { color: var(--ok); } .t-warn { color: var(--warn); } .t-err { color: var(--err); }      /* a sentence of its own too, not a total only */
 .totals .t-ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .totals .t-warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .totals .t-err { background: var(--err-bg); color: var(--err); border-color: currentColor; }

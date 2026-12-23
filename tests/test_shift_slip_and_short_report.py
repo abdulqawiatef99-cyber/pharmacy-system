@@ -50,7 +50,7 @@ class TestShiftPapers(APICase):
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn("إيصال تسليم خزينة", r.text)
-        self.assertIn("اللي اتعده في الخزينة", r.text)
+        self.assertIn("ما عُدّ في الخزينة", r.text)
         for hidden in ("المتوقع", "الفرق", "عجز", "المعدود"):
             self.assertNotIn(hidden, r.text)            # nothing the blind count hides
 
@@ -66,10 +66,10 @@ class TestShiftPapers(APICase):
         self.cashier_closes(float_left=3000)
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertIn("بيتسلّم", r.text)
+        self.assertIn("المبلغ المسلَّم", r.text)
         self.assertIn("70.00", r.text)                  # 100.00 counted − 30.00 float = 70.00 handed in
         self.assertIn("30.00", r.text)
-        self.assertIn("الفكة اللي فضلت", r.text)
+        self.assertIn("الفكة المتروكة", r.text)
 
 
     def test_the_slip_is_framed_for_printing_and_loads_print_js(self):
@@ -87,7 +87,7 @@ class TestShiftPapers(APICase):
         self.cashier()                                    # same till, may not see the drawer's figures
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 403, r.text)
-        self.assertNotIn("اللي اتعده", r.text)
+        self.assertNotIn("ما عُدّ", r.text)
 
     def test_a_cashier_whose_sales_read_is_closed_gets_no_slip(self):
         self.cashier()
@@ -98,7 +98,7 @@ class TestShiftPapers(APICase):
         self.cashier()
         r = self.c.get(f"/shift-slip/{self.shift}")
         self.assertEqual(r.status_code, 403, r.text)      # the same refusal as /shift-report/
-        self.assertNotIn("اللي اتعده", r.text)
+        self.assertNotIn("ما عُدّ", r.text)
 
     def test_a_cashier_at_another_bound_till_gets_no_slip(self):
         from dataclasses import replace
@@ -119,19 +119,19 @@ class TestShiftPapers(APICase):
         self.cashier(sub)                                 # the cashier at the other, bound till
         got = sub.get(f"/shift-slip/{self.shift}")
         self.assertEqual(got.status_code, 403, got.text)
-        self.assertNotIn("اللي اتعده", got.text)
+        self.assertNotIn("ما عُدّ", got.text)
 
     def test_no_recorded_float_prints_no_made_up_zero(self):
         from app.api.app import shift_slip_rows
         old = shift_slip_rows(10000, None)                # a shift closed before the float was recorded
         self.assertIn("100.00", old)
-        self.assertNotIn("الفكة اللي فضلت", old)
-        self.assertNotIn("بيتسلّم", old)
+        self.assertNotIn("الفكة المتروكة", old)
+        self.assertNotIn("المبلغ المسلَّم", old)
         self.assertNotIn("0.00<", old.replace("100.00<", ""))
         now = shift_slip_rows(10000, 3000)
         self.assertIn("30.00", now)
         self.assertIn("70.00", now)
-        self.assertIn("لسه مفتوح", shift_slip_rows(None, None))
+        self.assertIn("ما زال مفتوحًا", shift_slip_rows(None, None))
 
     def test_the_close_screen_wires_the_slip_and_prints_it_for_a_blind_cashier(self):
         from pathlib import Path
