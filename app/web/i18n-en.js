@@ -4136,6 +4136,7 @@ window.I18N_EN = {
 "الدفعة المقدمة": "Advance",
 "دفعة الفترة الجاية": "Next period's advance",
 "مطالبة 0 0 - 0": "Claim 0 0 - 0",
+"مطالبة 0": "Claim 0",
 "مطالبة داخلي 0 0 - 0": "Internal claim 0 0 - 0",
 "داخلي، ممنوع يتبعت للمستشفى": "internal, never send to the hospital",
 "عميل كل فرع والدفعة المقدمة": "Each branch's customer and the advance",

@@ -103,6 +103,7 @@ class TestTheHospitalsCopy(APICase):
         for f in (full, back):
             self.assertEqual(NEVER.findall(self.words(*f["hospital"])), [])
             self.assertTrue(NEVER.findall(self.words(*f["internal"])))     # the same look finds them where they belong
+            self.assertNotIn("openpyxl", self.words(*f["hospital"]))
         name, data = full["hospital"]
         self.assertEqual(name, "مطالبة مستشفى نور الحكمة – فرع شبين 01-12-2026 - 31-12-2026.xlsx")
         self.assertEqual([c.value for c in load_workbook(io.BytesIO(data))["الملخص"]["A"][:2]],
@@ -120,6 +121,9 @@ class TestTheHospitalsCopy(APICase):
             ["إجمالي مستحقات الفترة", 764.85], ["يُخصم: الدفعة المقدمة", -10000], ["صافي الفترة", -9235.15],
             ["يُضاف: دفعة الفترة القادمة", 10000], ["إجمالي المطلوب", 764.85]])
         self.assertEqual(round(sum(v for _, v in rows[:7]), 2), rows[7][1])
+        for ws in load_workbook(io.BytesIO(data)):                        # a price does not touch the quantity beside it
+            self.assertEqual([c.coordinate for r in ws.iter_rows() for c in r
+                              if isinstance(c.value, (int, float)) and not c.alignment.indent], [])
         # a claim that ends in the hospital's favour is its credit, as the screen says it, never a minus to pay
         self.assertEqual(self.table(back["hospital"][1], "الملخص")[-1], ["رصيد لصالح المستشفى", 982.68])
 
