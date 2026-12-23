@@ -4625,6 +4625,7 @@ window.I18N_EN = {
 "المبيعات من مخزن الصيدلية بس: فواتير مخزن مستشفى الحكمة مش محسوبة هنا.": "Sales are the pharmacy's own store only: Hikma hospital store invoices are not counted here.",
 "بدون بيع ٩٠ يوم: صنف عليه رصيد وما بيعش منه شيء في ٩٠ يوم، مش زي «الرواكد» في الطلبية اللي ١٢ شهر.": "No sale in 90 days: an item on the shelf with nothing sold from it in 90 days — not the 12-month «dead» list in the Order screen.",
 "نواقص ٩٠ يوم: صنف اتباع في الفترة ورصيده صفر أو أقل، مش زي شاشة النواقص اللي ٦٠ يوم.": "Short in 90 days: an item sold in the period with nothing (or less) on the shelf — not the 60-day Shortages screen.",
+"+ 12/24: اتباع 12 من علبة كانت 24 وحدة، قبل ما عدد وحداتها يتصحّح.": "+ 12/24: 12 were sold of a box that held 24 units, before its pack was corrected.",
 "قيمة المخزون بتتجمع بالضبط وبتتقرّب مرة واحدة لكل شكل دوائي زي لوحة قيمة المخزون، والعلب كمان بتتقرّب لكل صف، فشيت الأصناف ممكن يفرق قرش أو اتنين عن صف الشكل.": "Stock value is added up exactly and rounded once per dosage form, like the stock value panel, and the packs are rounded per row too, so the items sheet can differ from its form's row by a piastre or two.",
 "— مخزن الصيدلية بس": "— the pharmacy's own store only",
 "صنف برصيد من غير تكلفة متسجلة — مش محسوبين صفر ولا داخلين في قيمة المخزون.": "items with stock and no recorded cost: not valued at zero, and not counted in the stock value.",
