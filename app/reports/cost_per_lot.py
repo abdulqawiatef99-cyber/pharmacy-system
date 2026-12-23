@@ -122,8 +122,10 @@ def report(db: Database, ctx: Context) -> dict:
                 of[k] = of.get(k, Decimal(0)) + step
     keep()
 
+    change = layers.first_day(db, ctx.org_id) if reading else None        # what no month's profit has, said by itself
     out = {**st, "today": today.isoformat(), "next": layers.next_month(today).isoformat(),
-           "can_switch": ctx.is_owner and ctx.can("settings.manage"), "months": []}
+           "can_switch": ctx.is_owner and ctx.can("settings.manage"), "months": [],
+           "change": change and {"day": change["day"], "step": _p(change["step"]), "back": _p(change["back"])}}
     seen = []                                       # a month before the program's first sale has nothing to say
     for m, by_item, claims in zip(months, moved, _claims(db, ctx.org_id, by_sale)):
         p = expenses.profit(db, ctx, m["from"].isoformat(), m["to"].isoformat())

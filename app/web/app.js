@@ -14778,8 +14778,11 @@ async function viewCostPerLot() {
     const on = R.state === "on";
     $("#cplBox").innerHTML = `<div class="tablewrap"><table id="cplTotals"><thead><tr><th></th><th>بالمتوسط</th><th>كل علبة بخصمها</th><th>الفرق</th></tr></thead><tbody>
       <tr><th scope="row">قيمة الرصيد النهارده بالتكلفة</th><td class="num">${on ? "—" : money(R.shelf.value)}</td><td class="num">${money(R.shelf.value_layers)}</td>${on ? "<td>—</td>" : step(R.shelf.difference)}</tr>
+      ${R.change ? `<tr><th scope="row"><span>فرق قيمة الرصيد في أول يوم</span> <bdi dir="ltr">${esc(dmy(R.change.day))}</bdi></th><td>—</td><td>—</td>${step(R.change.step)}</tr>${
+        R.change.back ? `<tr><th scope="row">فرق علب رجعت من فواتير قبل اليوم ده</th><td>—</td><td>—</td>${step(R.change.back)}</tr>` : ""}` : ""}
       ${R.months.map((m, i) => `<tr><th scope="row">${title(m, i)}</th><td class="num">${money(m.profit)}</td><td class="num">${money(m.profit_layers)}</td>${step(m.difference)}</tr>${
         m.claims.map((c) => `<tr><th scope="row"><span>فرق مطالبة</span> ${esc(c.title)} <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td>—</td><td>—</td>${step(c.difference)}</tr>`).join("")}`).join("")}</tbody></table></div>
+      ${R.change ? `<p class="muted">فرق أول يوم والعلب اللي رجعت مش داخل في ربح أي شهر.</p>` : ""}
       ${R.shelf.estimated_units ? `<p class="muted"><b>${R.shelf.estimated_units}</b> <span>وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.</span></p>` : ""}
       ${R.items.length ? `<h2 class="mt">أكتر أصناف بتفرق</h2><p class="muted"><span>المعروض</span> <b>${R.items.length}</b> <span>من أصل</span> <b>${R.changed_items}</b>. <span>النسبة بين القوسين خصم الشراء بعد البونص والضريبة.</span></p>
       <div class="tablewrap"><table id="cplItems"><thead><tr><th>الصنف</th><th>الرصيد</th>${on ? "" : "<th>فرق قيمة الرصيد</th>"}${R.months.map((m) => `<th><span>فرق ربح</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th>`).join("")}${on ? "" : "<th>متوسط العلبة</th>"}<th>العلب اللي على الرف: اللي هتطلع الأول فوق</th></tr></thead><tbody>
@@ -14802,6 +14805,7 @@ async function viewCostPerLot() {
     return { title: "التكلفة: كل علبة بخصمها", subtitle: dmyDay(R.today), el: $("#cplBox"), sheets: [
       { name: "الملخص", columns: [Tx("البيان"), M("بالمتوسط"), M("كل علبة بخصمها"), M("الفرق")],
         rows: [["قيمة الرصيد النهارده بالتكلفة", R.shelf.value, R.shelf.value_layers, on ? null : R.shelf.difference],
+          ...(R.change ? [[`فرق قيمة الرصيد في أول يوم ${dmy(R.change.day)}`, null, null, R.change.step], ["فرق علب رجعت من فواتير قبل اليوم ده", null, null, R.change.back]] : []),
           ...R.months.flatMap((m) => [[`مجمل الربح في ${expMonth(m.month)}`, m.profit, m.profit_layers, m.difference],
             ...m.claims.map((c) => [`فرق مطالبة ${c.title} ${expMonth(m.month)}`, null, null, c.difference])])] },
       { name: "أكتر أصناف بتفرق", columns: [Tx("الصنف"), N("الرصيد بالوحدة"), M("فرق قيمة الرصيد"), ...R.months.map((m) => M(`فرق ربح ${expMonth(m.month)}`)), M("متوسط العلبة"), Tx("العلب اللي على الرف")],

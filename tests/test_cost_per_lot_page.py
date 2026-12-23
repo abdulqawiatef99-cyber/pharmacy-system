@@ -147,6 +147,18 @@ class TestThePage(Case):
         shelf = cost_per_lot.report(self.db, self.ctx)["shelf"]
         self.assertEqual((shelf["value"], shelf["value_layers"], shelf["difference"]), (24000 + 2 * 667, 24000 + 2 * 667, 0))
 
+    def test_what_the_change_moved_is_said_once_it_is_open(self):
+        sale = self.sell(self.x, 1)                                # charged the average, 80.00; the box itself cost 80.00
+        dear = self.sell(self.x, 1)                                # charged 80.00; this one cost 90.00
+        self.assertIsNone(cost_per_lot.report(self.db, self.ctx)["change"])
+        self.open_now()
+        self.assertIsNone(cost_per_lot.report(self.db, self.ctx)["change"])                           # nothing has moved yet
+        for s in (sale, dear):
+            self.s.return_items(self.ctx, s["id"], {s["lines"][0]["id"]: 1}, refund_method="cash", reason="رجع علبة")
+        r = cost_per_lot.report(self.db, self.ctx)
+        self.assertEqual(r["change"], {"day": today(), "step": -1000, "back": 1000})                  # 70.00 for 80.00, then 90.00 for 80.00
+        self.assertEqual(r["shelf"]["value_layers"], 24000)                                           # what the three were bought at
+
     def test_a_voided_sale_is_in_neither_way(self):
         self.s.void(self.ctx, self.sell(self.x, 2)["id"], "اتعملت بالغلط")
         self.assertEqual(cost_per_lot.report(self.db, self.ctx)["months"], [])
@@ -306,6 +318,7 @@ class TestOnTheScreen(Served):
         out = run_node(self, OPEN, "owner", OWNER_PW, self.x, sold["id"])
         self.assertIn(f"{month_year(FAR)}: 2", out["sold"])       # one lot, though two rows in the books
         self.assertNotIn("الطريقتين بيدّوا نفس الأرقام", out["box"])
+        self.assertIn("فرق قيمة الرصيد في أول يوم", out["box"])
         self.assertIn("80.00 (20%)", out["card"])
         self.assertIn("70.00 (30%)", out["card"])
         self.assertIn("175.00", out["line"])
