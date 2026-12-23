@@ -4277,11 +4277,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def sales_add_line(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        works_on(req, req.path_params["id"])
-        return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
-                                         packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
-                                         discount_bp=_int(b.get("discount_bp"), "discount"),
-                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+        sale = await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
+                                       packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
+                                       discount_bp=_int(b.get("discount_bp"), "discount"),
+                                       client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None))
+        works_on(req, sale["id"])                    # after the answer: only an invoice this person may work on is remembered
+        return J(sale)
 
     @handler
     async def sales_remove_line(req):

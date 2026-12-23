@@ -10948,6 +10948,16 @@ function discAsk(v, mode = "pct") {
   return bp == null || bp < 0 || bp > 10000 ? (toast("نسبة الخصم غير صحيحة", true), null) : { discount_bp: bp };
 }
 
+// Drawn again after a refusal: the total did not move, so what the customer handed over and «خليها رصيد للعميل» stay as they were
+// typed. Without them the next F9 sold at the exact amount, and the change he left was not written as his credit.
+function keepTender(draw) {
+  const given = $("#payGiven")?.value || "", keep = $("#keepChange")?.checked;
+  draw();
+  const g = $("#payGiven"), k = $("#keepChange");
+  if (g && given && !g.value) { g.value = given; g.dispatchEvent(new Event("input", { bubbles: true })); }
+  if (k && keep && !k.checked) { k.checked = true; k.dispatchEvent(new Event("change", { bubbles: true })); }
+}
+
 async function patchLine(lineId, body) {
   const draw = () => { if ($("#posCart")) renderSale(); };                       // he may have gone to another screen meanwhile
   POS.refused = null;
@@ -10960,7 +10970,7 @@ async function patchLine(lineId, body) {
     catch (er) {                         // the controls show what is saved: a refused quantity does not stay in its box as if it were sold
       toast(POS.refused = er.message, true);
       if ("qty_base" in body) $("#posCart")?.querySelectorAll(`[data-qty="${CSS.escape(lineId)}"], [data-qline="${CSS.escape(lineId)}"] input`).forEach((inp) => { inp.value = inp.defaultValue; });
-      draw(); return false;
+      keepTender(draw); return false;
     }
   })();
   return POS.saving;
@@ -11542,7 +11552,7 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
     const body = mode === "egp" ? { amount: typed.discount_amount } : { bp: typed.discount_bp };
     POS.saving = (async () => {          // complete() waits for it; false = not saved, the sale waits (Codex #400)
       try { SALE = await api(`/api/sales/${SALE.id}/invoice-discount`, { method: "PUT", body }); renderCart(); renderSide(); return true; }
-      catch (er) { toast(er.message, true); renderSide(); return false; }
+      catch (er) { toast(er.message, true); keepTender(renderSide); return false; }
     })();
     if (await POS.saving) setDiscMode(mode);
   };
