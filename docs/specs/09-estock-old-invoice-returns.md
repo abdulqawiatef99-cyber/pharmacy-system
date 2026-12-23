@@ -65,6 +65,11 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    return (every readable return document, twenty or more, has a mark on its line), an invoice with no mark on its lines
    is free, and one with a mark stays held: how much of it is this row's, and its money, are not known. Before 22/12/2026
    one such row refused every old invoice (40 of 40 tried on the pharmacy's PC).
+10. **The hospital's claim** (`hikma_claim.claim`): the old invoices of its branches were claimed by hand before the move, so
+   what came off the account for one of them is taken off the claim of the period the return was made in, on the line of
+   the earlier claims' returns: cost and half the margin for the pharmacy's goods, half the margin for the hospital's own.
+   What was paid at the counter was never claimed and takes nothing off. An invoice sold from the hospital's own store
+   («مستشفيات …» in `Stores`) goes back into a lot of the hospital's, never onto the pharmacy's shelf or its average cost.
 
 ## Not here
 Supplier returns against an old E-Stock purchase (same pattern over `Purchase_details`), screens, receipts.
