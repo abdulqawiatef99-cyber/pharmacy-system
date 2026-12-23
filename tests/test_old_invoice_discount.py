@@ -62,6 +62,17 @@ class TestAnInvoicesOwnDiscount(Base):
                   (self.off("10.0000", "180.0000", total_after_disc="0.0000"), ("100.0000", "100.0000")))
         self.assertEqual([[l["net"] for l in er.invoice_lines(self.db, self.ctx, n)] for n in ("1", "2")], [[9000, 9000]] * 2)
 
+    def test_which_of_the_two_it_is_whatever_the_head_left_empty(self):
+        """200.00 less 10%. The lines before it (100.00 each) or after it (90.00 each), and each total of the head filled or not."""
+        heads = [{"total_after_disc": after, "total_bill_net": net, "bill_other_expenses": other} for after, net, other in (
+            ("180.0000", "180.0000", ""), ("0.0000", "180.0000", "0.0000"), ("", "180.0000", ""), ("180.0000", "195.0000", ""), ("0.0000", "195.0000", "15.0000"))]
+        self.move(*[({"total_bill": "200.0000", "total_disc_per": "10.0000", **h}, (price, price)) for price in ("100.0000", "90.0000") for h in heads])
+        self.assertEqual([[l["net"] for l in er.invoice_lines(self.db, self.ctx, str(n))] for n in range(1, 11)], [[9000, 9000]] * 10)
+
+    def test_a_total_that_fits_neither_is_never_passed(self):
+        self.move(({"total_disc_per": "10.0000", "total_after_disc": "0.0000", "total_bill_net": "150.0000", "bill_cash": "150.0000"}, ("100.0000", "100.0000")))
+        self.assertEqual((self.take(1, 1), self.take(1, 2)), (7500, 7500))
+
     def test_what_e_stock_gave_back_itself_was_with_the_discount(self):
         self.move((self.off("10.0000", "180.0000"), ("100.0000", "100.0000")), docs=((1, 30, 1, "90.0000"),))
         self.assertEqual([(l["returned_units"], l["net"]) for l in er.invoice_lines(self.db, self.ctx, "1")], [(1, 9000), (0, 9000)])

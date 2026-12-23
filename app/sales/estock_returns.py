@@ -161,11 +161,17 @@ def _nets(head: dict, lines: list[dict]) -> list[int]:
     if total <= 0 or min(own) < 0 or not (0 < per < 100 or 0 < money < total):
         return [_piasters(v) for v in own]
     paid = total * (100 - per) / 100 if 0 < per < 100 else total - money
-    after, net = (_dec(head.get(c)) for c in ("total_after_disc", "total_bill_net"))      # the second holds a delivery charge too
-    if after is not None and after >= total and (net is None or net >= total):
-        paid = total                                          # the lines carry the discount already
-    elif after is not None and abs(after - paid) <= Decimal("0.01") * (len(own) + 1):
-        paid = after                                          # the same figure, as it was rounded there
+    # the head's own totals say which it is, whichever of the two was filled: the goods after the discount, or the whole
+    # invoice less the delivery and other charges on it
+    net, other = _dec(head.get("total_bill_net")), _dec(head.get("bill_other_expenses")) or 0
+    said = [v for v in (_dec(head.get("total_after_disc")), None if net is None else net - other) if v is not None and v > 0]
+    fits = lambda want: next((v for v in said if abs(v - want) <= Decimal("0.01") * (len(own) + 1)), None)      # noqa: E731
+    if fits(paid) is not None:
+        paid = fits(paid)                                     # the lines are before the discount; the figure as it was rounded there
+    elif fits(total) is not None:
+        paid = total                                          # the lines carry it already
+    elif said and said[-1] < total:
+        paid = said[-1]                                       # neither: no more than was charged for the goods
     out, run, before = [], Decimal(0), 0
     for v in own:
         run += v
