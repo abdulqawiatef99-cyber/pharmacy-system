@@ -542,6 +542,9 @@ again from the ledger by the same rule (`layers._move`) that keeps them. `invent
 read. Opened, the layers are filled at once and kept, still unread; they are read from the first day of the next month, and
 closing waits for the first day of a month too, so no month and no monthly claim is costed two ways. Sales already made are
 never recalculated: a return of one gives the profit back the cost it was charged, and puts the box on its own layer.
+**The page.** `#/cost-per-lot` (`reports/cost_per_lot.py`) puts both ways side by side before anything is opened: the shelf, last
+month's profit and this month's, what a claim would move by, and the items that change most with the boxes behind them. It
+plays the ledger again in memory and writes nothing; the average's figures are the program's own.
 **Consequences.** A cancelled purchase no longer leaves the shelf at a cost no purchase ever had. Two boxes of one lot that
 came on two invoices cannot be told apart on the shelf: the program says the older one left. The profit of one item now
 differs from one invoice to the next, and a discount that passes on one box can be refused on a dearer one (the below-cost
