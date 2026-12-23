@@ -4099,6 +4099,7 @@ window.I18N_EN = {
 "مخزن الصيدلية: التكلفة + نص الربح. مخزن المستشفى: نص الربح بس. نصيب المستشفى من الربح بيتقرّب مرة واحدة على الإجمالي. ملف «المستشفى» بس هو اللي يتبعت (من غير تكلفة).": "Pharmacy stock: cost + half the margin. Hospital stock: half the margin only. The hospital's half of the margin is rounded once on the total. Only the «hospital» file is sent (no cost).",
 "نصيب المستشفى من الربح 0 ·": "Hospital's share of the margin 0 ·",
 "سجّل المطالبة": "Issue the claim",
+"⚠ الأرقام اللي تحت مش للي اخترته دلوقتي. اضغط «اعرض».": "⚠ The figures below are not of what is chosen now. Press Show.",
 "حدّث المطالبة": "Update the claim",
 "⚠ الأرقام دي لسه ماتسجلتش: المسجل 0 ج. راجعها واضغط «حدّث المطالبة».": "⚠ These figures are not recorded yet: the recorded claim is 0 EGP. Check them and press «Update the claim».",
 "الفترة دي اتسجلت قبل كده": "This period was already issued",
