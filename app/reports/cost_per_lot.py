@@ -100,8 +100,12 @@ def report(db: Database, ctx: Context) -> dict:
 
     out = {**st, "today": today.isoformat(), "next": layers.next_month(today).isoformat(),
            "can_switch": ctx.is_owner and ctx.can("settings.manage"), "months": []}
+    seen = []                                       # a month before the program's first sale has nothing to say
     for m, by_item in zip(months, moved):
         p = expenses.profit(db, ctx, m["from"].isoformat(), m["to"].isoformat())
+        if not (p["invoices"] or p["cost"] or p["returns"]):
+            continue
+        seen.append(by_item)
         step = _p(sum(by_item.values(), Decimal(0)))
         out["months"].append({"month": m["month"], "from": p["from"], "to": p["to"], "revenue": p["revenue"], "cost": p["cost"],
                               "profit": p["gross_profit"], "cost_layers": p["cost"] + step, "profit_layers": p["gross_profit"] - step,
@@ -127,8 +131,10 @@ def report(db: Database, ctx: Context) -> dict:
                     "estimated_units": estimated, "unknown_units": unknown}
 
     # who changes most: the shelf, and the profit of both months
-    weight = {i: abs(steps.get(i, 0)) + sum(abs(m.get(i, 0)) for m in moved) for i in {*steps, *(i for m in moved for i in m)}}
-    first = sorted((i for i, w in weight.items() if w), key=lambda i: (-weight[i], i))[:ITEMS]
+    zero, cent = Decimal(0), Decimal("0.005")
+    weight = {i: [abs(m.get(i, zero)) for m in (steps, *seen)] for i in {*steps, *(i for m in seen for i in m)}}
+    weight = {i: sum(w) for i, w in weight.items() if max(w) >= cent}        # what a piaster can show
+    first = sorted(weight, key=lambda i: (-weight[i], i))[:ITEMS]
     names = {r["id"]: r for r in db.all(
         "SELECT id, name_en, name_ar, pack_size, base_unit_name, pack_unit_name, public_price, untracked_public_price, hidden"
         " FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, json.dumps(first)))}
@@ -136,7 +142,7 @@ def report(db: Database, ctx: Context) -> dict:
         "SELECT id, public_price FROM batches WHERE org_id=? AND item_id IN (SELECT value FROM json_each(?))",
         (ctx.org_id, json.dumps(first)))}
     origin = origins(db, ctx.org_id, [l.movement for i in first for _, open_ in shelf.get(i, ()) for l in open_ if l.movement])
-    out["items"], out["changed_items"] = [], sum(1 for w in weight.values() if w)
+    out["items"], out["changed_items"] = [], len(weight)
     for i in first:
         it, open_ = names[i], shelf.get(i, [])
         qty, pack = sum(l.left for _, ls in open_ for l in ls), it["pack_size"] or 1
@@ -150,7 +156,7 @@ def report(db: Database, ctx: Context) -> dict:
             "average_pack": _p(avg * pack) if avg is not None and not reading else None,
             "average_discount_bp": discount_bp(avg * pack * 100, it["public_price"]) if avg is not None and not reading else None,
             "shelf_difference": _p(steps.get(i, Decimal(0))),
-            "profit_difference": [-_p(m.get(i, Decimal(0))) for m in moved],
+            "profit_difference": [-_p(m.get(i, zero)) for m in seen],
             "boxes": rows[:ROWS], "more": sum(r["qty"] for r in rows[ROWS:])})
     return out
 

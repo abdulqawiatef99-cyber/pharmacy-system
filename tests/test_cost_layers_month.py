@@ -10,6 +10,7 @@ PHARM_COST_MONTH=<movements> and PHARM_COST_SEED=<n> run a longer or another mon
 """
 from __future__ import annotations
 
+import json
 import os
 import random
 import unittest
@@ -53,10 +54,13 @@ class Shelf:
         return [(len(list(g)), str(k[1])) for k, g in groupby(self.units, key=lambda u: (u[0], u[2]))]
 
 
-class TestARandomMonth(Case):
+class Month(Case):
+    """What happens in a pharmacy, at random, on the program and on the model alike."""
+    seed = SEED
+
     def setUp(self):
         super().setUp()
-        self.rng = random.Random(SEED)
+        self.rng = random.Random(self.seed)
         self.items, self.shelf, self.sold, self.bought, self.done = [], {}, [], [], {}
         for n, pack in enumerate((1, 1, 2, 3, 3, 10)):
             price = 6000 + 1200 * n
@@ -141,7 +145,7 @@ class TestARandomMonth(Case):
         self.count("void")
 
     def pick(self):
-        full = sorted(k for k, s in self.shelf.items() if s.units)
+        full = [(i, lot) for i, _, _ in self.items for lot, _ in self.lots if self.shelf.get((i, lot), Shelf()).units]
         return self.rng.choice(full) if full else None
 
     def op_gone(self):
@@ -216,14 +220,19 @@ class TestARandomMonth(Case):
             self.assertEqual(got, s.by_arrival(), (item, lot, self.done))
         self.assertEqual(layers.problems(self.db, self.ctx.org_id), [])
 
-    def test_the_month(self):
+    def one(self):
         ops = [(self.op_sell, 46), (self.op_buy, 20), (self.op_return, 11), (self.op_void, 3), (self.op_gone, 5),
                (self.op_found, 3), (self.op_count, 4), (self.op_cancel, 4), (self.op_to_supplier, 5)]
         fns, weights = zip(*ops)
+        self.rng.choices(fns, weights)[0]()
+
+
+class TestARandomMonth(Month):
+    def test_the_month(self):
         self.op_buy()
         chosen = opened = checked = False
         while self.movements() < MOVES:
-            self.rng.choices(fns, weights)[0]()
+            self.one()
             n = self.movements()
             if not chosen and n > MOVES // 5:                                # closed until here: filled from what happened
                 self.assertEqual(self.db.one("SELECT count(*) n FROM cost_layers")["n"], 0)
@@ -252,7 +261,6 @@ class TestARandomMonth(Case):
         self.sound()
 
     def open_now_from_kept(self):
-        import json
         with self.db.transaction():
             self.db.execute("UPDATE org_settings SET value=? WHERE org_id=? AND key=?",
                             (json.dumps({"from": date.today().replace(day=1).isoformat()}), self.ctx.org_id, layers.KEY))

@@ -521,16 +521,20 @@ def worth(rows) -> Decimal | None:
     return sum((Decimal(c) * q for q, c in rows), Decimal(0))
 
 
-def quote(db: Database, org_id: str, branch_id: str, wants: list[tuple[str, str, int, int]],
-          averages: dict[str, str]) -> list[list[tuple[int, str | None]]]:
-    """What units would leave at if they left now, nothing written: for each (item, lot, units that leave the lot before
-    these, units), its [(units, EGP a unit)] in the order they would go."""
+def open_layers(db: Database, org_id: str, branch_id: str, item_ids) -> dict[tuple[str, str], list[tuple[int, str | None]]]:
+    """{(item, lot): [(units left, EGP a unit)]} of these items, the first to leave first."""
     shelf: dict[tuple[str, str], list] = {}
-    if wants:
-        for r in db.all("SELECT item_id, batch_key, qty_left, unit_cost FROM cost_layers WHERE org_id=? AND branch_id=?"
-                        " AND item_id IN (SELECT value FROM json_each(?)) AND qty_left>0 ORDER BY id",
-                        (org_id, branch_id, json.dumps(sorted({w[0] for w in wants})))):
-            shelf.setdefault((r["item_id"], r["batch_key"]), []).append((r["qty_left"], r["unit_cost"]))
+    for r in db.all("SELECT item_id, batch_key, qty_left, unit_cost FROM cost_layers WHERE org_id=? AND branch_id=?"
+                    " AND item_id IN (SELECT value FROM json_each(?)) AND qty_left>0 ORDER BY id",
+                    (org_id, branch_id, json.dumps(sorted(set(item_ids))))):
+        shelf.setdefault((r["item_id"], r["batch_key"]), []).append((r["qty_left"], r["unit_cost"]))
+    return shelf
+
+
+def quote(shelf: dict[tuple[str, str], list], wants: list[tuple[str, str, int, int]],
+          averages: dict[str, str]) -> list[list[tuple[int, str | None]]]:
+    """What units would leave at if they left now, from `open_layers`: for each (item, lot, units that leave the lot before
+    these, units), its [(units, EGP a unit)] in the order they would go."""
     out = []
     for item, batch, skip, need in wants:
         rows: list[list] = []

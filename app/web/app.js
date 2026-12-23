@@ -10873,10 +10873,9 @@ function lineBalance(l) {
       // the line's own cost, so it reconciles with the line's total and the profit beside it; the unit's share is in
       // the tooltip
       const unit = l.cost_unit != null && l.qty_base > 1 ? ` title="${esc(`${money(l.cost_unit)} ج للوحدة`)}"` : "";
-      inner.push(`<span${unit}>تكلفة <bdi>${money(l.cost)}</bdi></span>`);
-      // each box at its own purchase discount, once that is the way of costing (ADR-032): one figure for each lot it leaves from
-      const off = [...new Set((l.cost_lots || []).filter((x) => x.discount_bp != null).map((x) => pctTxt(x.discount_bp)))];
-      if (off.length) inner.push(`<span title="${esc(l.cost_lots.map((x) => `${fmtStock(x.qty, l.item)} × ${money(x.cost_pack)}`).join(" · "))}">خصم الشراء <bdi>${off.join("، ")}</bdi></span>`);
+      // each box at its own purchase discount, once that is the way of costing (ADR-032): which boxes the line takes is in the
+      // tooltip, and the discounts stand beside each lot under it; here only when the balance has no lots to list
+      inner.push(`<span${boxesTitle(l.cost_lots, l.item) || unit}>تكلفة <bdi>${money(l.cost)}</bdi>${l.item.batches?.length ? "" : boxesOff(l.cost_lots)}</span>`);
       if (l.margin != null) inner.push(`<span class="profit">ربح <bdi>${money(l.margin)}</bdi></span>`);
     }
     bits.push(`<span class="line-cost"> · ${inner.join(" · ")}</span>`);
@@ -10937,7 +10936,7 @@ function renderCart(findings = null) {
           ${l.problem ? `<span class="badge b-err">✕ ${l.problem === "no_price" ? "بدون سعر" : "الكمية غير متاحة"}</span>` : ""}
           ${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${lineBalance(l)}
-          <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
+          <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"${boxesTitle(b.boxes, l.item)}><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi>${boxesOff(b.boxes)}</span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</td>
         <td class="c-qty"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
@@ -14727,7 +14726,13 @@ async function viewProfit() {
 // Owner 23/12/2026: each box at the discount of its own purchase invoice, not at one average. The page puts both ways side by
 // side before he opens the switch. The server works everything out from the stock ledger and writes nothing; the switch takes
 // effect on the first day of a month, so the page says the day before it asks.
-const boxWords = (b, it) => `<span class="nowrap">${esc(fmtStock(b.qty, it))} × <bdi>${b.cost_pack == null ? "—" : money(b.cost_pack)}</bdi>${b.discount_bp == null ? "" : ` (<bdi>${pctTxt(b.discount_bp)}</bdi>)`}</span>${
+const offTxt = (bp) => `${+(bp / 100).toFixed(1)}%`;
+const boxesOff = (boxes) => {
+  const off = [...new Set((boxes || []).filter((x) => x.discount_bp != null).map((x) => offTxt(x.discount_bp)))];
+  return off.length ? ` <bdi dir="ltr">(${off.join(", ")})</bdi>` : "";
+};
+const boxesTitle = (boxes, it) => (boxes?.length ? ` title="${esc(`خصم الشراء: ${boxes.map((x) => `${fmtStock(x.qty, it)} × ${money(x.cost_pack)}${x.discount_bp == null ? "" : ` (${offTxt(x.discount_bp)})`}`).join(" · ")}`)}"` : "");
+const boxWords = (b, it) => `<span class="nowrap">${esc(fmtStock(b.qty, it))} × <bdi>${b.cost_pack == null ? "—" : money(b.cost_pack)}</bdi>${b.discount_bp == null ? "" : ` (<bdi>${offTxt(b.discount_bp)}</bdi>)`}</span>${
   b.basis === "estimate" ? ` <span class="badge b-warn">تقدير</span>` : ""}`;
 const boxFrom = (b) => (b.supplier || b.day ? ` <span class="muted">${esc([b.supplier, b.day ? dmyDay(b.day) : ""].filter(Boolean).join(" · "))}</span>` : "");
 async function viewCostPerLot() {
@@ -14770,7 +14775,7 @@ async function viewCostPerLot() {
       ${R.shelf.estimated_units ? `<p class="muted"><b>${R.shelf.estimated_units}</b> <span>وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.</span></p>` : ""}
       ${R.items.length ? `<h2 class="mt">أكتر أصناف بتفرق</h2><p class="muted"><span>المعروض</span> <b>${R.items.length}</b> <span>من أصل</span> <b>${R.changed_items}</b>. <span>النسبة بين القوسين خصم الشراء بعد البونص والضريبة.</span></p>
       <div class="tablewrap"><table id="cplItems"><thead><tr><th>الصنف</th><th>الرصيد</th>${on ? "" : "<th>متوسط العلبة</th>"}<th>العلب اللي على الرف: اللي هتطلع الأول فوق</th>${on ? "" : "<th>فرق قيمة الرصيد</th>"}${R.months.map((m) => `<th><span>فرق ربح</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th>`).join("")}</tr></thead><tbody>
-      ${R.items.map((x) => `<tr class="clickable" data-go="${esc(x.item_id)}"><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x)) || "0"}</td>${on ? "" : `<td class="num">${x.average_pack == null ? "—" : money(x.average_pack)}${x.average_discount_bp == null ? "" : ` (<bdi>${pctTxt(x.average_discount_bp)}</bdi>)`}</td>`}
+      ${R.items.map((x) => `<tr class="clickable" data-go="${esc(x.item_id)}"><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x)) || "0"}</td>${on ? "" : `<td class="num">${x.average_pack == null ? "—" : money(x.average_pack)}${x.average_discount_bp == null ? "" : ` (<bdi>${offTxt(x.average_discount_bp)}</bdi>)`}</td>`}
         <td>${x.boxes.map((b) => `<div>${boxWords(b, x)}${boxFrom(b)}</div>`).join("") || `<span class="muted">لا يوجد رصيد</span>`}${x.more ? `<div class="muted"><span>وكمان</span> ${esc(fmtStock(x.more, x))}</div>` : ""}</td>
         ${on ? "" : step(x.shelf_difference)}${x.profit_difference.map(step).join("")}</tr>`).join("")}</tbody></table></div>`
         : `<p class="muted mt">الطريقتين بيدّوا نفس الأرقام: مفيش صنف متجاب بأكتر من تكلفة.</p>`}`;
@@ -14785,7 +14790,7 @@ async function viewCostPerLot() {
   };
   wireTools("cpl", () => {
     if (!R) throw new Error("loading");
-    const on = R.state === "on", words = (b, x) => `${fmtStock(b.qty, x)} × ${b.cost_pack == null ? "—" : money(b.cost_pack)}${b.discount_bp == null ? "" : ` (${pctTxt(b.discount_bp)})`}${b.supplier ? ` ${b.supplier}` : ""}${b.day ? ` ${dmyDay(b.day)}` : ""}`;
+    const on = R.state === "on", words = (b, x) => `${fmtStock(b.qty, x)} × ${b.cost_pack == null ? "—" : money(b.cost_pack)}${b.discount_bp == null ? "" : ` (${offTxt(b.discount_bp)})`}${b.supplier ? ` ${b.supplier}` : ""}${b.day ? ` ${dmyDay(b.day)}` : ""}`;
     return { title: "التكلفة: كل علبة بخصمها", subtitle: dmyDay(R.today), el: $("#cplBox"), sheets: [
       { name: "الملخص", columns: [Tx("البيان"), M("بالمتوسط"), M("كل علبة بخصمها"), M("الفرق")],
         rows: [["قيمة الرصيد النهارده بالتكلفة", R.shelf.value, R.shelf.value_layers, on ? null : R.shelf.difference],
