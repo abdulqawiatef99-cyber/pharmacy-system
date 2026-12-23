@@ -15,11 +15,12 @@ from app.core import people
 from app.inventory import service as inv
 from app.sales import channels, contracts
 from app.sales.service import local_today
+from tests.fixtures.pictures import picture
 from tests.test_api import APICase, H
 
 PW = "Staff-Pass-2026"
 JS = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
-PNG = b"\x89PNG\r\n\x1a\n" + b"owner-plan-transfer-proof" * 4
+PNG = picture(9, 4)
 
 
 class PlanCase(APICase):
