@@ -140,11 +140,22 @@ class TestSupplierListsScreen(APICase):
             self.db.execute("UPDATE items SET shortage_at='2026-12-01T10:00:00.000Z' WHERE id=?", (self.zed,))
 
     def test_from_the_switch_to_the_order(self):
+        self.flow(FLOW)
+
+    def test_the_names_are_tied_late(self):
+        """A long list, or a busy machine: the second list is saved, and its review opened, while the first is still being tied.
+        The second was then never tied by itself, and its review said «no lines here» for as long as it stood open."""
+        first = "const errors = [];"
+        self.assertEqual(FLOW.count(first), 1)
+        self.flow(FLOW.replace(first, "await p.route('**/match', async (r) => { await new Promise((x) => setTimeout(x, 700));"
+                                      " await r.continue(); });\n  " + first))
+
+    def flow(self, script):
         with tempfile.TemporaryDirectory() as d:
             one, two = Path(d) / "a.xlsx", Path(d) / "b.xlsx"
             one.write_bytes(xlsx([[1, "Norvexin 10 mg 30 tab", 60, 28]]))
             two.write_bytes(xlsx([[1, "Zedocl 500 mg 20 tab", 100, 31], [2, "Norvexin 10 mg 30 tab", 60, 33]]))
-            out = run_node(self, FLOW, "owner", OWNER_PW, str(one), str(two), self.a, self.b, self.SHOT)
+            out = run_node(self, script, "owner", OWNER_PW, str(one), str(two), self.a, self.b, self.SHOT)
         self.assertEqual(out["errors"], [])
         self.assertIn("الشاشة مغلقة", out["offText"])
         self.assertEqual(out["columns"], ["raw_code", "raw_name", "public_price", "discount_pct"])

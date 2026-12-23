@@ -9180,19 +9180,20 @@ async function viewSupplierLists() {
       : `<p class="muted">لا توجد ليستة محفوظة. ارفع أول ليستة من هنا.</p>`;
   };
   const refresh = async () => { await load(); if (here()) { drawLists(); await compare(); } };
-  let tying = false;
-  const tie = async (id) => {                 // in steps: selling goes on between them, and leaving the page stops here
-    if (tying) return;
-    tying = true;
+  let tying = Promise.resolve();
+  const tie = (id) => (tying = tying.then(() => tieOne(id)));      // a list saved while another is being tied waits for its turn
+  const tieOne = async (id) => {              // in steps: selling goes on between them, and leaving the page stops here
     try {
-      for (;;) {
+      while (here() && ov.lists.some((l) => l.id === id)) {             // removed before its turn: nothing to tie
         const r = await api(`/api/procurement/lists/${encodeURIComponent(id)}/match`, { method: "POST", body: {} });
         if (!here()) return;
         if ($("#slGo")) $("#slGo").textContent = r.left ? `جارٍ ربط الأصناف… باقي ${r.left} سطر` : "";
         if (!r.left || !r.matched) break;
       }
+      if (!here()) return;
       await refresh();
-    } catch (e) { toast(e.message, true); } finally { tying = false; }
+      if (shown.id === id && !$("#slReview").hidden && !$("#slReview [data-line]")) await shown.again();      // opened before its names were tied
+    } catch (e) { toast(e.message, true); }
   };
   $("#slLists").addEventListener("click", async (e) => {
     const go = e.target.closest("[data-go]"), rev = e.target.closest("[data-rev]"), rm = e.target.closest("[data-rm]");
@@ -9263,11 +9264,14 @@ async function viewSupplierLists() {
   form?.addEventListener("change", (e) => { if (e.target.name === "supplier_id" || e.target.name === "file") { pickSeq++; $("#slRead").innerHTML = ""; } });
 
   // ---- tying the lines a person must decide
-  async function review(id, state, q = "", offset = 0) {
-    const box = $("#slReview"); box.hidden = false;
+  const shown = { seq: 0 };
+  async function review(id, state, q = "", offset = 0, stay = false) {
+    const box = $("#slReview"), mine = ++shown.seq; box.hidden = false;
+    Object.assign(shown, { id, again: () => review(id, state, q, offset, true) });
     let r;
     try { r = await api(`/api/procurement/lists/${encodeURIComponent(id)}/lines?state=${state}&offset=${offset}&q=${encodeURIComponent(q)}`); }
     catch (e) { toast(e.message, true); return; }
+    if (mine !== shown.seq) return;                          // another state was asked for while this one was on its way
     const sup = ov.lists.find((l) => l.id === id)?.supplier || "";
     const n = { suggested: r.suggested, unmatched: r.unmatched, none: r.none };
     box.innerHTML = `<h2>ربط أصناف ليستة ${esc(sup)}</h2>
@@ -9311,7 +9315,7 @@ async function viewSupplierLists() {
         } catch (er) { toast(er.message, true); }
       });
     });
-    box.scrollIntoView({ block: "start" });
+    if (!stay) box.scrollIntoView({ block: "start" });
   }
 
   // ---- the comparison
