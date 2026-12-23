@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 from app.catalog import service as cat
 from app.core import accounts, approvals, people
 from app.inventory import service as inv
+from app.purchasing.service import Purchasing
 from app.sales import channels
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
@@ -35,7 +36,7 @@ class Box(APICase):
     def setUp(self):
         super().setUp()
         approvals.clear()
-        self.s = Sales(self.db)
+        self.s0, self.s = self.s, Sales(self.db)           # the program's settings, and the sales
         self.owner = self.ctx.user_id
         people.set_pin(self.db, self.ctx, self.owner, "9753")
         self.asst = people.add_user(self.db, self.ctx, username="asst", full_name="كريم", password=PW, role_code="assistant")
@@ -165,10 +166,18 @@ class TestWhatIsApproved(Box):
         r = self.send("PATCH", f"/api/items/{secret}", {"public_price": 6000})
         self.assertNotIn("Hidden", r.text)
 
-    def test_another_pharmacys_invoice_has_no_words_here(self):
+    def test_another_pharmacys_things_have_no_words_here(self):
         other, octx = self.second_tenant()
-        s2 = Sales(self.db)
-        sid = s2.create(octx)
+        sid = self.s.create(octx)
+        customer = self.s.create_customer(octx, name="STRANGER customer", credit_limit=0)
+        item = cat.create_item(self.db, octx, {"name_en": "STRANGER item", "public_price": 7700})
+        invoice = Purchasing(self.db, self.s0).create_manual(octx, supplier_id=cat.create_supplier(self.db, octx, name="STRANGER supplier"))
+        for method, path, body in (("POST", f"/api/customers/{customer}/payments", {"amount": 100, "method": "cash"}),
+                                   ("PATCH", f"/api/items/{item}", {"public_price": 100}), ("POST", f"/api/purchases/{invoice}/approve", {}),
+                                   ("POST", f"/api/items/{item}/adjust", {"qty_delta": 5, "reason": "found"})):
+            r = self.send(method, path, body)
+            self.assertIn(r.status_code, (403, 404), (path, r.text))
+            self.assertNotIn("STRANGER", r.text)
         for method, path, body in (("GET", f"/api/sales/{sid}", None), ("POST", f"/api/sales/{sid}/return", {"lines": {"x": 1}, "preview": True}),
                                    ("POST", f"/api/sales/{sid}/return", {"lines": {"x": 1}, "refund_method": "cash", "reason": "تجربة"})):
             r = self.send(method, path, body)

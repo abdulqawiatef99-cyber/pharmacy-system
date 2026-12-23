@@ -4447,12 +4447,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise NotFound(msg("api.device_result_missing"))
         return J({"devices": device_words(req, checkout_results[key])})
 
-    def _may_see_figures(ctx, sid: str, new_sid: str | None = None):
-        """Whoever may open the invoice may see what a return of it would give back: nothing is written, and the save asks
+    def _may_see_figures(ctx, new_sid: str = ""):
+        """Whoever may open an invoice may see what a return of it would give back: nothing is written, and the save asks
         for each right by itself, with the figures in front of whoever types his PIN. A late return used to ask for one
         PIN to see them and a second one to save. The replacement of an exchange is opened by his own rights alone: an
         approval for one invoice shows nothing of another."""
-        Sales(db).get(ctx, sid)
         if new_sid:
             Sales(db).get(replace(ctx, approver_permissions=frozenset()), new_sid)
         seen = approvals.SEEN_BEFORE_THE_SAVE | ({"sales.return_others"} if ctx.can("sales.totals") else set())
@@ -4468,7 +4467,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
-            ctx = await run_in_threadpool(_may_see_figures, ctx, req.path_params["id"])
+            ctx = _may_see_figures(ctx)
             return J(await run_in_threadpool(Sales(db).return_quote, ctx, req.path_params["id"], lines,
                                              refund_method=str(b.get("refund_method", "")),
                                              channel_id=b.get("channel_id")))
@@ -4492,7 +4491,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
-            ctx = await run_in_threadpool(_may_see_figures, ctx, req.path_params["id"], str(b.get("new_sale_id") or ""))
+            ctx = await run_in_threadpool(_may_see_figures, ctx, str(b.get("new_sale_id") or ""))
             return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
                                              new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
                                              refund_method=str(b.get("refund_method", "")),
