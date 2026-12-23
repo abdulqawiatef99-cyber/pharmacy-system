@@ -654,7 +654,7 @@ class CashDrawer:
             return ctx.approver_id or ctx.user_id
         if not ctx.approver_id or ctx.approver_id == ctx.user_id or "cash.manage" not in ctx.approver_permissions:
             raise Forbidden(msg("cash.handover_pin"), code="approval_required",
-                            details={"permission": "cash.manage", "label": "استلام نقدية الشيفت"})
+                            details={"permission": "cash.manage", "label": "استلام نقدية الشيفت", "amount": moved})
         return ctx.approver_id
 
     def close_result(self, ctx: Context, shift_id: str) -> dict:

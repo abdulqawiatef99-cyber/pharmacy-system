@@ -2540,6 +2540,8 @@ class Sales:
 
     def return_receipt(self, ctx: Context, rid: str) -> dict:
         """One return with its items, for the printed return slip."""
+        from dataclasses import replace
+
         from .refunds import payments
 
         root = self.db.one("SELECT coalesce(part_of,id) id FROM sale_returns WHERE id=? AND org_id=?",
@@ -2549,7 +2551,9 @@ class Sales:
         rid = root["id"]
         r = dict(self.db.one("SELECT r.*, u.full_name by_name FROM sale_returns r LEFT JOIN users u ON u.id=r.created_by"
                              " WHERE r.id=? AND r.org_id=?", (rid, ctx.org_id)))
-        sale = self.get(ctx, r["sale_id"])
+        # whoever recorded the return gives the customer its paper, whoever sold the invoice
+        sale = self.get(replace(ctx, approver_permissions=ctx.approver_permissions | {"sales.return_others"})
+                        if r["created_by"] == ctx.user_id else ctx, r["sale_id"])
         parts = payments(self.db, ctx.org_id, rid)
         r["total"] = sum(p["amount"] for p in parts)
         r["channel"] = parts[0]["channel"]
