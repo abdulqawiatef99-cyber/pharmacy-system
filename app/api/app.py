@@ -4224,12 +4224,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except (TypeError, ValueError):
             raise ValidationFailed(f"قيمة غير صحيحة: {name}")
 
+    # One person signed in on two devices has one list of open invoices, and each screen used to take the last of them: two
+    # customers' items met in one invoice (23/12/2026). So the server remembers which device worked on an open invoice last.
+    # The name is one the browser made for itself: it opens nothing, a wrong or missing one only means «not known».
+    open_on: dict[str, tuple[str, float]] = {}
+
+    def device_of(req) -> str:
+        return req.headers.get("x-device", "")[:64]
+
+    def works_on(req, sid: str) -> None:
+        if device_of(req):
+            if len(open_on) > 5000:
+                open_on.clear()                      # nothing depends on an old one
+            open_on[sid] = (device_of(req), time.monotonic())
+
     @handler
     async def sales_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
         sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id") or None)
+        works_on(req, sid)
         return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
@@ -4244,12 +4259,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_get(req):
-        return J(Sales(db).get(ctx_of(req), req.path_params["id"]))
+        sale = Sales(db).get(ctx_of(req), req.path_params["id"])
+        if req.query_params.get("open"):             # the sale screen takes it: it is worked on there from now on
+            works_on(req, sale["id"])
+        return J(sale)
 
     @handler
     async def sales_add_line(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
+        works_on(req, req.path_params["id"])
         return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
                                          packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
                                          discount_bp=_int(b.get("discount_bp"), "discount"),
@@ -4262,7 +4281,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_drafts(req):
-        return J({"drafts": Sales(db).list_drafts(ctx_of(req))})
+        drafts = Sales(db).list_drafts(ctx_of(req))
+        for d in drafts:
+            name, at = open_on.get(d["id"], ("", 0.0))
+            d["elsewhere"] = bool(name and device_of(req) and name != device_of(req) and time.monotonic() - at < 12 * 3600)
+        return J({"drafts": drafts})
 
     @handler
     async def sales_details(req):

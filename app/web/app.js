@@ -731,6 +731,8 @@ function toast(msg, isError = false, ms = 0) {   // isError: true = red failure,
 }
 
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+// a name this browser made for itself, so that the server can tell one person's two devices apart (openDraft)
+const DEVICE = (() => { try { return localStorage.deviceName ||= newKey(); } catch { return ""; } })();
 
 // ------------------------------------------------------------------ on-screen approval
 // The owner or a manager types his PIN on this screen; the server checks it once and gives back a
@@ -983,6 +985,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const sentFrom = ["GET", "HEAD"].includes(method) ? null : { hash: routeHash(), epoch: SCREEN_EPOCH };
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
+  if (DEVICE) opts.headers["X-Device"] = DEVICE;
   if (form) opts.body = form;
   else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -7985,19 +7988,33 @@ function exchangeDevices(r) {
   if (dv.message) toast(dv.message, dv.receipt === "failed");
   return dv.receipt || "none";
 }
+// a return with nothing instead of it, typed on the exchange screen: the invoice's own page opens with these quantities in it
+let RETURN_TYPED = null;
 async function viewExchange() {
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
     <form class="row" id="exF"><input name="q" class="grow" placeholder="رقم الفاتورة أو كود الصنف أو الباركود أو تليفون العميل أو اسمه" autofocus><button class="btn small">ابحث</button></form>
     <div id="exList" class="mt"></div></section><div id="exSale"></div>`;
+  $("#exF").q.focus();
   let sale = null, draft = null, findings = [];
   CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);   // card devices (Codex P2 on #396)
   const H = (t) => `<span class="muted small">${t}</span>`;
-  const totals = async () => {
+  // what comes back of each line, in units: boxes and strips are typed apart, each beside its own word (a strip was returned as a box)
+  const typedBack = () => {
     const lines = {};
-    document.querySelectorAll("[data-xr]").forEach((i) => { const v = typedWhole(i.value); if (Number(v) > 0) lines[i.dataset.xr] = v; });
+    document.querySelectorAll("[data-xr]").forEach((i) => {
+      const v = typedWhole(i.value), had = lines[i.dataset.xr] ?? 0;
+      if (Number(v) > 0) lines[i.dataset.xr] = typeof v === "number" && typeof had === "number" ? had + v * i.dataset.size : v;      // «2.5» goes as it is: the server refuses it by name
+    });
+    return lines;
+  };
+  const totals = async () => {
+    const lines = typedBack();
     const box = $("#exTot");
     if (!box) return null;
-    if (!Object.keys(lines).length || !draft) { box.innerHTML = H("اكتب كمية المرتجع، وأضف صنف الاستبدال"); return null; }
+    if (!Object.keys(lines).length || !draft?.lines.length) {
+      box.innerHTML = H(Object.keys(lines).length ? "أضف صنف الاستبدال، أو اضغط الزر لتسجيل مرتجع بدون استبدال من صفحة الفاتورة" : "اكتب كمية المرتجع، وأضف صنف الاستبدال");
+      return null;
+    }
     try {
       const t = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { preview: true, lines, new_sale_id: draft.id, draft_version: draft.version, refund_method: $("#exRm").value } });
       box.innerHTML = `<div class="totals"><div>قيمة المرتجع<b>${money(t.returned)}</b></div><div>فاتورة الاستبدال<b>${money(t.new_total)}</b></div>
@@ -8010,23 +8027,31 @@ async function viewExchange() {
     // the replacement changed: decisions typed for the old findings never carry over (Codex P1 on #396)
     findings = []; if ($("#exSafe")) $("#exSafe").innerHTML = "";
     regAlertFresh(draft);            // a regulated replacement item warns the moment it is added, as on the sale screen
-    $("#exNew").innerHTML = draft && draft.lines.length ? `<table><tbody>${draft.lines.map((l) => `<tr><td>${bidi(upperEn(l.item.name))}</td><td>${l.qty_base}</td><td class="num">${money(l.net)}</td>
+    $("#exNew").innerHTML = draft && draft.lines.length ? `<table><tbody>${draft.lines.map((l) => `<tr><td>${bidi(upperEn(l.item.name))}</td>
+      <td><button type="button" class="btn small secondary" data-xqty="${esc(l.id)}" title="تعديل الكمية">${esc(fmtStock(l.qty_base, l.item))}</button></td><td class="num">${money(l.net)}</td>
       <td><button class="btn small secondary" data-xdel="${esc(l.id)}">✕</button></td></tr>`).join("")}</tbody></table>` : H("مفيش أصناف استبدال لسه");
+    $("#exNew").querySelectorAll("[data-xqty]").forEach((b) => b.addEventListener("click", async () => {
+      const l = draft.lines.find((x) => x.id === b.dataset.xqty), r = await qtyDialog(l.item, l.qty_base);
+      if (!r || r.qty === l.qty_base) return;
+      try { draft = await api(`/api/sales/${draft.id}/lines/${l.id}`, { method: "PATCH", body: { qty_base: r.qty } }); drawDraft(); totals(); } catch (e) { toast(e.message, true); }
+    }));
     $("#exNew").querySelectorAll("[data-xdel]").forEach((b) => b.addEventListener("click", async () => {
       try { draft = await api(`/api/sales/${draft.id}/lines/${b.dataset.xdel}`, { method: "DELETE" }); drawDraft(); totals(); } catch (e) { toast(e.message, true); }
     }));
   };
   const open = async (id) => {
     sale = (await api(`/api/returns/find?q=${encodeURIComponent($("#exF").q.value)}`)).sales.find((x) => x.id === id);
-    const full = await api(`/api/sales/${id}`);
+    const full = await api(`/api/sales/${id}`), item = Object.fromEntries(full.lines.map((l) => [l.id, l.item])), Q = (q, l) => esc(fmtStock(q, item[l.id]));
+    const back = (l, size, word) => `<label class="row nowrap"><input class="narrow" type="number" min="0" max="${Math.floor(l.returnable / size)}" step="1" inputmode="numeric" data-xr="${esc(l.id)}" data-size="${size}"> <span>${esc(word)}</span></label>`;
     $("#exSale").innerHTML = `<section class="panel"><div class="row between"><h2>فاتورة ${sale.sale_no} — ${esc(sale.customer || "بدون عميل")}</h2>
       ${sale.in_window ? `<span class="badge b-ok">في مدة المرتجع (المدة: ${sale.window_days})</span>` : `<span class="badge b-warn">⚠ بعد مدة المرتجع (${sale.age_days} يوم) — محتاج موافقة</span>`}</div>
       <table><thead><tr><th>الصنف</th><th>الكود</th><th>اتباع</th><th>اترجع قبل كده</th><th>متاح للمرتجع</th><th>الصافي بعد الخصم</th><th>كمية المرتجع</th></tr></thead><tbody>
-      ${sale.lines.map((l) => `<tr><td>${bidi(upperEn(l.name))}</td><td>${esc(l.code || "")}</td><td>${l.sold}</td><td>${l.returned}</td><td>${l.returnable}</td><td class="num">${money(l.net)}</td>
-        <td>${l.returnable ? `<input class="narrow" type="number" min="0" max="${l.returnable}" step="1" inputmode="numeric" data-xr="${esc(l.id)}">` : H("اترجع كله")}</td></tr>`).join("")}</tbody></table>
+      ${sale.lines.map((l) => `<tr><td>${bidi(upperEn(l.name))}</td><td>${esc(l.code || "")}</td><td>${Q(l.sold, l)}</td><td>${Q(l.returned, l)}</td><td>${Q(l.returnable, l)}</td><td class="num">${money(l.net)}</td>
+        <td>${l.returnable ? `<div class="row nowrap">${item[l.id].pack_size > 1 && l.returnable >= item[l.id].pack_size ? back(l, item[l.id].pack_size, packName(item[l.id])) : ""}${back(l, 1, unitName(item[l.id]))}</div>` : H("اترجع كله")}</td></tr>`).join("")}</tbody></table>
       <div class="row mt"><label class="f">المرتجع يرجع<select id="exRm">${refundOptions(full, false, true).map((o) => `<option value="${o.value}" ${o.selected ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${esc(o.label)}</option>`).join("")}</select></label>
-        <label class="f grow">السبب<input id="exWhy" placeholder="مثال: العميل غيّر الصنف"></label></div>
-      <h3 class="mt">أصناف الاستبدال</h3><form class="row" id="exAdd"><input name="q" class="grow" placeholder="امسح الباركود أو اكتب الصنف"><input name="n" class="narrow" type="number" min="1" step="1" value="1"><button class="btn small secondary">ضيف</button></form>
+        <label class="f grow"><span>السبب (مطلوب)</span><input id="exWhy" placeholder="مثال: العميل غيّر الصنف"></label></div>
+      <h3 class="mt">أصناف الاستبدال</h3><form class="row" id="exAdd"><input name="q" class="grow" autocomplete="off" placeholder="امسح الباركود أو اكتب الصنف"><input name="n" class="narrow" type="number" min="1" step="1" value="1" aria-label="الكمية"><button class="btn small secondary">ضيف</button></form>
+      <div id="exRes" class="results mt"></div>
       <div id="exNew" class="mt"></div><div id="exTot" class="mt"></div><div id="exSafe" class="mt"></div>
       <div class="row mt"><label class="f">الفرق يتدفع<select id="exPm"><option value="cash">نقدي</option><option value="card">بطاقة</option><option value="transfer">تحويل</option>${sale.customer_id ? `<option value="credit">على حساب العميل</option>` : ""}</select></label>
         <label class="f" id="exChW" hidden>وسيلة الدفع<select id="exCh"></select></label>
@@ -8055,20 +8080,60 @@ async function viewExchange() {
     };
     document.querySelectorAll("[data-xr]").forEach((i) => i.addEventListener("input", () => totals()));
     $("#exRm").addEventListener("change", () => totals());
-    $("#exAdd").addEventListener("submit", async (e) => {
+    // The barcode of a box adds a box, as on the sale screen: it used to add one strip at the strip's price, and the customer was
+    // paid back instead of paying (23/12/2026). A name that finds several items shows them, never the first in silence.
+    const add = $("#exAdd"), res = $("#exRes");
+    let found = [], asked = "";
+    const mark = (step) => {
+      const rows = [...res.children], on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
+      rows.forEach((r) => r.classList.toggle("on", r === on));
+      on?.scrollIntoView({ block: "nearest" });
+    };
+    const put = async (it, strip) => {
+      if (refuseSuspended(it)) return;
+      const n = typedWhole(add.n.value) || 1;
+      let [packs, units, partial] = scanAddQty(it, strip);
+      if (partial && n > 1) [packs, units, partial] = [1, 0, false];               // two boxes asked for are never two strips
+      if (!draft) draft = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
+      draft = await api(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } });
+      if (partial) toast(`مفيش علبة كاملة، اتنزل ${unitName(it)}`, "warn");
+      add.q.value = ""; add.n.value = "1"; res.innerHTML = ""; found = [];
+      drawDraft(); totals(); add.q.focus();
+    };
+    const putSafe = (it, strip) => put(it, strip).catch((err) => toast(err.message, true));
+    add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
+    add.q.addEventListener("keydown", (e) => {
+      if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); mark(e.key === "ArrowDown" ? 1 : -1); }
+      else if (found.length && e.key === "Enter" && add.q.value.trim() === asked) {
+        e.preventDefault();
+        if (!e.repeat) putSafe(found[[...res.children].findIndex((r) => r.classList.contains("on"))], e.shiftKey);
+      }
+    });
+    add.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const q = e.target.q.value.trim(), n = typedWhole(e.target.n.value) || 1;
+      const q = add.q.value.trim();
       if (!q) return;
       try {
-        const r = await findItems(q, 1), it = (r.items || r)[0];
-        if (!it) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
-        if (!draft) draft = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
-        draft = await api(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, units: n, client_ref: newKey() } });
-        e.target.q.value = ""; drawDraft(); totals();
+        const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.items || r;
+        if (add.q.value.trim() !== q) return;
+        if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
+        if (items.length === 1) { await put(items[0], false); return; }
+        [found, asked] = [items, q];
+        res.innerHTML = items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
+          <b class="price">${money(it.next_pack_price ?? it.next_unit_price) || "—"} ج</b><button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
+          ${it.pack_size > 1 && !it.is_service ? `<button type="button" class="btn small secondary" data-xadd="${i}" data-strip="1">${esc(unitName(it))}</button>` : ""}</div>`).join("");
+        res.querySelectorAll("[data-xadd]").forEach((b) => b.addEventListener("click", () => withBusy(b, () => putSafe(found[+b.dataset.xadd], !!b.dataset.strip))));
+        mark(1);
       } catch (err) { toast(err.message, true); }
     });
     $("#exGo").addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget, got = await totals();
+      const btn = ev.currentTarget, lines = typedBack();
+      if (Object.keys(lines).length && !draft?.lines.length) {              // nothing instead of it: the invoice's own page returns it, with what he typed
+        RETURN_TYPED = { id: sale.id, lines, why: $("#exWhy").value };
+        location.hash = `#/sales/${sale.id}`;
+        return;
+      }
+      const got = await totals();
       if (!got) { toast("اكتب كمية المرتجع، وأضف صنف الاستبدال", true); return; }
       await withBusy(btn, async () => {
         try {
@@ -8096,16 +8161,28 @@ async function viewExchange() {
       });
     });
   };
+  let listed = "";
+  $("#exF").q.addEventListener("keydown", (e) => {              // by the keyboard: ↑ ↓ among the invoices, Enter opens the marked one
+    const rows = [...$("#exList").querySelectorAll("[data-xs]")], step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!rows.length || $("#exF").q.value !== listed) return;
+    const at = rows.findIndex((r) => r.classList.contains("sel"));
+    if (step) { e.preventDefault(); const to = Math.min(rows.length - 1, Math.max(0, at + step)); rows.forEach((r, i) => r.classList.toggle("sel", i === to)); rows[to].scrollIntoView({ block: "nearest" }); }
+    else if (e.key === "Enter" && !e.repeat) { e.preventDefault(); rows[Math.max(0, at)].click(); }
+  });
   $("#exF").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      listed = e.target.q.value;
       const r = await api(`/api/returns/find?q=${encodeURIComponent(e.target.q.value)}`);
       const mine = r.sales.filter((x) => !x.other_seller), others = r.sales.filter((x) => x.other_seller);
       $("#exList").innerHTML = (mine.length ? `<table><thead><tr><th>الفاتورة</th><th>اليوم</th><th>العميل</th><th>الإجمالي</th><th></th></tr></thead><tbody>
         ${mine.map((x) => `<tr class="clickable" data-xs="${esc(x.id)}"><td>${x.sale_no}</td><td>${esc(dayDmy(x.completed_at))}</td><td>${esc(x.customer || "")}</td><td class="num">${money(x.total)}</td>
           <td>${x.in_window ? "" : `<span class="badge b-warn">بعد المدة</span>`}</td></tr>`).join("")}</tbody></table>` : others.length ? "" : H("مفيش فواتير بالبحث ده"))
         + colleagueStubs(others);
-      $("#exList").querySelectorAll("[data-xs]").forEach((tr) => tr.addEventListener("click", () => open(tr.dataset.xs).catch((err) => toast(err.message, true))));
+      $("#exList").querySelectorAll("[data-xs]").forEach((tr, i) => {
+        tr.classList.toggle("sel", !i);
+        tr.addEventListener("click", () => open(tr.dataset.xs).then(() => $("#exSale [data-xr]")?.focus()).catch((err) => toast(err.message, true)));
+      });
       bindColleagueStubs($("#exList"));
     } catch (err) { toast(err.message, true); }
   });
@@ -8213,6 +8290,14 @@ async function viewSale(id) {
   </section>`;
   // owner 18/11: the field started at 0 and typing 3 gave 30; it starts empty and a click selects what is there
   app.querySelectorAll("[data-ret]").forEach((i) => i.addEventListener("focus", () => i.select()));
+  if (RETURN_TYPED?.id === id && $("#rGo")) {
+    app.querySelectorAll("[data-ret]").forEach((i) => { i.value = RETURN_TYPED.lines[i.dataset.ret] ?? ""; });
+    $("#rReason").value = RETURN_TYPED.why;
+    ($("#rReason").value ? $("#rGo") : $("#rReason")).focus();
+    $("#rRow").scrollIntoView({ block: "center" });
+    toast("مرتجع بدون استبدال: راجع الكميات والسبب، ثم اضغط «تسجيل المرتجع»", "warn");
+  }
+  RETURN_TYPED = null;
   $("#dcGo")?.addEventListener("click", async (ev) => {
     const btn = ev.currentTarget, reason = ($("#dcReason").value || "").trim();
     if (btn.disabled) return;
@@ -10092,8 +10177,18 @@ function linePrice(l) {
   return prices.length === 1 ? money(prices[0].price) :
     prices.map((p) => `${salePriceQty(p, l.item)} × ${money(p.price)}`).join("<br>");
 }
+// One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
+// last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
+// other device is on, else a new one; an invoice of the other device is opened only when he presses it and says so.
+const draftHere = (tabs) => {
+  let last = null;
+  try { last = localStorage.getItem(`posLast:${ME.user.id}`); } catch { /* not kept here */ }
+  return tabs.find((d) => d.id === last) || tabs.filter((d) => !d.elsewhere).at(-1);
+};
+const keepDraftHere = () => { try { localStorage.setItem(`posLast:${ME.user.id}`, SALE.id); } catch { /* not kept here */ } };
 async function openDraft(id) {
-  SALE = id ? await api(`/api/sales/${id}`) : await api("/api/sales", { method: "POST", body: {} });
+  SALE = id ? await api(`/api/sales/${id}?open=1`) : await api("/api/sales", { method: "POST", body: {} });
+  keepDraftHere();
   POS.details = false;                           // the payment is not reset: it stays with the invoice (POS_PAY)
 }
 
@@ -10120,9 +10215,9 @@ async function viewPos(afterCheckout = false, doneId = null) {
   const alone = afterCheckout && doneId && POS.tabsUser === ME.user.id && POS.tabs?.length === 1 && POS.tabs[0].id === doneId;
   const [tabs, fresh] = await Promise.all([api("/api/sales/drafts").then((r) => r.drafts),
     alone && !SALE ? api("/api/sales", { method: "POST", body: {} }) : null]);
-  if (fresh) { SALE = fresh; POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; }
+  if (fresh) { SALE = fresh; keepDraftHere(); POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; }
   if (!SALE || SALE.status !== "draft" || !tabs.some((d) => d.id === SALE.id)) {
-    if (!(fresh && SALE?.id === fresh.id)) await openDraft(tabs.at(-1)?.id);
+    if (!(fresh && SALE?.id === fresh.id)) await openDraft(draftHere(tabs)?.id);
     if (!tabs.some((d) => d.id === SALE.id)) tabs.push({ id: SALE.id, kind: SALE.kind, lines: SALE.lines.length });
   }
   POS.tabs = tabs; POS.tabsUser = ME.user.id;
@@ -10141,7 +10236,7 @@ async function posRevalidate(sid) {
   } catch { return; }                       // offline: what is shown stays; every change is checked by the server
   if (!current() || SALE?.id !== sid) return;
   const [rcfg, ui, tabs, sale] = got;
-  const key = (list) => JSON.stringify(list.map((d) => [d.id, d.kind, d.lines]));
+  const key = (list) => JSON.stringify(list.map((d) => [d.id, d.kind, d.lines, !!d.elsewhere]));
   const sameTabs = key(tabs) === key(POS.tabs || []);
   const sameSettings = JSON.stringify(rcfg) === JSON.stringify(RCFG) && JSON.stringify(ui) === JSON.stringify(ME.ui);
   RCFG = rcfg; ME.ui = ui; POS.tabs = tabs;
@@ -10207,7 +10302,7 @@ function drawPos(tabs) {
     <section class="pos-main invoice-main">
       <div class="pos-work">
         <nav class="tabs" aria-label="الفواتير المفتوحة">${tabs.map((d, i) => `<button class="tab ${d.id === SALE.id ? "on" : ""}" data-tab="${esc(d.id)}" data-n="${i + 1}">
-      فاتورة ${i + 1}${d.kind === "delivery" ? " · توصيل" : ""} · ${d.lines ? `${d.lines} صنف` : "فارغة"}
+      فاتورة ${i + 1}${d.kind === "delivery" ? " · توصيل" : ""} · ${d.lines ? `${d.lines} صنف` : "فارغة"}${d.elsewhere && d.id !== SALE.id ? ` · <span>على جهاز آخر</span>` : ""}
       <span class="x" data-close="${esc(d.id)}" title="أغلق هذه الفاتورة" aria-label="إغلاق">✕</span></button>`).join("")}
     <button class="tab add" id="tabNew" title="فاتورة جديدة (${esc(posKey("new_sale"))})">+ فاتورة <kbd>${esc(posKey("new_sale"))}</kbd></button></nav>
       <div class="pos-entry">
@@ -10244,6 +10339,8 @@ function drawPos(tabs) {
   renderCart(); renderSide();                    // renderCart draws the quick row too (syncQuick)
   document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", async (e) => {
     if (e.target.dataset.close) return;
+    if (b.dataset.tab !== SALE?.id && (POS.tabs || tabs).find((d) => d.id === b.dataset.tab)?.elsewhere
+      && !confirm("هذه الفاتورة مفتوحة الآن على جهاز آخر باسمك، وقد تكون لعميل آخر. هل تكملها من هذا الجهاز؟")) return;
     await openDraft(b.dataset.tab); viewPos();
   }));
   document.querySelectorAll("[data-close]").forEach((x) => x.addEventListener("click", async (e) => {
