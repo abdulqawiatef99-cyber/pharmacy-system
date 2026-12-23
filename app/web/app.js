@@ -985,7 +985,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const sentFrom = ["GET", "HEAD"].includes(method) ? null : { hash: routeHash(), epoch: SCREEN_EPOCH };
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
-  if (DEVICE) opts.headers["X-Device"] = DEVICE;
+  if (typeof DEVICE !== "undefined" && DEVICE) opts.headers["X-Device"] = DEVICE;
   if (form) opts.body = form;
   else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
