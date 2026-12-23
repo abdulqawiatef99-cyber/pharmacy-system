@@ -6,11 +6,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
-from ..core import notify
+from ..core import accounts, notify
 from ..core.errors import ValidationFailed
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
+from ..sales.estock_returns import day_returns
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
 from ..core.clock import pharmacy_tz
@@ -67,6 +68,8 @@ def sales_report(db: Database, ctx: Context, date_from: str, date_to: str) -> di
         h["total"] += r["total"] or 0
     for when, r in local_buckets(db, "r.created_at", refund_cols, RETURN_ACTIVITY, p):
         add_day(when, r)
+    for x in day_returns(db, *p):                          # of the old program's invoices
+        add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {"returns": x["refund"], "refund_total": x["refund"]})
     daily = [days[k] for k in sorted(days)]
     by_hour = [hours[k] for k in sorted(hours)]
     by_user = [dict(r) for r in db.all(

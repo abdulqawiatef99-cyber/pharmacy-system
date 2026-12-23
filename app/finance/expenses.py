@@ -214,7 +214,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     """Owner only. Gross profit = sales (after discounts and returns) - cost of what was sold.
     Net profit = gross - approved expenses of the same period."""
     ctx.require("costs.read")
-    from ..sales.service import RETURN_ACTIVITY, day_return_cost, local_day_bounds
+    from ..sales.service import day_refunds, day_return_cost, local_day_bounds
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except ValueError:
@@ -228,7 +228,8 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
                " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?", p)
     # a return counts on the day it was made, with its cost, as on the sales page and in the day's review (#146): taken off
     # the invoice's day, a month already read lost money when something of it came back after it ended
-    back = db.one("SELECT coalesce(sum(r.total - r.rounding),0) value, coalesce(sum(r.rounding),0) rounding" + RETURN_ACTIVITY, p)
+    back = day_refunds(db, *p)
+    returns = back["total"] - back["rounding"]
     back_cost, unknown = day_return_cost(db, *p)
     cost = -back_cost * 100
     # one row per distinct unit cost (M-054): the sum of cost * qty is the same, added per cost instead of per allocation
@@ -244,7 +245,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     from . import reconcile
     claim = reconcile.claim_discounts(db, ctx.org_id, d1.isoformat(), d2.isoformat())        # F108: lowers revenue
     supplier_disc = reconcile.discounts_received(db, ctx.org_id, d1.isoformat(), d2.isoformat())   # F106
-    revenue = s["sales"] - back["value"] - claim
+    revenue = s["sales"] - returns - claim
     exp = [dict(r) for r in db.all(
         "SELECT c.name category, sum(e.amount) amount FROM expenses e JOIN expense_categories c ON c.id=e.category_id"
         " WHERE e.org_id=? AND e.branch_id=? AND e.status='approved' AND e.spent_on BETWEEN ? AND ? GROUP BY c.id ORDER BY 2 DESC",
@@ -254,7 +255,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     expenses_total = sum(e["amount"] for e in exp)
     gross = revenue - cost_p + s["fees"]
     return {"from": d1.isoformat(), "to": d2.isoformat(), "invoices": s["n"], "sales": s["sales"], "discount": s["discount"],
-            "returns": back["value"], "revenue": revenue, "delivery_fees": s["fees"], "cost": cost_p, "gross_profit": gross,
+            "returns": returns, "revenue": revenue, "delivery_fees": s["fees"], "cost": cost_p, "gross_profit": gross,
             "gross_margin_pct": round(gross / revenue * 100, 1) if revenue > 0 else None, "expenses": exp,
             "claim_discounts": claim, "supplier_discounts": supplier_disc, "cash_rounding": s["rounding"] - back["rounding"],
             "expenses_total": expenses_total, "net_profit": gross - expenses_total + supplier_disc,
