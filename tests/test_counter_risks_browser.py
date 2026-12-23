@@ -122,6 +122,23 @@ NEXT = HEAD + r"""
   out.first = await p.locator(ids).count();
 """ + TAIL
 
+SECOND = HEAD + r"""
+  p.on('dialog', (d) => d.accept());
+  await p.route('**/api/sales/*/lines/*', async (r) => { if (r.request().method() === 'PATCH') await new Promise((ok) => setTimeout(ok, 400)); await r.continue(); });
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posCart [data-qty]');
+  const qty = (i) => p.locator('#posCart [data-qty]').nth(i);
+  // 3 on the first line, and he is typing on the second when the first one's answer comes
+  await qty(0).click(); await p.keyboard.type('3'); await qty(1).click(); await p.waitForTimeout(250); await p.keyboard.type('4');
+  await p.waitForTimeout(900); out.shown = await qty(1).inputValue();
+  await p.click('#posQ'); await p.waitForTimeout(900);
+  out.left = await p.evaluate(() => [...document.querySelectorAll('#posCart [data-qty]')].map((f) => [f.value, f.dataset.was]));
+  // a quantity refused on this invoice does not hold the press of the next one
+  await qty(0).click(); await p.keyboard.type('500'); await p.click('#posQ'); await p.waitForTimeout(900); out.box = await qty(0).inputValue();
+  await p.keyboard.press('Insert'); await count(p, 0);
+  await p.focus('#posQ'); await scan(p, codes[0]); await count(p, 1); await p.keyboard.press('F9');
+  out.sold = await p.waitForSelector('#saleDone', { timeout: 5000 }).then(() => true, () => false);
+""" + TAIL
+
 
 @needs_browser
 class CounterRisks(APICase):
@@ -155,6 +172,20 @@ class CounterRisks(APICase):
         self.assertEqual(sorted(out["answers"]), ["SWAP 10MG", "SWAP 5MG"])
         self.assertIn(out["answers"][1], out["second"].upper())
         self.assertEqual(out["plain"], ["3", "العميل لا يحتاجه", "rGo"])
+
+    def test_a_number_typed_while_another_line_is_being_saved_is_saved_too(self):
+        sid = self.sales.create(self.ctx)
+        for n in range(2):
+            item = cat.create_item(self.db, self.ctx, {"name_en": f"Piece {n} cream", "pack_size": 1, "public_price": 2000 + 500 * n}, force=True)
+            with self.db.transaction():
+                batch = inv.get_or_create_batch(self.db, self.ctx, item, "P", (local_today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=10, batch_id=batch, movement_type="purchase", unit_cost=Decimal("5"))
+            self.sales.add_line(self.ctx, sid, item, packs=1)
+        out = run_node(self, SECOND, "owner", OWNER_PW, *CODES)
+        self.assertEqual(out["shown"], "4")
+        self.assertEqual(out["left"], [["3", "3"], ["4", "4"]])           # it was shown as 4 and held as 1
+        self.assertEqual((out["box"], out["sold"]), ("3", True))
+        self.assertEqual([r["qty_base"] for r in self.db.all("SELECT qty_base FROM sale_lines WHERE sale_id=? ORDER BY line_no", (sid,))], [3, 4])
 
     def test_the_next_customer_gets_an_empty_invoice_and_not_the_one_that_waits(self):
         out = run_node(self, NEXT, "owner", OWNER_PW, *CODES)
