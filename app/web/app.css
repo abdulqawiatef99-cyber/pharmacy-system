@@ -860,7 +860,10 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-lines-panel .lines th:nth-child(7) { inline-size: 4rem; }
   .purchase-lines-panel .lines th:nth-child(8) { inline-size: 5.6rem; }
 }
-@media screen and (min-width: 761px) and (max-width: 1199px) { .purchase-workspace { grid-template-columns: minmax(0, 1fr) 240px; } }
+@media screen and (min-width: 761px) and (max-width: 1199px) {
+  .purchase-workspace { grid-template-columns: minmax(0, 1fr) 240px; }
+  .purchase-fields > label:has([readonly]) { flex-wrap: wrap; }
+}
 @media screen and (min-width: 761px) and (max-width: 900px) { .purchase-workspace { margin-block-end: -10px; } }
 :root:not([data-density="comfortable"]) #app .purchase-lines-panel { --table-padding: 1px; --table-input: 28px; }
 
