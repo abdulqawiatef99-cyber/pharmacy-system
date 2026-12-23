@@ -55,10 +55,13 @@ class Shelf:
         return [(len(list(g)), str(k[1])) for k, g in groupby(self.units, key=lambda u: (u[0], u[2]))]
 
 
-class TestARandomMonth(Case):
+class Month(Case):
+    """What happens in a pharmacy, at random, on the program and on the model alike."""
+    seed = SEED
+
     def setUp(self):
         super().setUp()
-        self.rng = random.Random(SEED)
+        self.rng = random.Random(self.seed)
         self.items, self.shelf, self.sold, self.bought, self.done = [], {}, [], [], {}
         for n, pack in enumerate((1, 1, 2, 3, 3, 10)):
             price = 6000 + 1200 * n
@@ -218,14 +221,19 @@ class TestARandomMonth(Case):
             self.assertEqual(got, s.by_arrival(), (item, lot, self.done))
         self.assertEqual(layers.problems(self.db, self.ctx.org_id), [])
 
-    def test_the_month(self):
+    def one(self):
         ops = [(self.op_sell, 46), (self.op_buy, 20), (self.op_return, 11), (self.op_void, 3), (self.op_gone, 5),
                (self.op_found, 3), (self.op_count, 4), (self.op_cancel, 4), (self.op_to_supplier, 5)]
         fns, weights = zip(*ops)
+        self.rng.choices(fns, weights)[0]()
+
+
+class TestARandomMonth(Month):
+    def test_the_month(self):
         self.op_buy()
         chosen = opened = checked = False
         while self.movements() < MOVES:
-            self.rng.choices(fns, weights)[0]()
+            self.one()
             n = self.movements()
             if not chosen and n > MOVES // 5:                                # closed until here: filled from what happened
                 self.assertEqual(self.db.one("SELECT count(*) n FROM cost_layers")["n"], 0)

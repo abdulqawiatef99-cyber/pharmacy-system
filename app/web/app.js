@@ -1611,6 +1611,7 @@ const routes = [
   [/^#\/owner-reports$/, viewOwnerReports],
   [/^#\/stock-check$/, viewStockCheck],
   [/^#\/profit$/, viewProfit],
+  [/^#\/cost-per-lot$/, viewCostPerLot],
   [/^#\/day-review$/, viewDayReview],
   [/^#\/hikma-claim$/, viewHikmaClaim],
   [/^#\/hospital-store$/, viewHospitalStore],
@@ -2009,7 +2010,7 @@ const SCREENS = {
   pos: ["شاشة البيع", "sales.create"], sales: ["فواتير البيع", "sales.read"], exchange: ["مرتجع واستبدال", "sales.return"], purchases: ["الشراء", "purchases.read"],
   items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"], "change-count": ["عدّ الفكة", "cash.close"],
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
-  expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
+  expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "cost-per-lot": ["التكلفة: كل علبة بخصمها", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
   shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], messages: ["الرسائل والمهام", "staff.messages"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
   procurement: ["الطلبية", "purchases.read"], "supplier-lists": ["الليستة والمقارنة", "costs.read"], deadstock: ["الرواكد", "purchases.read"], clearance: ["عرض التصريف", "costs.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
@@ -2098,6 +2099,7 @@ const HELP = {
   reports: ["التقارير: المبيعات، وتحذيرات الأصناف، وخسائر المخزون، والصلاحية.", ["كل تقرير له زر Excel وزر طباعة."]],
   "owner-reports": ["تقارير المالك: الموظفون، والعملاء، والخزينة، والمرتجعات، والخصومات، والأسعار.", ["اختر التقرير من الأزرار ثم الفترة."]],
   profit: ["الربح: المبيعات ناقص التكلفة والمصروفات لفترة.", []],
+  "cost-per-lot": ["التكلفة: كل علبة بخصمها. مقارنة بين طريقتين لحساب التكلفة: المتوسط، وتكلفة كل علبة من فاتورة شرائها.", ["الصفحة للقراءة: مفيش رقم بيتغير لحد ما المالك يفتح الطريقة الجديدة.", "الفتح والرجوع بيبدأوا من أول يوم في شهر، والفواتير القديمة مابتتحسبش من جديد."]],
   "hospital-store": ["رصيد مخزن مستشفى الحكمة لوحده، مش من رصيد الصيدلية ولا قيمتها. بيتباع بس على فاتورة «مخزن البيع: مخزن مستشفى الحكمة» لعميل فرع شبين أو ميت خلف.", ["الرصيد بيدخل من ملف hospital-stock.csv بتاع نقل إي ستوك (معاينة الأول)، أو يدوي لأصناف قليلة.", "المالك بيفتح الميزة ويقفلها من هنا."]],
   "hikma-claim": ["مطالبة مستشفى نور الحكمة لأي فترة، لكل فرع لوحده: مخزن الصيدلية (التكلفة + نص الربح) ومخزن المستشفى (نص الربح).", ["ملف «Excel للمستشفى» من غير تكلفة: ده اللي يتبعت.", "«Excel داخلي» فيه التكلفة والربح: للمالك والمحاسب بس."]],
   "dispensing-notes": ["ملاحظات الصرف: تذكير بيظهر للبائع مرة واحدة في الفاتورة لما يكون فيها صنف بالمادة الفعالة دي، ومبيوقفش البيع.", ["الخمس مواد من دليل قرار هيئة الدواء 375 لسنة 2026 شغالة من الأول.", "أي مادة تانية بتبدأ مقفولة «محتاج تأكيد» لحد ما تشغلها."]],
@@ -5126,9 +5128,9 @@ async function viewItem(id) {
       <p class="muted">${c.monthly.some((m) => m.source === "import") ? "الأعمدة الفاتحة من مبيعات البرنامج القديم." : ""} الأرقام بالـ ${esc(unitName(c))}.</p>
     </section>
     <section class="panel"><h2>التشغيلات والصلاحية</h2>
-      ${c.batches ? `<table><thead><tr><th>الصلاحية</th><th>التشغيلة</th><th>الكمية</th><th>السعر</th><th>وردت من</th></tr></thead><tbody>
+      ${c.batches ? `<table><thead><tr><th>الصلاحية</th><th>التشغيلة</th><th>الكمية</th><th>السعر</th>${c.batches.some((b) => b.boxes) ? "<th>التكلفة وخصم الشراء</th>" : ""}<th>وردت من</th></tr></thead><tbody>
         ${c.batches.map((b) => `<tr><td><span class="badge ${expCls(b.expiry_date)}">${b.expiry_date && b.expiry_date < today ? "✕ " : b.expiry_date && b.expiry_date < soon ? "⚠ " : ""}${esc(dmy(b.expiry_date ? b.expiry_date.slice(0, 7) : "غير مسجلة"))}</span>${b.batch_id && ME.permissions.includes("inventory.adjust") ? ` <button type="button" class="btn small secondary noprint" data-expfix="${esc(b.batch_id)}" data-expfix-no="${esc(b.batch_no || "")}" data-expfix-old="${esc(b.expiry_date || "")}">تصحيح الصلاحية</button>` : ""}</td>
-          <td>${esc(b.batch_no || "—")}</td><td>${esc(packs(b.qty, c))}</td><td>${b.public_price != null ? money(b.public_price) : money(c.public_price)}</td><td>${esc(b.supplier || "—")}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">لا يوجد رصيد</td></tr>`}</tbody></table>
+          <td>${esc(b.batch_no || "—")}</td><td>${esc(packs(b.qty, c))}</td><td>${b.public_price != null ? money(b.public_price) : money(c.public_price)}</td>${b.boxes ? `<td>${b.boxes.map((x) => `<div>${boxWords(x, c)}</div>`).join("") || "—"}</td>` : ""}<td>${esc(b.supplier || "—")}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">لا يوجد رصيد</td></tr>`}</tbody></table>
         <p class="badge b-info mt">ℹ كل تشغيلة بسعرها: إذا زاد السعر، يُباع القديم بسعره حتى ينفد.</p>` : ""}
       ${c.suppliers ? `<h2 class="mt">الموردون وآخر أسعار الشراء</h2><table><thead><tr><th>المورد</th><th>آخر مرة</th><th>الخصم</th><th>سعر الشراء</th></tr></thead><tbody>
         ${c.suppliers.map((sp, i) => `<tr${i === 0 && c.suppliers.length > 1 ? ` class="best"` : ""}><td>${esc(sp.supplier)}${i === 0 && c.suppliers.length > 1 ? ` <span class="badge b-ok">✓ الأرخص</span>` : ""}</td>
@@ -8891,6 +8893,13 @@ async function deliveryToCredit(saleId, reason, after) {
   } catch (er) { toast(er.message, true); }
 }
 
+// One row for each lot of a sold line: a lot sold at two costs of its own is two rows in the books (ADR-032), never two lots.
+const lotsOf = (rows) => [...rows.reduce((lots, a) => {
+  const lot = lots.get(a.batch_id);
+  if (lot) { lot.qty += a.qty; lot.returned_qty += a.returned_qty || 0; } else lots.set(a.batch_id, { ...a, returned_qty: a.returned_qty || 0 });
+  return lots;
+}, new Map()).values()];
+
 async function viewSale(id) {
   const s = await api(`/api/sales/${id}`);
   const can = (p) => ME?.permissions?.includes(p);
@@ -8941,7 +8950,7 @@ async function viewSale(id) {
       <td class="num">${l.official_prices.map((p) => money(p.gross)).join("<br>")}</td>
       <td class="num">${money(l.discount)}${l.invoice_share ? `<div class="muted small">من خصم الفاتورة: ${money(l.invoice_share)}</div>` : ""}</td>
       <td class="num">${money(l.line_total ?? l.net)}</td>
-      <td class="muted">${l.allocations.map((a) => `${esc(a.expiry_date ? dmy(a.expiry_date.slice(0, 7)) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
+      <td class="muted">${lotsOf(l.allocations).map((a) => `${esc(a.expiry_date ? dmy(a.expiry_date.slice(0, 7)) : "—")}: ${a.qty}${a.returned_qty ? ` (المُرتجع ${a.returned_qty})` : ""}`).join("، ")}</td>
       ${s.status === "completed" && can("sales.return") && !courierPending ? `<td>${returnable(l) ? `<input type="number" min="0" max="${returnable(l)}" step="1" value="" placeholder="0" inputmode="numeric" data-ret="${l.id}" class="narrow">
         <span class="muted">من ${returnable(l)}</span>` : `<span class="muted">إرجاع الكل</span>`}</td>` : ""}</tr>`).join("")}
     </tbody></table></div>
@@ -11943,7 +11952,10 @@ function lineBalance(l) {
       // the line's own cost, so it reconciles with the line's total and the profit beside it; the unit's share is in
       // the tooltip
       const unit = l.cost_unit != null && l.qty_base > 1 ? ` title="${esc(`${money(l.cost_unit)} ج للوحدة`)}"` : "";
-      inner.push(`<span${unit}>تكلفة <bdi>${money(l.cost)}</bdi></span>`);
+      // each box at its own purchase discount, once that is the way of costing (ADR-032): which boxes the line takes is in the
+      // tooltip, and the discounts stand beside each lot under it; here only when the balance has no lots to list
+      const own = l.cost_lots?.length;
+      inner.push(`<span${own ? boxesTitle(l.cost_lots, l.item) : unit}>تكلفة <bdi>${money(l.cost)}</bdi>${own && !l.item.batches?.length ? boxesOff(l.cost_lots) : ""}</span>`);
       if (l.margin != null) inner.push(`<span class="profit">ربح <bdi>${money(l.margin)}</bdi></span>`);
     }
     bits.push(`<span class="line-cost"> · ${inner.join(" · ")}</span>`);
@@ -12006,7 +12018,7 @@ function renderCart(findings = null) {
           ${PREFS.names === "both" && l.item.name_en && l.item.name_ar ? `<bdi class="strip-only">${esc(l.item.name_ar)}</bdi>` : ""}
           ${l.item.sale_note ? `<span class="badge b-info strip-only">📝 ${esc(l.item.sale_note)}</span>` : ""}
           ${lineBalance(l)}
-          <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi></span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
+          <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"${boxesTitle(b.boxes, l.item)}><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi>${boxesOff(b.boxes)}</span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
           ${l.other_open_qty ? `<div class="badge b-info small" role="note">موجود في فاتورة مفتوحة تانية: ${esc(fmtStock(l.other_open_qty, l.item))}</div>` : ""}</div></td>
         <td class="c-qty"><div class="qcell ${l.item.pack_size > 1 && !l.item.is_service ? "packed" : ""}"><div class="qty"><button class="btn small secondary" data-minus="${esc(l.id)}" aria-label="نقص">−</button>
           ${l.item.pack_size > 1 && !l.item.is_service
@@ -15882,6 +15894,93 @@ async function viewProfit() {
   });
 }
 
+// ------------------------------------------------------------------ the cost of the box that left (ADR-032)
+// Owner 23/12/2026: each box at the discount of its own purchase invoice, not at one average. The page puts both ways side by
+// side before he opens the switch. The server works everything out from the stock ledger and writes nothing; the switch takes
+// effect on the first day of a month, so the page says the day before it asks.
+const offTxt = (bp) => `${+(bp / 100).toFixed(1)}%`;
+const boxesOff = (boxes) => {
+  const off = [...new Set((boxes || []).filter((x) => x.discount_bp != null).map((x) => offTxt(x.discount_bp)))];
+  return off.length ? ` <bdi dir="ltr">(${off.join(", ")})</bdi>` : "";
+};
+const boxesTitle = (boxes, it) => (boxes?.length ? ` title="${esc(`خصم الشراء: ${boxes.map((x) => `${fmtStock(x.qty, it)} × ${money(x.cost_pack)}${x.discount_bp == null ? "" : ` (${offTxt(x.discount_bp)})`}`).join(" · ")}`)}"` : "");
+const boxWords = (b, it) => `<span class="nowrap">${esc(fmtStock(b.qty, it))} × <bdi>${b.cost_pack == null ? "—" : money(b.cost_pack)}</bdi>${b.discount_bp == null ? "" : ` (<bdi>${offTxt(b.discount_bp)}</bdi>)`}</span>${
+  b.basis === "estimate" ? ` <span class="badge b-warn">تقدير</span>` : ""}`;
+const boxFrom = (b) => (b.supplier || b.day ? ` <span class="muted">${esc([b.supplier, b.day ? dmyDay(b.day) : ""].filter(Boolean).join(" · "))}</span>` : "");
+async function viewCostPerLot() {
+  app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/owner-reports">تقارير المالك</a><h1>التكلفة: كل علبة بخصمها</h1></div>${reportTools("cpl")}</div>
+    <p>المتوسط: كل علب الصنف بتكلفة واحدة. كل علبة بخصمها: كل علبة بتكلفة فاتورة شرائها، واللي دخلت الأول في التشغيلة تطلع الأول.</p>
+    <div id="cplSwitch" class="noprint"></div></section><section class="panel" id="cplBox"><p class="muted">جارٍ التحميل…</p></section>`;
+  let R = null, asking = false;
+  const day = (d) => `<b><bdi dir="ltr">${esc(dmy(d))}</bdi></b>`;
+  const press = (label, wanted, cls = "") => `<button type="button" class="btn ${cls}" data-cpl="${wanted ? 1 : 0}">${label}</button>`;
+  const drawSwitch = () => {
+    const box = $("#cplSwitch");
+    if (!box || !R) return;
+    const said = R.state === "kept" ? `<p class="badge b-info"><span>اتفتحت، وهتبدأ يوم</span> ${day(R.from)}</p> <span class="muted">لحد اليوم ده كل الأرقام بالمتوسط.</span>`
+      : R.state === "on" ? `<p class="badge b-ok"><span>شغّالة: كل علبة بتكلفة فاتورتها، من يوم</span> ${day(R.from)}</p>${R.until ? ` <p class="badge b-warn"><span>هترجع للمتوسط يوم</span> ${day(R.until)}</p>` : ""}`
+        : `<p class="badge b-plain">الطريقة الحالية: المتوسط</p>`;
+    const wanted = R.state === "off" || Boolean(R.until);
+    const label = R.state === "off" ? "افتح «كل علبة بخصمها»" : R.state === "kept" ? "الغي الفتح" : R.until ? "كمّل بكل علبة بخصمها" : "ارجع للمتوسط";
+    const what = R.state === "off" ? `<span>هتبدأ يوم</span> ${day(R.next)}. <span>الفواتير اللي اتعملت قبله تفضل زي ما هي، وتقدر ترجع للمتوسط من أول أي شهر.</span>`
+      : R.state === "kept" ? "مفيش أي رقم اتغير، وهيفضل كله بالمتوسط." : R.until ? "هتكمّل من غير رجوع للمتوسط." : `<span>الرجوع هيبدأ يوم</span> ${day(R.next)}.`;
+    box.innerHTML = `<div class="row">${said}</div>${!R.can_switch ? `<p class="muted">المالك بس اللي بيفتحها ويقفلها، وهو داخل بكلمة السر.</p>`
+      : asking ? `<div class="row"><p>${what}</p>${press("أيوه، نفّذ", wanted)}<button type="button" class="btn secondary" data-cpl-no>مش دلوقتي</button></div>`
+        : `<div class="row"><button type="button" class="btn ${R.state === "off" ? "" : "secondary"}" data-cpl-ask>${label}</button></div>`}`;
+    $("[data-cpl-ask]", box)?.addEventListener("click", () => { asking = true; drawSwitch(); $("[data-cpl]", box)?.focus(); });
+    $("[data-cpl-no]", box)?.addEventListener("click", () => { asking = false; drawSwitch(); });
+    $("[data-cpl]", box)?.addEventListener("click", async (e) => {
+      box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      try { await api("/api/settings/cost-per-lot", { method: "PUT", body: { enabled: e.currentTarget.dataset.cpl === "1" } }); toast("تم الحفظ"); }
+      catch (err) { toast(err.message, true); }
+      asking = false; await load();
+    });
+  };
+  const sign = (v) => (v > 0 ? "+" : "") + money(v);
+  const step = (v) => `<td class="num"><b class="${v < 0 ? "t-err" : v > 0 ? "t-ok" : ""}"><bdi dir="ltr">${sign(v)}</bdi></b></td>`;
+  const title = (m, i) => (i === R.months.length - 1 && m.to === R.today ? `<span>مجمل الربح لحد النهارده في</span> <bdi dir="ltr">${expMonth(m.month)}</bdi>` : `<span>مجمل الربح في</span> <bdi dir="ltr">${expMonth(m.month)}</bdi>`);
+  const draw = () => {
+    const on = R.state === "on";
+    $("#cplBox").innerHTML = `<div class="tablewrap"><table id="cplTotals"><thead><tr><th></th><th>بالمتوسط</th><th>كل علبة بخصمها</th><th>الفرق</th></tr></thead><tbody>
+      <tr><th scope="row">قيمة الرصيد النهارده بالتكلفة</th><td class="num">${on ? "—" : money(R.shelf.value)}</td><td class="num">${money(R.shelf.value_layers)}</td>${on ? "<td>—</td>" : step(R.shelf.difference)}</tr>
+      ${R.change ? `<tr><th scope="row"><span>فرق قيمة الرصيد في أول يوم</span> <bdi dir="ltr">${esc(dmy(R.change.day))}</bdi></th><td>—</td><td>—</td>${step(R.change.step)}</tr>${
+        R.change.back ? `<tr><th scope="row">فرق علب رجعت من فواتير قبل اليوم ده</th><td>—</td><td>—</td>${step(R.change.back)}</tr>` : ""}` : ""}
+      ${R.months.map((m, i) => `<tr><th scope="row">${title(m, i)}</th><td class="num">${money(m.profit)}</td><td class="num">${money(m.profit_layers)}</td>${step(m.difference)}</tr>${
+        `<tr><th scope="row"><span>خصومات كانت هتترفض عشان أقل من تكلفة علبتها في</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td class="num">0</td><td class="num">${m.refused}</td><td>—</td></tr>`}${
+        m.claims.map((c) => `<tr><th scope="row"><span>فرق مطالبة</span> ${esc(c.title)} <bdi dir="ltr">${expMonth(m.month)}</bdi></th><td>—</td><td>—</td>${step(c.difference)}</tr>`).join("")}`).join("")}</tbody></table></div>
+      ${R.change ? `<p class="muted">فرق أول يوم والعلب اللي رجعت مش داخل في ربح أي شهر.</p>` : ""}
+      ${R.shelf.estimated_units ? `<p class="muted"><b>${R.shelf.estimated_units}</b> <span>وحدة على الرف تكلفتها «تقدير»: اتضافت من غير فاتورة شراء، أو من غير تكلفة.</span></p>` : ""}
+      ${R.shelf.unknown_units ? `<p class="muted"><b>${R.shelf.unknown_units}</b> <span>وحدة على الرف من غير تكلفة خالص، ومش محسوبة في أي طريقة.</span></p>` : ""}
+      ${R.items.length ? `<h2 class="mt">أكتر أصناف بتفرق</h2><p class="muted"><span>المعروض</span> <b>${R.items.length}</b> <span>من أصل</span> <b>${R.changed_items}</b>. <span>النسبة بين القوسين خصم الشراء بعد البونص والضريبة.</span></p>
+      <div class="tablewrap"><table id="cplItems"><thead><tr><th>الصنف</th><th>الرصيد</th>${on ? "" : "<th>فرق قيمة الرصيد</th>"}${R.months.map((m) => `<th><span>فرق ربح</span> <bdi dir="ltr">${expMonth(m.month)}</bdi></th>`).join("")}${on ? "" : "<th>متوسط العلبة</th>"}<th>العلب اللي على الرف: اللي هتطلع الأول فوق</th></tr></thead><tbody>
+      ${R.items.map((x) => `<tr class="clickable" data-go="${esc(x.item_id)}"><td>${itemHtml(x)}</td><td>${esc(fmtStock(x.qty, x)) || "0"}</td>${on ? "" : step(x.shelf_difference)}${x.profit_difference.map(step).join("")}
+        ${on ? "" : `<td class="num">${x.average_pack == null ? "—" : money(x.average_pack)}${x.average_discount_bp == null ? "" : ` (<bdi>${offTxt(x.average_discount_bp)}</bdi>)`}</td>`}
+        <td>${x.boxes.map((b) => `<div>${boxWords(b, x)}${boxFrom(b)}</div>`).join("") || `<span class="muted">لا يوجد رصيد</span>`}${x.more ? `<div class="muted"><span>وكمان</span> ${esc(fmtStock(x.more, x))}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+        : `<p class="muted mt">${on ? "مفيش مقارنة لأيام ما بعد الفتح: كل التقارير بتكلفة كل علبة من فاتورتها." : "الطريقتين بيدّوا نفس الأرقام: مفيش صنف متجاب بأكتر من تكلفة."}</p>`}`;
+    $("#cplBox").querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
+  };
+  const load = async () => {
+    try {
+      const r = await api("/api/reports/cost-per-lot");
+      if (!$("#cplBox")) return;                        // the person left the screen while it loaded
+      R = r; drawSwitch(); draw();
+    } catch (err) { if ($("#cplBox")) $("#cplBox").innerHTML = `<p class="badge b-err">✕ ${esc(err.message)}</p>`; }
+  };
+  wireTools("cpl", () => {
+    if (!R) throw new Error("loading");
+    const on = R.state === "on", words = (b, x) => `${fmtStock(b.qty, x)} × ${b.cost_pack == null ? "—" : money(b.cost_pack)}${b.discount_bp == null ? "" : ` (${offTxt(b.discount_bp)})`}${b.supplier ? ` ${b.supplier}` : ""}${b.day ? ` ${dmyDay(b.day)}` : ""}`;
+    return { title: "التكلفة: كل علبة بخصمها", subtitle: dmyDay(R.today), el: $("#cplBox"), sheets: [
+      { name: "الملخص", columns: [Tx("البيان"), M("بالمتوسط"), M("كل علبة بخصمها"), M("الفرق")],
+        rows: [["قيمة الرصيد النهارده بالتكلفة", R.shelf.value, R.shelf.value_layers, on ? null : R.shelf.difference],
+          ...(R.change ? [[`فرق قيمة الرصيد في أول يوم ${dmy(R.change.day)}`, null, null, R.change.step], ["فرق علب رجعت من فواتير قبل اليوم ده", null, null, R.change.back]] : []),
+          ...R.months.flatMap((m) => [[`مجمل الربح في ${expMonth(m.month)}`, m.profit, m.profit_layers, m.difference],
+            ...m.claims.map((c) => [`فرق مطالبة ${c.title} ${expMonth(m.month)}`, null, null, c.difference])])] },
+      { name: "أكتر أصناف بتفرق", columns: [Tx("الصنف"), N("الرصيد بالوحدة"), M("فرق قيمة الرصيد"), ...R.months.map((m) => M(`فرق ربح ${expMonth(m.month)}`)), M("متوسط العلبة"), Tx("العلب اللي على الرف")],
+        rows: R.items.map((x) => [x.name_en || x.name_ar, x.qty, on ? null : x.shelf_difference, ...x.profit_difference, x.average_pack, x.boxes.map((b) => words(b, x)).join("، ")]) }] };
+  });
+  await load();
+}
+
 // ------------------------------------------------------------------ home
 // The home backup card (walk 06/12, defect 3). It used to say «✓ آخر نسخة احتياطية» while every copy sat on the
 // same PC as the database. Green now means what it says: a verified backup that is off this device and inside a
@@ -16257,6 +16356,7 @@ async function viewOwnerReports() {
   let cur = (() => { try { return localStorage.getItem("ownerRep"); } catch { return null; } })();
   if (!list.some((x) => x.key === cur)) cur = list[0].key;
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">التقارير</a><h1>تقارير المالك</h1></div>${reportTools("own")}</div>
+    ${ME.permissions.includes("costs.read") ? `<p class="noprint"><a href="#/cost-per-lot">التكلفة: كل علبة بخصمها</a></p>` : ""}
     <nav class="seg2 wrap noprint" aria-label="التقرير">${list.map((x) => `<button type="button" data-or="${x.key}" class="${x.key === cur ? "on" : ""}">${x.title}</button>`).join("")}</nav>
     ${rangeBar("orRange")}</section><section class="panel" id="orBox"></section>`;
   let R = null, F = null, T = null;

@@ -65,13 +65,21 @@ def _lines_and_allocations(db: Database, org_id: str, sale_ids: list[str]) -> tu
         part = line_ids[k:k + _CHUNK]
         # the batch's expiry rides along (owner 15/12: the invoice preview shows which box went out); the join is
         # held to the pharmacy's own batches (+b.org_id: the batch is found by its id, not by an org-wide index)
-        for a in db.all("SELECT a.sale_line_id, a.id, a.rowid rid, a.qty_base, a.returned_qty, a.unit_price, a.pack_price,"
+        for a in db.all("SELECT a.sale_line_id, a.id, a.rowid rid, a.batch_id, a.qty_base, a.returned_qty, a.unit_price, a.pack_price,"
                         " a.pack_size, a.unit_cost, b.expiry_date FROM sale_allocations a LEFT JOIN batches b ON b.id=a.batch_id"
                         f" AND +b.org_id=? WHERE a.sale_line_id IN ({','.join('?' * len(part))}) ORDER BY a.rowid",
                         (org_id, *part)):
             a = dict(a)
             allocs_of.setdefault(a.pop("sale_line_id"), []).append(a)
     return lines_of, allocs_of
+
+
+def _lots(allocs: list[dict]) -> list[dict]:
+    """One row for each lot of the line: a lot sold at two costs of its own is two allocations (ADR-032), never two lots."""
+    lots: dict = {}
+    for a in allocs:
+        lots.setdefault(a["batch_id"], {"expiry_date": a["expiry_date"], "qty": 0})["qty"] += a["qty_base"]
+    return list(lots.values())
 
 
 def report(db: Database, ctx: Context, *, date_from: str, date_to: str, types: list[str] | None = None,
@@ -259,7 +267,7 @@ def _figures(r: dict, lines_of: dict, allocs_of: dict, history: dict, show_cost:
                           # a price changed for this line alone: its registered price beside it, never counted as a discount
                           "price_set": l["price_set"], "price_was": l["price_was"],
                           # expiry and quantity of each batch the line was sold from; never its cost
-                          "expiries": [{"expiry_date": a["expiry_date"], "qty": a["qty_base"]} for a in allocs],
+                          "expiries": _lots(allocs),
                           "hidden": bool(l["hidden"]) and not hidden_ok})
     if show_cost:
         # exact costs are added up and rounded once per invoice (and once for the period by the caller)
