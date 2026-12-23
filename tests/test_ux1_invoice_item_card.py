@@ -171,12 +171,14 @@ const { chromium } = require('playwright');
   await check(p.locator('#qaPrice').inputValue().then(v => +v === 41), 'pending picker price');
   await check(p.locator('#qaPriceWarning').isHidden(), 'refreshed picker price comparison');
 
+  await unlinked.locator('td').first().click();                  // the chosen line's buttons stand in the strip under the lines
   await unlinked.getByRole('button', {name:'كارت الصنف', exact:true}).click();
   await card.getByRole('searchbox').fill('Synthetic Counter Renamed');
   await card.getByRole('button', {name:'ربط الصنف', exact:true}).click();
   await card.waitFor({state:'hidden'});
   await unlinked.getByText('Synthetic Counter Renamed', {exact:false}).waitFor();
 
+  await newLine.locator('td').first().click();
   await newLine.getByRole('button', {name:'كارت الصنف', exact:true}).click();
   await card.getByRole('button', {name:'صنف جديد', exact:true}).click();
   await card.locator('[name="name_en"]').fill('Brand New Fixture Item');

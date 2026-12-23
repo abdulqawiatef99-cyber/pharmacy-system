@@ -104,7 +104,7 @@ class TestPiastresOnScreen(APICase):
 
     def test_net_and_total_show_their_piastres(self):
         out = run_node(self, SCRIPT, "owner", OWNER_PW, self.purchase_id, "")
-        self.assertEqual([b["field"] for b in out["boxes"]], ["unit_net_price", "line_total"], out)
+        self.assertEqual([b["field"] for b in out["boxes"]], ["line_total", "unit_net_price"], out)
         for box in out["boxes"]:
             self.assertRegex(box["value"], r"^\d+\.\d\d$", out)                # two piastre digits, always
             self.assertLessEqual(box["need"], box["room"], out)                # the whole number fits in the box

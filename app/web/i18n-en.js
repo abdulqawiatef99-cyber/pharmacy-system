@@ -1579,6 +1579,7 @@ window.I18N_EN = {
 "رقم الشيك/التحويل": "Cheque/transfer number",
 "رقم الفاتورة": "Invoice number",
 "رقم فاتورة المورد": "Supplier invoice no.",
+"بيانات الفاتورة": "Invoice details",
 "الأحدث الأول": "Newest first",
 "بالتاريخ (زي كشف حساب المورد)": "By date (like the supplier's statement)",
 "برقم فاتورة المورد": "By supplier invoice no.",

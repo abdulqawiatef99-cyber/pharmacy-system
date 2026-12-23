@@ -25,7 +25,10 @@ const { chromium } = require('playwright');
   const action = sale ? '#posDone' : '#approve';
   await p.goto(base + (sale ? '/#/pos' : '/#/purchases/' + purchase));
   await p.waitForFunction((sel) => document.querySelectorAll(sel + ' tbody tr').length === 24, table);
-  if (!sale) await p.waitForSelector('#pTabs .tab.on');
+  if (!sale) {
+    await p.waitForSelector('#pTabs .tab.on');
+    await p.locator(table + ' tbody tr').nth(1).locator('td').first().click();      // its buttons are measured: they stand with the chosen line
+  }
   await p.evaluate(() => document.fonts.ready);
   const snapshot = () => p.evaluate(([table, action]) => {
     const t = document.querySelector(table), pane = t.closest('.tablewrap');
@@ -117,7 +120,7 @@ const { chromium } = require('playwright');
     }
   } else {
     await p.evaluate(() => scrollTo(0, 250));
-    out.purchaseAfterPageScroll = await snapshot();
+    out.purchaseAfterPageScroll = { ...await snapshot(), page: await p.evaluate(() => document.documentElement.scrollHeight - innerHeight) };
     await p.goto(base + '/#/purchases');
     out.list = await p.locator('table tbody tr', { hasText: 'VIEWPORT-1' }).evaluate((row) => ({
       padding: parseFloat(getComputedStyle(row.cells[0]).paddingBlockStart),
@@ -188,7 +191,8 @@ class TestInvoiceViewport(APICase):
     def test_purchase_scroll_and_list_density(self):
         out = run_node(self, SCRIPT, "owner", OWNER_PW, self.purchase_id, "purchase")
         self.check_scrolling(out)
-        self.assertGreater(out["purchaseAfterPageScroll"]["y"], 0, out)
+        self.assertEqual((out["purchaseAfterPageScroll"]["page"], out["purchaseAfterPageScroll"]["y"]), (0, 0), out)   # all of it is on the screen
+        self.assertGreaterEqual(out["initial"]["visible"], 12, out)
         self.assertTrue(out["purchaseAfterPageScroll"]["actionVisible"], out)
         self.assertLess(out["list"]["padding"], 10, out)
         self.assertGreaterEqual(out["list"]["minText"], 13, out)
