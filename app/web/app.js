@@ -12816,8 +12816,11 @@ async function viewMoney() {
     load().catch((e) => toast(e.message, true));
   }));
   wireTools("msum", () => ({ title: "الفلوس راحت فين", subtitle: rangeText(sum.from, sum.to), el: $("#mSum"), sheets: [
-    { name: "الملخص", columns: [Tx("الفترة"), Tx("البيان"), M("دخل"), M("خرج")],
-      rows: sum.periods.flatMap((p) => p.by_kind.map((k) => [p.period, k.label, k.in, k.out])) }] }));
+    // the moves between the pharmacy's own places on a sheet of their own: beside the sales, the column «دخل» added up to
+    // the same money twice, and the file had no total to say so
+    ...[["الملخص", true], ["بين أماكن الصيدلية", false]].map(([name, flow]) => ({ name, columns: [Tx("الفترة"), Tx("البيان"), M("دخل"), M("خرج")],
+      rows: sum.periods.flatMap((p) => p.by_kind.filter((k) => k.flow === flow).map((k) => [p.period, k.label, k.in, k.out])),
+      ...(flow ? { total: ["الإجمالي", "", sum.total_in, sum.total_out] } : {}) })).filter((s) => s.rows.length)] }));
 }
 
 async function viewMoneyAccount(id) {
@@ -15181,13 +15184,13 @@ const OWNER_REPORTS = [
       ${Object.entries(r.totals.by_method).map(([m, v]) => `<div>${esc({ cash: "نقدي", card: "بطاقة", credit: "على الحساب", transfer: "المحفظة الأصلية" }[m] || m)}<b>${money(v)}</b></div>`).join("")}
       <div class="${r.totals.late_n ? "t-err" : ""}">بعد مدة المرتجع<b>${r.totals.late_n}</b><span><span>المدة</span> ${r.window_days} <span>يوم</span></span></div><div>فاتورة شخص آخر<b>${r.totals.other_n}</b></div></div>
       <div class="tablewrap mt"><table><thead><tr><th>الوقت</th><th>الفاتورة</th><th>العميل</th><th>الأصناف</th><th>المبلغ</th><th>طريقة الاسترداد</th><th>السبب</th><th>سجّل الإرجاع</th><th>باعه</th><th></th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td><a href="#/sales/${esc(x.sale_id)}">${x.sale_no}</a></td><td>${esc(x.customer || "—")}</td>
+      ${r.rows.map((x) => `<tr><td>${esc(stamp(x.at))}</td><td>${x.old_invoice ? `<a href="#/estock/sale/${esc(x.old_invoice)}">إي ستوك ${esc(x.old_invoice)}</a>` : `<a href="#/sales/${esc(x.sale_id)}">${x.sale_no}</a>`}</td><td>${esc(x.customer || "—")}</td>
         <td>${x.items.map((i) => `${itemHtml(i)} × ${esc(fmtStock(i.qty, itq(i)))}`).join("<br>")}</td><td class="num"><b>${money(x.total)}</b></td><td>${esc(x.method_label)}</td><td>${esc(x.reason)}</td>
         <td>${esc(x.by_name || "")}</td><td>${esc(x.sold_by_name || "")}</td><td>${x.late ? `<span class="badge b-err">بعد ${x.age_days} يوم</span>` : ""}${x.other_seller ? ` <span class="badge b-warn">فاتورة شخص آخر</span>` : ""}</td></tr>`).join("")
         || `<tr><td colspan="10" class="muted">✓ لا توجد مرتجعات في هذه الفترة</td></tr>`}</tbody></table></div>
       <p class="muted">كل مرتجع بتاريخ إرجاعه، حتى لو كانت الفاتورة من فترة سابقة.</p>`,
     sheets: (r) => [{ name: "المرتجعات", columns: [Mo("الوقت"), N("الفاتورة"), Tx("العميل"), Tx("الأصناف"), M("المبلغ"), Tx("طريقة الاسترداد"), Tx("السبب"), Tx("سجّل الإرجاع"), Tx("باعه"), N("بعد كم يوم")],
-      rows: r.rows.map((x) => [x.at, x.sale_no, x.customer || "", x.items.map((i) => `${i.name_en || i.name_ar} × ${i.qty}`).join(" / "), x.total, x.method_label, x.reason, x.by_name || "", x.sold_by_name || "", x.age_days]),
+      rows: r.rows.map((x) => [x.at, x.old_invoice ? `إي ستوك ${x.old_invoice}` : x.sale_no, x.customer || "", x.items.map((i) => `${i.name_en || i.name_ar} × ${i.qty}`).join(" / "), x.total, x.method_label, x.reason, x.by_name || "", x.sold_by_name || "", x.age_days]),
       total: ["الإجمالي", null, "", "", r.totals.total, "", "", "", "", null] }] },
   { key: "discounts", title: "الخصومات", perm: "sales.totals",
     html: (r) => `<div class="totals"><div>نسبة الخصم من المبيعات<b>${pctTxt(r.totals.discount_bp)}</b></div><div>الخصم<b>${money(r.totals.discount)}</b></div>

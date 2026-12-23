@@ -1212,6 +1212,7 @@ window.I18N_EN = {
 "الجهاز": "Machine",
 "المكنة": "Machine",
 "الملخص": "Summary",
+"بين أماكن الصيدلية": "Between the pharmacy's own places",
 "الملخص — بتاريخ": "Summary — as of",
 "الملف": "File",
 "المنشور": "Notice",

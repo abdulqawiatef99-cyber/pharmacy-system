@@ -1,4 +1,8 @@
 """Attendance and payroll."""
+import threading
+import time
+from unittest import mock
+
 from app.core import people
 from app.core.errors import Conflict, Forbidden, ValidationFailed
 from app.finance import expenses as fin, payroll as pay
@@ -27,6 +31,31 @@ class TestPayroll(Base):
         self.assertEqual(st["days_this_month"], 1)
         with self.assertRaises(Forbidden):
             pay.month_sheet(self.db, self.a, self.month)
+
+    def test_two_check_ins_at_the_same_moment_open_one_row(self):
+        """#268: the open row was read before the write, so the counter and the phone together opened two."""
+        real, together, said = pay.status, threading.Barrier(2), []
+
+        def read_slowly(db, ctx):
+            out = real(db, ctx)
+            time.sleep(0.1)
+            return out
+
+        def check_in(source):
+            together.wait(5)
+            try:
+                pay.check(self.db, self.a, "in", source)
+                said.append("in")
+            except Conflict as e:
+                said.append(e.code)
+        with mock.patch.object(pay, "status", read_slowly):
+            both = [threading.Thread(target=check_in, args=(s,)) for s in ("pc", "phone")]
+            for x in both:
+                x.start()
+            for x in both:
+                x.join(10)
+        self.assertEqual(sorted(said), ["already_in", "in"])
+        self.assertEqual(self.db.one("SELECT count(*) n FROM attendance WHERE check_out IS NULL")["n"], 1)
 
     def test_salary_month(self):
         pay.set_pay(self.db, self.ctx, self.uid, 520000, 26)                    # 5,200 EGP, 200/day

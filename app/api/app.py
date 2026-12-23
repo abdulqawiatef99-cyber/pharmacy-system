@@ -2505,7 +2505,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def expenses_decide(req):
         ctx = ctx_of(req)
         b = await body(req)
-        return J(fin.decide(db, ctx, req.path_params["id"], bool(b.get("approve")), b.get("reason")))
+        return J(fin.decide(db, ctx, req.path_params["id"], b.get("approve"), b.get("reason")))
 
     @handler
     async def profit_report(req):
