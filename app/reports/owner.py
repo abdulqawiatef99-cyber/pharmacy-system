@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.permissions import Context
 from ..db import Database
+from ..sales.estock_returns import day_returns
 from ..sales.service import line_fixed, line_gross_as_sold, retail_value
 from . import sales_split
 from .service import _period, local_buckets
@@ -146,6 +147,9 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
     for r in db.all("SELECT r.created_by u, count(DISTINCT coalesce(r.part_of,r.id)) n, sum(r.total) t FROM sale_returns r JOIN sales s ON s.id=r.sale_id"
                     " WHERE r.org_id=? AND s.branch_id=? AND r.created_at>=? AND r.created_at<? GROUP BY r.created_by", (o, b, lo, hi)):
         p(r["u"]).update(returns_n=r["n"], returns=r["t"])
+    for x in day_returns(db, o, b, lo, hi):                # of the old program's invoices
+        p(x["user_id"])["returns_n"] += 1
+        p(x["user_id"])["returns"] += x["refund"]
     for r in db.all("SELECT voided_by u, count(*) n, sum(total) t FROM sales WHERE org_id=? AND branch_id=? AND status='voided'"
                     " AND voided_at>=? AND voided_at<? GROUP BY voided_by", (o, b, lo, hi)):
         p(r["u"]).update(voids_n=r["n"], voids=r["t"])
@@ -214,6 +218,25 @@ def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> 
 
 
 # ------------------------------------------------------------------ returns
+def _old_returns(db: Database, ctx: Context, lo: str, hi: str, by_method: dict) -> list[dict]:
+    """The rows of the returns made of the old program's invoices, their money added to `by_method`. Who sold them and on what
+    day is in the archive alone, so they are never marked as late or as another person's."""
+    rows = []
+    for x in day_returns(db, ctx.org_id, ctx.branch_id, lo, hi):
+        for way, amount in x["by_method"].items():
+            by_method[way] = by_method.get(way, 0) + amount
+        who = db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (x["customer_id"], ctx.org_id))
+        items = [{**db.one("SELECT name_en, name_ar, pack_size, base_unit_name FROM items WHERE id=? AND org_id=?",
+                           (g["item_id"], ctx.org_id)), "qty": g["qty_delta"]} for g in x["goods"]]
+        rows.append({"id": x["return_id"], "at": x["at"], "total": x["refund"], "reason": x["reason"], "created_by": x["user_id"],
+                     "by_name": x["by_name"], "sale_id": None, "sale_no": None, "old_invoice": x["sales_id"], "completed_at": None,
+                     "sold_by": None, "sold_by_name": None, "customer": who["name"] if who else None, "items": items,
+                     "method_label": "، ".join(METHODS[way] for way in x["by_method"]), "age_days": None, "late": False,
+                     "refund_payments": [{"method": way, "amount": v, "channel": None} for way, v in x["by_method"].items()],
+                     "other_seller": False})
+    return rows
+
+
 def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     ctx.require("sales.totals")
     from ..sales.service import _local_date, return_window_days
@@ -262,6 +285,8 @@ def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         d["late"] = d["age_days"] is not None and d["age_days"] > window
         d["other_seller"] = d["created_by"] != d["sold_by"]
         rows.append(d)
+    rows += _old_returns(db, ctx, lo, hi, by_method)
+    rows.sort(key=lambda r: r["at"], reverse=True)
     sold = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                   " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, lo, hi))["t"]
     total = sum(r["total"] for r in rows)

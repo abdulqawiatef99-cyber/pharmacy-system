@@ -30,6 +30,7 @@ REF = "estock_sale_return"
 ACTION = "estock.sale_return"
 SCALE = "in_sold_units"       # on a return's record: its lines count the unit that was really sold (a sachet is 1 of 24)
 COST_Q = Decimal("0.000001")
+WAYS = (("cash", "cash"), ("card", "card"), ("account", "credit"))      # a record's part -> the refund method of `sale_returns`
 
 
 def _dec(v) -> Decimal | None:
@@ -339,11 +340,31 @@ def claim_returns(db: Database, org_id: str, customer_id: str | None, lo: str, h
     return out
 
 
+def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> list[dict]:
+    """The returns of old invoices this branch made in [lo, hi), one row each: how the money went back and what the goods had
+    cost. They are not in `sale_returns`, so every report that counts a day's returns from there adds these: the drawer paid
+    them, and a return of an invoice of an earlier period counts on the day it was made."""
+    out = []
+    for r in db.all("SELECT a.entity_id, a.after_json, a.at, a.user_id, u.full_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id"
+                    " WHERE a.org_id=? AND a.action=? AND a.at>=? AND a.at<? ORDER BY a.rowid", (org_id, ACTION, lo, hi)):
+        rec = json.loads(r["after_json"])
+        goods = _goods_of(db, org_id, r["entity_id"], rec["return_id"])
+        # a return written before its branch was kept: the goods say where they went back
+        if (rec.get("branch_id") or next((m["branch_id"] for m in goods), branch_id)) != branch_id:
+            continue
+        out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "at": r["at"], "user_id": r["user_id"],
+                    "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"),
+                    "refund": rec["refund"], "by_method": {way: rec["parts"][part] for part, way in WAYS if rec["parts"].get(part)},
+                    "goods": goods, "unknown": sum(m["unit_cost"] is None for m in goods),
+                    "cost": sum((Decimal(m["unit_cost"]) * m["qty_delta"] for m in goods if m["unit_cost"] is not None), Decimal(0))})
+    return out
+
+
 def _goods_of(db: Database, org_id: str, sales_id: str, return_id: str) -> list:
     """The stock movements one return wrote. They name the invoice and its line, not the return, so all of the invoice's are
     dealt out to its returns in the order both were written: one for each line a return took, none for a service."""
     waiting: dict[str, list] = {}
-    for m in db.all("SELECT ref_line_id, qty_delta, unit_cost FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=?"
+    for m in db.all("SELECT ref_line_id, item_id, branch_id, qty_delta, unit_cost FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=?"
                     " ORDER BY rowid", (org_id, REF, sales_id)):
         waiting.setdefault(m["ref_line_id"], []).append(m)
     for rec in _records(db, org_id, sales_id):
@@ -506,5 +527,5 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
                      after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
-                            "customer_id": inv["customer_id"], "owner": inv["owner"]})
+                            "customer_id": inv["customer_id"], "owner": inv["owner"], "branch_id": ctx.branch_id})
     return out
