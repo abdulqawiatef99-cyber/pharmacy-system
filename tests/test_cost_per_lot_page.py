@@ -4,9 +4,12 @@ lot's own discount on his sale line and on the item's card once it is open. Inve
 from __future__ import annotations
 
 import unittest
+from base64 import b64decode
 from dataclasses import replace
 from datetime import date
+from io import BytesIO
 
+from openpyxl import load_workbook
 from starlette.testclient import TestClient
 
 from app import config
@@ -278,6 +281,8 @@ const { chromium } = require('playwright');
   const text = (q) => p.$$eval(q, (l) => l.map((x) => x.innerText.replace(/\s+/g, ' ').trim()));
   out.totals = await text('#cplTotals tbody tr'); out.items = await text('#cplItems tbody tr td');
   out.box = (await text('#cplBox'))[0];
+  const [file] = await Promise.all([p.waitForEvent('download'), p.click('[data-xl="cpl"]')]);
+  out.name = file.suggestedFilename(); out.file = require('fs').readFileSync(await file.path()).toString('base64');
   out.wide = await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
   await p.click('[data-cpl-ask]'); out.asks = (await text('#cplSwitch'))[0];
   await p.click('[data-cpl-no]'); out.no = (await text('#cplSwitch'))[0];
@@ -331,6 +336,7 @@ class TestOnTheScreen(Served):
         self.assertIn("18.33 20.00 +1.67", out["totals"][1])
         self.assertIn("5 وحدة على الرف من غير تكلفة خالص", out["box"])
         self.assertTrue(out["totals"][2].endswith(" 0 0 —"), out["totals"])          # no discount would have been refused
+        self.the_file_says_what_the_page_says(out)
         self.assertEqual(out["items"][-2], "81.67 (18.3%)")
         self.assertIn("95.00 (5%)", out["items"][-1])
         self.assertEqual((out["wide"], out["phone"]), (True, True))
@@ -338,6 +344,16 @@ class TestOnTheScreen(Served):
         self.assertIn("الطريقة الحالية: المتوسط", out["no"])
         self.assertIn(first, out["kept"])
         self.assertEqual(layers.status(self.db, self.ctx.org_id)["state"], "kept")
+
+    def the_file_says_what_the_page_says(self, out):
+        book = load_workbook(BytesIO(b64decode(out["file"])))
+        rows = [[c for c in r if c is not None] for sheet in book for r in sheet.iter_rows(values_only=True)]
+        self.assertEqual(out["name"], "التكلفة  كل علبة بخصمها.xlsx")
+        self.assertIn(["قيمة الرصيد النهارده بالتكلفة", 163.33, 165, 1.67], rows)
+        self.assertIn([18.33, 20, 1.67], [r[1:] for r in rows if r and str(r[0]).startswith("مجمل الربح في")])
+        (item,) = [r for r in rows if r and r[0] == "Screenin Tab"]
+        self.assertEqual(item[1:5], [2, 1.67, 1.67, 81.67])
+        self.assertIn("1 وحدة × 95.00 (5%)", item[5])
 
     def test_once_it_is_open(self):
         self.open_now()
