@@ -603,7 +603,7 @@ window.I18N_EN = {
 ". لو المساحة قلّت في يوم، نقدر نعمل أرشيف مضغوط للسنين القديمة — ده محتاج قرارك.": ". If disk space ever gets low, we can make a compressed archive of old years — that needs your decision.",
 ". لا يوجد مالك أو مدير لديه رقم سري للموافقة — يضبط المالك رقمه من صفحة": ". No owner or manager has an approval PIN — the owner sets his PIN from the page",
 ". مفيش صاحب أو مدير عنده رقم سري للموافقة — الصاحب يحط رقمه من صفحة": ". No owner or manager has an approval PIN — the owner sets his PIN from the page",
-"10 حروف أو أرقام على الأقل": "At least 10 letters or digits",
+"10 حروف وأرقام على الأقل": "At least 10 letters and digits",
 "10 على الأقل": "At least 10",
 "15 علبة + 2 وحدة": "15 packs + 2 units",
 "4 لـ 6 أرقام": "4 to 6 digits",
