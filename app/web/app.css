@@ -755,13 +755,16 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-body .invoice-lines { flex: 1 1 0; min-block-size: 0; }
   .purchase-body.review { grid-template-rows: minmax(0, 1fr); align-items: stretch; }
   .purchase-body.review > * { block-size: 100%; max-block-size: none; margin: 0; overflow: auto; }
-  .purchase-top { flex-wrap: nowrap; }
+  /* one line that never changes its height: the title, the open invoices (narrower when there are many, the new one
+     always in sight), and the screen's explanation until the first item is written */
+  .purchase-top { flex-wrap: nowrap; block-size: 34px; }
   .purchase-top > * { flex: none; }
-  /* the open invoices on one line beside the title, and its explanation until the first line is written */
-  .purchase-top #pTabs { flex: 1 1 0; min-inline-size: 0; flex-wrap: nowrap; overflow-x: auto; }
-  .purchase-top .tab { flex: none; white-space: nowrap; }
+  .purchase-top #pTabs { flex: 1 1 20rem; min-inline-size: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .purchase-top .tab { flex: 0 1 auto; min-inline-size: 5rem; display: block; line-height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .purchase-top .tab.add { flex: none; position: sticky; inset-inline-end: 0; }
   #app .purchase-top :is(.tab, .tourbtn) { min-height: 30px; padding-block: 1px; }
-  .purchase-top .helpline { margin: 0; flex: 0 1 auto; }
+  .purchase-top .helpline { display: flex; gap: 6px; flex: 0 5 auto; min-inline-size: 0; margin: 0; padding-block: 3px; white-space: nowrap; }
+  .purchase-top .helpline span { overflow: hidden; text-overflow: ellipsis; }
   .purchase-workspace:has([data-purchase-line]) .helpline { display: none; }
   .purchase-side { display: flex; flex-direction: column; gap: 6px; position: sticky; inset-block-start: var(--invoice-sticky-top);
     block-size: max(26rem, var(--invoice-space)); }
@@ -778,8 +781,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-side .dmyf { flex-wrap: nowrap; inline-size: 100%; } .purchase-side .dmyf .btn { min-height: 30px; padding-block: 1px; }
   .purchase-side .dmyf:has(.dmyerr:not([hidden])) { flex-wrap: wrap; }
   /* when it was typed in and when it was approved: to be read, on one line each, under the boxes */
-  #app .purchase-fields > label:has([readonly]) { order: 1; display: flex; flex-direction: row; align-items: baseline; white-space: nowrap; }
-  #app .purchase-side .purchase-fields input[readonly] { flex: 1; min-height: 0; padding: 0; border: 0; background: none; font-size: 13px; text-align: end; opacity: 1; color: var(--ink); }
+  #app .purchase-fields > label:has([readonly]) { order: 1; display: flex; flex-direction: row; gap: 4px; align-items: baseline; font-size: 12px; white-space: nowrap; }
+  #app .purchase-side .purchase-fields input[readonly] { flex: none; inline-size: 7.6rem; margin-inline-start: auto; min-height: 0; padding: 0; border: 0; background: none; font-size: 12px; text-align: end; opacity: 1; color: var(--ink); }
   .purchase-side #puDeclaredHint { display: none; }                          /* the total's own label says it */
   .purchase-side .totals { display: block; }
   .purchase-side .totals div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px;

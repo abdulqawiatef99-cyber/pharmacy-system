@@ -3840,7 +3840,8 @@ async function fillSuppliers(selected, draft) {
 async function purchaseTabs(curId) {
   const box = $("#pTabs"); if (!box) return;
   const drafts = (await api("/api/purchases?status=draft")).slice(0, 12);
-  box.innerHTML = drafts.map((d) => `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}">${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}</a>`).join("")
+  box.innerHTML = drafts.map((d) => { const name = `${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}`;
+    return `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}" title="${name}">${name}</a>`; }).join("")
     + `<button class="tab add" id="pNew">+ فاتورة شراء</button>`;
   $("#pNew").addEventListener("click", async (e) => {
     const b = e.currentTarget;
