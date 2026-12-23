@@ -373,6 +373,21 @@ def prepare(db: Database, org_id: str, branch_id: str, item_id: str, batch_id: s
     return lot
 
 
+def would_be(db: Database, org_id: str, branch_id: str, item_id: str, parts: list[tuple[str | None, int]],
+             average: Decimal) -> Decimal | None:
+    """What these units ([(lot, units)], below zero when they leave) would be worth, EGP, exact and with their sign, if they left the
+    lots now or were found on them: by the rule itself, and nothing is written."""
+    total = Decimal(0)
+    for batch_id, qty in parts:
+        lot = prepare(db, org_id, branch_id, item_id, batch_id, qty=qty, kind="adjustment", ref_type=None, ref_id=None, line=None,
+                      cost=average)
+        part = worth([(t.qty, t.cost) for t in lot.took] or [(l.qty, l.cost) for l in lot.made])
+        if part is None:
+            return None
+        total += part if qty > 0 else -part
+    return total
+
+
 # --------------------------------------------------------------------------------------------------- from the ledger alone
 class _Replayed(_Lot):
     """A lot worked out in memory from its first movement on."""
