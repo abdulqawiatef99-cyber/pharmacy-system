@@ -56,6 +56,11 @@ class TestAnInvoicesOwnDiscount(Base):
                   ({"total_after_disc": "60.0000"}, ("100.0000",)))           # a head that differs and names no discount
         self.assertEqual([[l["net"] for l in er.invoice_lines(self.db, self.ctx, str(n))] for n in (1, 2, 3)], [[9000, 9000], [10000, 3333], [10000]])
 
+    def test_a_head_whose_total_after_the_discount_was_never_filled(self):
+        self.move((self.off("10.0000", "180.0000", total_after_disc="200.0000"), ("100.0000", "100.0000")),
+                  (self.off("10.0000", "180.0000", total_after_disc="0.0000"), ("100.0000", "100.0000")))
+        self.assertEqual([[l["net"] for l in er.invoice_lines(self.db, self.ctx, n)] for n in ("1", "2")], [[9000, 9000]] * 2)
+
     def test_what_e_stock_gave_back_itself_was_with_the_discount(self):
         self.move((self.off("10.0000", "180.0000"), ("100.0000", "100.0000")), docs=((1, 30, 1, "90.0000"),))
         self.assertEqual([(l["returned_units"], l["net"]) for l in er.invoice_lines(self.db, self.ctx, "1")], [(1, 9000), (0, 9000)])

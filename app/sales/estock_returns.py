@@ -160,8 +160,9 @@ def _nets(head: dict, lines: list[dict]) -> list[int]:
     total, per, money = sum(own, Decimal(0)), _dec(head.get("total_disc_per")) or 0, _dec(head.get("total_disc_money")) or 0
     if total <= 0 or min(own) < 0 or not (0 < per < 100 or 0 < money < total):
         return [_piasters(v) for v in own]
-    paid, after = total * (100 - per) / 100 if 0 < per < 100 else total - money, _dec(head.get("total_after_disc"))
-    if after is not None and after >= total:
+    paid = total * (100 - per) / 100 if 0 < per < 100 else total - money
+    after, net = (_dec(head.get(c)) for c in ("total_after_disc", "total_bill_net"))      # the second holds a delivery charge too
+    if after is not None and after >= total and (net is None or net >= total):
         paid = total                                          # the lines carry the discount already
     elif after is not None and abs(after - paid) <= Decimal("0.01") * (len(own) + 1):
         paid = after                                          # the same figure, as it was rounded there
