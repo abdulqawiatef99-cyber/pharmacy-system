@@ -349,8 +349,7 @@ def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> 
                     " WHERE a.org_id=? AND a.action=? AND a.at>=? AND a.at<? ORDER BY a.rowid", (org_id, ACTION, lo, hi)):
         rec = json.loads(r["after_json"])
         goods = _goods_of(db, org_id, r["entity_id"], rec["return_id"])
-        # a return written before its branch was kept: the goods say where they went back
-        if (rec.get("branch_id") or next((m["branch_id"] for m in goods), branch_id)) != branch_id:
+        if (rec.get("branch_id") or _branch_of(db, org_id, rec["return_id"], goods)) != branch_id:
             continue
         out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "at": r["at"], "user_id": r["user_id"],
                     "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"), "age_days": rec.get("age_days"),
@@ -358,6 +357,18 @@ def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> 
                     "goods": goods, "unknown": sum(m["unit_cost"] is None for m in goods),
                     "cost": sum((Decimal(m["unit_cost"]) * m["qty_delta"] for m in goods if m["unit_cost"] is not None), Decimal(0))})
     return out
+
+
+def _branch_of(db: Database, org_id: str, return_id: str, goods: list) -> str:
+    """The branch of a return written before its record kept it: where its goods went back; a service has none, so the drawer that
+    paid it, and with no cash either the branch the old program's data was moved into. Always one, so it counts once."""
+    if goods:
+        return goods[0]["branch_id"]
+    paid = db.one("SELECT h.branch_id FROM cash_movements m JOIN cash_shifts h ON h.id=m.shift_id AND h.org_id=m.org_id"
+                  " WHERE m.org_id=? AND m.kind='refund' AND m.ref_id=?", (org_id, return_id))
+    moved = paid or db.one("SELECT branch_id FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied'"
+                           " ORDER BY created_at DESC LIMIT 1", (org_id,))
+    return (moved or db.one("SELECT id branch_id FROM branches WHERE org_id=? ORDER BY created_at, id LIMIT 1", (org_id,)))["branch_id"]
 
 
 def _goods_of(db: Database, org_id: str, sales_id: str, return_id: str) -> list:
