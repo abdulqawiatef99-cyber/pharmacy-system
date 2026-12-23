@@ -3864,6 +3864,7 @@ window.I18N_EN = {
 "للرجوع": "to go back",
 "اختيار الصلاحية": "choose the expiry",
 "اختيار الصلاحية التي يُباع منها الصنف (بدل الأقرب)": "Choosing the expiry an item is sold from (instead of the nearest)",
+"اختيار صلاحية غير الأقرب في فاتورة بيع": "An expiry other than the nearest was chosen on a sale invoice",
 "بلا تاريخ": "no date",
 "لا توجد صلاحية متاحة للبيع من هذا الصنف": "No expiry of this item is available to sell",
 "صلاحية اخترتها: اضغط لتغييرها (Alt+↓)": "An expiry you chose: press to change it (Alt+↓)",
