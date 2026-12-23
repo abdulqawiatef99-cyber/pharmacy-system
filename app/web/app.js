@@ -14763,7 +14763,7 @@ async function viewCostPerLot() {
     const what = R.state === "off" ? `<span>هتبدأ يوم</span> ${day(R.next)}. <span>الفواتير اللي اتعملت قبله تفضل زي ما هي، وتقدر ترجع للمتوسط من أول أي شهر.</span>`
       : R.state === "kept" ? "مفيش أي رقم اتغير، وهيفضل كله بالمتوسط." : R.until ? "هتكمّل من غير رجوع للمتوسط." : `<span>الرجوع هيبدأ يوم</span> ${day(R.next)}.`;
     box.innerHTML = `<div class="row">${said}</div>${!R.can_switch ? `<p class="muted">المالك بس اللي بيفتحها ويقفلها، وهو داخل بكلمة السر.</p>`
-      : asking ? `<div class="row"><p>${what}</p>${press("أيوه، نفّذ", wanted)}<button type="button" class="btn secondary" data-cpl-no>لأ</button></div>`
+      : asking ? `<div class="row"><p>${what}</p>${press("أيوه، نفّذ", wanted)}<button type="button" class="btn secondary" data-cpl-no>مش دلوقتي</button></div>`
         : `<div class="row"><button type="button" class="btn ${R.state === "off" ? "" : "secondary"}" data-cpl-ask>${label}</button></div>`}`;
     $("[data-cpl-ask]", box)?.addEventListener("click", () => { asking = true; drawSwitch(); $("[data-cpl]", box)?.focus(); });
     $("[data-cpl-no]", box)?.addEventListener("click", () => { asking = false; drawSwitch(); });
