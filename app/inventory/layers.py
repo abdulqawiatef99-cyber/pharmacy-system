@@ -32,6 +32,7 @@ OFF, KEPT, ON = "off", "kept", "on"                       # not written; written
 INVOICE, OLD, ESTIMATE = "invoice", "old", "estimate"     # where a layer's cost is from
 COST_Q = Decimal("0.000001")
 PACK_FIX = "pack_fix"
+_BEGUN = "settings.cost_per_lot_begun"
 
 
 # ------------------------------------------------------------------------------------------------------------ the switch
@@ -122,9 +123,25 @@ def begin(db: Database, org_id: str, set_average) -> None:
         moved["layers"] += value
         moved["average"] += old.get((branch, item), Decimal(0)) * units
         set_average(branch, item, value / units)
-    _save(db, org_id, {**setting(db, org_id), "begun": clock.local_today().isoformat()})
-    audit.record(db, Context(user_id="system", org_id=org_id, branch_id=None), "settings.cost_per_lot_begun", "organization",
-                 org_id, after={"items": items, **{k: str(v.quantize(Decimal("0.01"), ROUND_HALF_UP)) for k, v in moved.items()}})
+    day, last = clock.local_today().isoformat(), db.one("SELECT id FROM stock_movements ORDER BY rowid DESC LIMIT 1")
+    _save(db, org_id, {**setting(db, org_id), "begun": day})
+    audit.record(db, Context(user_id="system", org_id=org_id, branch_id=None), _BEGUN, "organization", org_id,
+                 after={"day": day, "items": items, "last_movement": last and last["id"], **{k: str(v) for k, v in moved.items()}})
+
+
+def first_day(db: Database, org_id: str) -> dict | None:
+    """What the change of way moved the shelf by, in no month's profit (EGP, exact), so that every piaster has a place: `step` on
+    the first day, and `back` since then, by the boxes of older invoices that came back: the profit gets back the average they
+    were charged, the shelf their own cost. None before the first day."""
+    r = db.one("SELECT after_json FROM audit_log WHERE org_id=? AND action=? ORDER BY seq DESC LIMIT 1", (org_id, _BEGUN))
+    if not r:
+        return None
+    said, back = json.loads(r["after_json"]), Decimal(0)
+    for t in db.all("SELECT t.qty, t.unit_cost own, m.unit_cost charged FROM stock_movements m JOIN cost_takes t ON t.movement_id=m.id"
+                    " WHERE m.org_id=? AND m.movement_type='sale_return' AND m.unit_cost IS NOT NULL AND t.unit_cost IS NOT NULL"
+                    " AND m.rowid>coalesce((SELECT rowid FROM stock_movements WHERE id=?),0)", (org_id, said["last_movement"])):
+        back += (Decimal(t["own"]) - Decimal(t["charged"])) * -t["qty"]
+    return {"day": said["day"], "step": Decimal(said["layers"]) - Decimal(said["average"]), "back": back}
 
 
 # ------------------------------------------------------------------------------------------------------------- the rules
