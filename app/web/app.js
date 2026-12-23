@@ -8983,7 +8983,7 @@ async function viewItemHealth() {
       press("#ihSpaceBack", { undo: sp.last?.run }, (d) => `✓ رجع ${d.back} اسم زي ما كان`);
       const fixed = r.fixed || [];
       $("#ihFixed").innerHTML = can && fixed.length ? `<details class="mt"><summary>اتصحح من هنا قبل كده (${fixed.length})</summary><table class="phone-rows"><tbody>
-        ${fixed.map((f) => `<tr><td>${esc(f.name)}</td><td class="muted small">${esc(stamp(f.at))}</td><td>${ihWords(f.was)}</td><td><button type="button" class="btn small secondary" data-back="${esc(f.id)}">رجّعه</button></td></tr>`).join("")}</tbody></table></details>` : "";
+        ${fixed.map((f) => `<tr><td>${esc(f.name)}</td><td class="muted small">${esc(stamp(f.at))}</td><td>${ihWords(f.was)}</td><td><button type="button" class="btn small secondary" data-back="${esc(f.id)}">رجّع القديم</button></td></tr>`).join("")}</tbody></table></details>` : "";
       const left = r.left || [];
       if (can && left.length) $("#ihFixed").insertAdjacentHTML("beforeend", `<details class="mt"><summary>سايبها زي ما هي (${left.length})</summary><table class="phone-rows"><tbody>
         ${left.map((x, i) => `<tr><td>${esc(x.name)}</td><td>${esc(x.text)}</td><td><button type="button" class="btn small secondary" data-again="${i}">رجّعه للقايمة</button></td></tr>`).join("")}</tbody></table></details>`);
