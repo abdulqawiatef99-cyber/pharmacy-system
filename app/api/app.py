@@ -4260,7 +4260,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def sales_get(req):
         sale = Sales(db).get(ctx_of(req), req.path_params["id"])
-        if req.query_params.get("open"):             # the sale screen takes it: it is worked on there from now on
+        if req.headers.get("x-works-on"):            # the sale screen takes it, not only a look at it: it is worked on there now
             works_on(req, sale["id"])
         return J(sale)
 

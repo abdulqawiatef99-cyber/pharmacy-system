@@ -976,7 +976,7 @@ function approvalLeftScreen() {
 
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
-async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, _approvals = 0, _key = null, _asked = [] } = {}) {
+async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, works = false, _approvals = 0, _key = null, _asked = [] } = {}) {
   const apiPath = path.split("?")[0], range = method === "GET" ? RANGE_CALL : null;
   const wait = apiWait(method, apiPath);
   const current = method === "GET" && !settleAfterNavigation ? onThisScreen() : () => true;
@@ -986,6 +986,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   let sig = null;
   const opts = { method, headers: { "X-Requested-With": "pharm", "X-UI-Lang": (typeof I18N !== "undefined" && I18N.on) ? "en" : "ar" }, credentials: "same-origin" };
   if (typeof DEVICE !== "undefined" && DEVICE) opts.headers["X-Device"] = DEVICE;
+  if (works) opts.headers["X-Works-On"] = "1";
   if (form) opts.body = form;
   else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -10187,7 +10188,7 @@ const draftHere = (tabs) => {
 };
 const keepDraftHere = () => { try { localStorage.setItem(`posLast:${ME.user.id}`, SALE.id); } catch { /* not kept here */ } };
 async function openDraft(id) {
-  SALE = id ? await api(`/api/sales/${id}?open=1`) : await api("/api/sales", { method: "POST", body: {} });
+  SALE = id ? await api(`/api/sales/${id}`, { works: true }) : await api("/api/sales", { method: "POST", body: {} });
   keepDraftHere();
   POS.details = false;                           // the payment is not reset: it stays with the invoice (POS_PAY)
 }
