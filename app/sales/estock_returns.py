@@ -229,13 +229,13 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
 
 
 def _owner(db: Database, org_id: str, customer_id: str | None, store_id: str) -> str:
-    """Whose goods an old invoice sold. The hospital's own only when both are known: its customer is a branch the claim bills
-    (a pharmacy that never recorded a claim keeps nobody else's goods), and the move took no stock of the pharmacy's from
-    its store. The move gave its lots the store's number, «<store>-<counter>»; the store it left out was the hospital's."""
+    """Whose goods an old invoice sold. The hospital's own only when both are known: its customer is a branch of the hospital
+    this pharmacy bills, and the move took no stock of the pharmacy's from its store. The move gave its lots the store's
+    number, «<store>-<counter>»; the store it left out was the hospital's."""
     from ..reports import hikma_claim
     if not customer_id or customer_id not in {v["customer_id"] for v in hikma_claim.settings(db, org_id).values()}:
         return "pharmacy"
-    if not db.one("SELECT 1 FROM hikma_claims WHERE org_id=? LIMIT 1", (org_id,)):
+    if not hikma_claim.bills(db, org_id):
         return "pharmacy"
     ours = db.one("SELECT 1 FROM stock_movements m JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id WHERE m.org_id=?"
                   " AND m.ref_type='import_run' AND substr(b.batch_no,1,?)=? AND coalesce(b.owner,'pharmacy')='pharmacy' LIMIT 1",

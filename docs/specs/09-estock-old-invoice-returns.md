@@ -69,9 +69,11 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    what came off the account for one of them is taken off the claim of the period the return was made in, on the line of
    the earlier claims' returns: cost and half the margin for the pharmacy's goods, half the margin for the hospital's own.
    What was paid at the counter was never claimed and takes nothing off.
-   The goods were the hospital's own when the invoice is of a branch the claim bills (a claim was recorded) and the move took
-   none of the pharmacy's stock from its store. They go back into a lot of the hospital's, never onto the pharmacy's
-   shelf or its average cost, and the return's record says whose they were (`owner`).
+   The goods were the hospital's own when the invoice is of a branch of the hospital this pharmacy bills and the move took none
+   of the pharmacy's stock from its store. That it bills the hospital is known before its first claim is recorded: the
+   hospital's store is open, or a branch's customer was chosen by hand, or a claim is on record; the old program's codes
+   alone (50, 10) do not say it. They go back into a lot of the hospital's, never onto the pharmacy's shelf or its average
+   cost, and the return's record says whose they were (`owner`).
 
 ## Not here
 Supplier returns against an old E-Stock purchase (same pattern over `Purchase_details`), screens, receipts.

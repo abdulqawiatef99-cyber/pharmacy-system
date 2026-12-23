@@ -10,6 +10,7 @@ from unittest import mock
 from app.catalog import service as cat
 from app.core import audit
 from app.core.errors import Conflict
+from app.inventory import hospital_store
 from app.reports import hikma_claim as hk
 from app.sales import estock_returns as er
 from app.sales.cash import CashDrawer
@@ -109,6 +110,19 @@ class TestTheClaimTakesThemOff(OldReturnCase):
             back = self.claim()["previous_returns"]
             self.assertEqual((back["due"], back["by_owner"]), (due, {"pharmacy": 0, "hospital": due * 6}))
             self.assertEqual((self.lots(sale), self.shelf_cost()), ({"hospital"}, before))
+
+    def test_the_hospitals_goods_that_came_back_before_the_first_claim_is_recorded(self):
+        """Independent review of 939: the first claim is recorded after the month's returns, so that one was recorded cannot be
+        what tells a pharmacy that bills the hospital. Its store being open does, and so does its branch chosen by hand."""
+        for sale, line, due, know in (
+                ("201", "22", 500, lambda: hospital_store.set_enabled(self.db, self.ctx, True)),
+                ("206", "27", 1000, lambda: (hospital_store.set_enabled(self.db, self.ctx, False),
+                                             hk.save_settings(self.db, self.ctx, "shibin", self.cust)))):
+            know()
+            self.assertIsNone(self.db.one("SELECT 1 FROM hikma_claims"))
+            self.give_back(sale, {line: 3}, on=self.ago(1))
+            self.assertEqual((self.claim(self.ago(1))["previous_returns"]["due"], self.lots(sale)), (due, {"hospital"}))
+        self.assertEqual(self.issue(self.ago(1))["saved"]["previous_returns"], 1000)      # 30.00 that cost 20.00, twice
 
     def test_a_pharmacy_that_bills_no_hospital_keeps_every_box_on_its_own_shelf(self):
         """No claim was ever recorded here: whatever its second store is called, the goods are its own."""

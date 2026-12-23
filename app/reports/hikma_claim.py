@@ -202,6 +202,17 @@ def settings(db: Database, org_id: str) -> dict:
     return out
 
 
+def bills(db: Database, org_id: str) -> bool:
+    """Whether this pharmacy bills the hospital, known before its first claim is recorded too: the hospital's store is open, a
+    branch's customer was chosen by hand, or a claim is on record. The old program's codes alone (50, 10) say nothing: in
+    another pharmacy they are any two customers."""
+    from ..inventory import hospital_store
+    if hospital_store.enabled(db, org_id) or db.one("SELECT 1 FROM hikma_claims WHERE org_id=? LIMIT 1", (org_id,)):
+        return True
+    st = _stored(db, org_id)
+    return any(isinstance(st.get(k), dict) and st[k].get("customer_id") for k in BRANCHES)
+
+
 def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | None,
                   advance: int | None = DEFAULT_ADVANCE) -> dict:
     ctx.require("settings.manage")
