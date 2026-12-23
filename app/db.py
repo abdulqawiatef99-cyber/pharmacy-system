@@ -15,11 +15,13 @@ Rules enforced here:
 from __future__ import annotations
 
 import hashlib
+import itertools
 import sqlite3
 import threading
 import uuid
 import time
 import os
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Any
@@ -52,12 +54,29 @@ class MigrationError(RuntimeError):
 MAIN_ONLY_MIGRATIONS = frozenset({"0034_reference_catalog", "0035_reference_links_prices"})
 
 
+class _Held:
+    """The connection of one thread. Only the thread holds it, so it is closed when the thread ends: the web server starts
+    worker threads when a screen asks for many things at once and ends them after ten quiet seconds, and every one of them
+    used to leave its connection open, with its memory, until the program was closed (23/12/2026)."""
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def close(self) -> None:
+        try:
+            self.conn.close()
+        except sqlite3.Error:
+            pass
+
+    __del__ = close
+
+
 class Database:
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._local = threading.local()
         self._write_lock = threading.RLock()
-        self._all: list[sqlite3.Connection] = []
+        self._all: weakref.WeakSet[_Held] = weakref.WeakSet()
+        self._serials = itertools.count(1)
         self._all_lock = threading.Lock()
         self._watch: sqlite3.Connection | None = None      # change_marker() only: never writes
         self._watch_token = ""
@@ -81,23 +100,21 @@ class Database:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        c = getattr(self._local, "conn", None)
-        if c is None:
-            c = self._connect()
-            self._local.conn = c
+        held = getattr(self._local, "held", None)
+        if held is None:
+            held = self._local.held = _Held(self._connect())
             with self._all_lock:
-                self._all.append(c)
-        return c
+                self._all.add(held)
+        return held.conn
 
     def close(self) -> None:
         """Close every connection opened by any thread (server shutdown / tests)."""
         with self._all_lock:
-            for c in self._all:
-                try:
-                    c.close()
-                except sqlite3.Error:
-                    pass
+            for held in list(self._all):
+                held.close()
             self._all.clear()
+            if self._watch is not None:
+                self._watch.close()
             self._watch = None
         self._local = threading.local()
 
@@ -115,7 +132,6 @@ class Database:
             if self._watch is None:
                 self._watch = self._connect()
                 self._watch_token = new_id()
-                self._all.append(self._watch)
             w, token = self._watch, self._watch_token
             version = w.execute("PRAGMA data_version").fetchall()[0][0]
         return f"{token}:{version}"
@@ -139,8 +155,8 @@ class Database:
 
     @property
     def write_serial(self) -> int:
-        """How many write transactions this thread has begun: tells one transaction from the next (a value
-        remembered inside one that was rolled back must not be used in the next)."""
+        """The number of this thread's last write transaction, one row of numbers for the whole program: tells one
+        transaction from any other (a value remembered inside one that was rolled back must not be used in the next)."""
         return getattr(self._local, "writes", 0)
 
     @contextmanager
@@ -173,7 +189,7 @@ class Database:
             return
         with self._write_lock:
             conn.execute("BEGIN IMMEDIATE")
-            self._local.writes = getattr(self._local, "writes", 0) + 1
+            self._local.writes = next(self._serials)
             try:
                 yield self
             except BaseException:
