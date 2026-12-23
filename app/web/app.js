@@ -12662,12 +12662,13 @@ async function estockReturnForm(id) {
   $("#esRetBox").innerHTML = `<form class="panel mt" id="esRetF"><h2>مرتجع من فاتورة إي ستوك قديمة</h2>
     <p class="muted">الفلوس بترجع بنفس الطريقة اللي اتدفعت بيها وبحد أقصى اللي اتدفع فعلًا: الآجل يقل من حساب العميل الأول، وبعدين النقدي من الخزينة، وبعدين الفيزا والمحفظة.</p>
     <table><thead><tr><th>الصنف</th><th>المباع (وحدة)</th><th>رجع قبل كده</th><th>المرتجع الآن (وحدة)</th></tr></thead><tbody>
-    ${lines.map((l) => { const left = (l.sold_units ?? 0) - l.returned_units; return `<tr><td>${esc(l.item || "—")}</td><td class="num">${l.sold_units ?? "—"}</td><td class="num">${l.returned_units}</td>
-      <td>${l.item_id && l.sold_units != null && left > 0 ? `<input class="narrow" type="number" min="0" max="${left}" step="1" data-line="${esc(l.line_key)}" value="0">` : `<span class="muted">—</span>`}</td></tr>`; }).join("")}</tbody></table>
+    ${lines.map((l) => { const left = (l.sold_units ?? 0) - l.returned_units; return `<tr><td>${esc(l.item || "—")}${l.pack > 1 ? `<div class="muted small">العلبة فيها ${l.pack} وحدة</div>` : ""}</td><td class="num">${l.sold_units ?? "—"}</td><td class="num">${l.returned_units}</td>
+      <td>${l.item_id && l.sold_units != null && left > 0 ? `<input class="narrow" type="number" min="0" max="${left}" step="1" inputmode="numeric" placeholder="0" data-line="${esc(l.line_key)}">` : `<span class="muted">—</span>`}</td></tr>`; }).join("")}</tbody></table>
     ${lines.some((l) => l.item_id && l.sold_units == null) ? `<p class="muted">السطر الذي أمامه «—» لا يظهر هل بيع أو رجع بالعلبة أو بالشريط، لذلك لا يُرجعه البرنامج: راجع الفاتورة الأصلية.</p>` : ""}
     <label class="f mt">سبب المرتجع <input name="reason" required></label>
     <div class="row mt"><button class="btn">سجّل المرتجع</button><button type="button" class="btn secondary" id="esRetNo">إلغاء</button></div></form>`;
   $("#esRetNo").addEventListener("click", () => { $("#esRetBox").innerHTML = ""; $("#esRet").hidden = false; });
+  $("#esRetF").querySelectorAll("[data-line]").forEach((i) => i.addEventListener("focus", () => i.select()));      // as in the program's own return
   $("#esRetF").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target, body = { lines: {}, reason: f.reason.value };
