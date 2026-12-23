@@ -2009,7 +2009,7 @@ function tourPlace() {
     .filter((x) => x && x !== document.body && x.matches?.("input, select, textarea") && tourVisible(x)).map((x) => x.getBoundingClientRect());
   // and never over the screen's own Excel / export buttons (owner: a first click on Export landed on the tour): the
   // places are tried in order and the one covering the fewest of them wins, the anchored one first when they tie
-  const ctl = [...document.querySelectorAll("#app button, #app a[href], #app [data-xl]")]
+  const ctl = [...document.querySelectorAll("#app button, #app a, #app [data-xl]")]
     .filter((x) => x !== el && !el.contains(x) && !x.contains(el) && tourVisible(x)
       && (x.hasAttribute("data-xl") || /Excel|تصدير|استخراج|تنزيل/i.test(x.textContent || "")))
     .map((x) => x.getBoundingClientRect()).filter((k) => k.width > 0 && k.height > 0 && k.bottom > 0 && k.top < H && k.right > 0 && k.left < W);
@@ -2379,8 +2379,9 @@ window.addEventListener("hashchange", route);
 // anything can use it: a click with or without Ctrl, the middle button, the right button's menu, Enter, a screen
 // reader's own press. Meanwhile it is still a link to the eye (a[data-quiet] in app.css), to Tab and to a screen reader.
 // A link to another site keeps showing where it goes.
-const QUIET = { pointer: null, focus: null, links: new Map() };
+const QUIET = { pointer: null, focus: null, used: false, links: new Map() };
 function quietLinks() {
+  if (QUIET.used) return;                                         // the press is not over: it still needs the address
   const rested = [QUIET.pointer, QUIET.focus];
   for (const a of QUIET.links.keys()) if (!rested.includes(a)) giveAddressBack(a);
   for (const a of rested) {
@@ -2407,7 +2408,8 @@ for (const use of ["click", "auxclick", "contextmenu", "keydown"]) {
   window.addEventListener(use, (e) => {
     if (!QUIET.links.size || (use === "keydown" && e.key !== "Enter")) return;
     [...QUIET.links.keys()].forEach(giveAddressBack);
-    setTimeout(quietLinks);
+    QUIET.used = true;                                            // a window that closes on the press moves the focus before it ends
+    setTimeout(() => { QUIET.used = false; quietLinks(); });
   }, true);
 }
 // on Windows the middle button starts scrolling the page unless it goes down on a link, and this one did not look like one
