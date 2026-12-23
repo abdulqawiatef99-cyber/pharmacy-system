@@ -366,7 +366,11 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
                                      ' FROM "e_Back_Sales_details"'):
                     if idn(b["sid"]) in sids:
                         docs.setdefault(idn(b["sid"]), []).append(b)
+        item_map = {idn(r["estock_id"]): r["program_id"] for r in con.execute("SELECT estock_id, program_id FROM map_items")} \
+            if "map_items" in tables else {}
         units = SoldUnits(_Arch(con), only={r["product_id"] for r in found}) if found else None
+        if units:
+            units.cards_now(er.program_packs(db, ctx.org_id, item_map))        # as the return of an old invoice reads them
         of: dict[str, list] = {}
         for r in found:
             of.setdefault(idn(r["sid"]), []).append(r)
@@ -374,8 +378,6 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             for r, old in zip(rows, units.invoice(rows, docs.get(sid, []))):
                 r["old"] = old
         # returns the program made on these old invoices (estock_returns, audit records): base units and refunds
-        item_map = {idn(r["estock_id"]): r["program_id"] for r in con.execute("SELECT estock_id, program_id FROM map_items")} \
-            if "map_items" in tables else {}
         packs = {r["id"]: r["pack_size"] or 1 for r in db.all(
             f"SELECT id, pack_size FROM items WHERE org_id=? AND id IN ({','.join('?' * len(item_map)) or 'NULL'})",
             (ctx.org_id, *item_map.values()))}

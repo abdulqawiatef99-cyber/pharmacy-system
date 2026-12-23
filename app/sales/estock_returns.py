@@ -116,6 +116,14 @@ QUARANTINE_TABLES = ("Sales_header", "Sales_details", "Branches_sales_details", 
 SAID = 20          # readable return documents, every one of them on its sold line too, before the lines are believed
 
 
+def program_packs(db: Database, org_id: str, items: dict[str, str]):
+    """For SoldUnits.cards_now: the pack today's card has for an E-Stock product (`items`: the move's map, product to item)."""
+    def pack(pid: str) -> int:
+        r = db.one("SELECT pack_size FROM items WHERE id=? AND org_id=?", (items[pid], org_id)) if pid in items else None
+        return max(1, int(r["pack_size"] or 1)) if r else 1
+    return pack
+
+
 def _number(v) -> str | None:
     """An id that can be one: whole, above zero, and one the old program could have counted to."""
     d = _dec(v)
@@ -250,6 +258,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
+    units.cards_now(program_packs(db, ctx.org_id, items))      # a strip of a card that knew only the box is a strip, not ten
     # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
     old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
