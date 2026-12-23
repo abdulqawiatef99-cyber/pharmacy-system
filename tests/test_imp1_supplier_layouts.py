@@ -261,7 +261,7 @@ class TestSupplierPdf(unittest.TestCase):
                     self.assertEqual((line.qty, line.public_price, line.discount_pct), (qty, price, discount))
                     self.assertEqual(line.sources["discount_pct"], "read")
                     self.assertEqual(line.batch_no, f"Z{i + 1:03d}")
-                    # «9/2029» and «1/9/2029» are the same printed month in a supplier's file (owner 23/12/2026)
+                    # a file writes «9/2029» as «1/9/2029»: read as the printed month (this program's reading, not the owner's word)
                     self.assertEqual((line.expiry_date, line.expiry_precision), ("2029-09-30", "month"))
                     self.assertLessEqual(
                         abs(line.line_total - qty * price * (100 - discount) / 100), Decimal("0.01"))
