@@ -70,6 +70,11 @@ class PhoneCase(APICase):
 
 
 class TestTheCodeAndThePageItOpens(PhoneCase):
+    def test_the_pcs_name_is_an_address_of_the_shop_network_only(self):
+        ask = lambda arrived, client: TestClient(self.shop, base_url=f"http://{arrived}:8000", client=(client, 50002)).get(
+            "/phone", headers={"Host": "cashier-pc.local:8000"}, follow_redirects=False).status_code
+        self.assertEqual((ask(IP, PHONE), ask("127.0.0.1", "127.0.0.1"), ask("26.1.2.3", "26.1.2.4")), (200, 403, 403))
+
     def test_the_code_holds_the_address_the_host_check_answers(self):
         c = self.code()
         self.assertTrue(c["url"].startswith(f"http://{IP}:8000/phone?k="), c["url"])

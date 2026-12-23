@@ -6209,7 +6209,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from .hostcheck import HostAllowlist
     from ..core.smart_update import InFlight
     own_name = phone_link.local_name()            # the PC's own name on the shop network, where Windows answers for it
-    stack = [Middleware(HostAllowlist, extra_hosts=(*s.allowed_hosts, *([own_name] if own_name else [])))]
+    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts, lan_hosts=(own_name,) if own_name else ())]
     if mobile_https is not None:
         stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https, link=phone))
     stack += [Middleware(SecurityHeaders), Middleware(InFlight)]
