@@ -214,4 +214,4 @@ class TestALineWithNoDate(Base):
             er.return_items(self.db, self.ctx, str(sid), {"1": 1}, reason="رجع من العميل", key=f"k{sid}")
         self.assertEqual([(r["batch_no"], r["expiry_date"], r["qty"]) for r in self.db.all(
             "SELECT b.batch_no, b.expiry_date, s.qty FROM stock_balances s JOIN batches b ON b.id=s.batch_key WHERE s.item_id=?"
-            " ORDER BY b.expiry_date", (self.item("206")["id"],))], [("1-1", None, 6), ("1-1", "2028-03-01", 1)])
+            " ORDER BY b.expiry_date", (self.item("206")["id"],))], [("1-1", None, 6), ("1-1", "2028-03-31", 1)])
