@@ -23,7 +23,8 @@ from dataclasses import dataclass, field as dc_field
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
-from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
+from ..core.expiry_rules import (EXPIRED_STOCK_REASON, LAST_DAY, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired, last_day,
+                                 month_stops_first)
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.messages import day_read
 from ..core.permissions import Context
@@ -442,7 +443,7 @@ class Counting:
                     notify.emit(self.db, ctx, "unusual_expiry_accepted", "warning",
                                 f"جرد بتاريخ صلاحية بعيد: {item['name_en'] or item['name_ar']} — {new_batch[1]}",
                                 (reason or "").strip(), "item", item_id)
-            lot = self.db.one("SELECT expiry_date, coalesce(owner,'pharmacy') owner FROM batches"
+            lot = self.db.one("SELECT expiry_date, expiry_precision, coalesce(owner,'pharmacy') owner FROM batches"
                               " WHERE id=? AND item_id=? AND org_id=?",
                               (batch_id, item_id, ctx.org_id)) if batch_id else None
             if batch_id and not lot:
@@ -478,7 +479,7 @@ class Counting:
             # is never approved, so it keeps its own batch as the scope. The difference from the system is compared
             # per batch (or per item when counted without batches) across the places, never against one place.
             hospital_lot = lot is not None and lot["owner"] != "pharmacy"
-            expired = new_qty > 0 and lot is not None and not hospital_lot and is_expired(lot["expiry_date"], today)
+            expired = new_qty > 0 and lot is not None and not hospital_lot and is_expired(last_day(lot, month_stops_first(self.db, ctx.org_id)), today)
             if expired and len(reason) < 5:
                 raise ValidationFailed(EXPIRED_STOCK_REASON, code="count_reason_required",
                                        details={"expiry": lot["expiry_date"], "why": "expired_stock"})
@@ -619,7 +620,7 @@ class Counting:
         from ..sales.service import local_today
         return self.db.one(
             "SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
-            " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
+            f" AND ({LAST_DAY}<? OR EXISTS (SELECT 1 FROM recall_matches m"
             " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
             + PHARMACY_OWNED + " LIMIT 1", (org_id, item_id, local_today().isoformat())) is not None
 
@@ -631,7 +632,7 @@ class Counting:
             "SELECT b.id, b.batch_no, b.expiry_date, b.expiry_precision, b.public_price,"
             " coalesce((SELECT sum(sb.qty) FROM stock_balances sb WHERE sb.org_id=b.org_id"
             "  AND sb.branch_id=? AND sb.item_id=b.item_id AND sb.batch_key=b.id),0) qty,"
-            " CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN 1 ELSE 0 END expired,"
+            f" CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN 1 ELSE 0 END expired,"
             " CASE WHEN EXISTS (SELECT 1 FROM recall_matches m WHERE m.org_id=b.org_id AND m.batch_id=b.id"
             "  AND m.status IN ('confirmed','handled')) THEN 1 ELSE 0 END recalled"
             " FROM batches b WHERE b.org_id=? AND b.item_id=?" + PHARMACY_OWNED +
@@ -720,7 +721,7 @@ class Counting:
                                " AND batch_key='' AND superseded_by IS NULL", (ctx.org_id, sid, item_id)):
                 raise ValidationFailed("الصنف ده متسجلش في الجرد من غير تشغيلة، فمفيش زيادة تتسجل على تشغيلة."
                                        " سجّله من شاشة العدّ الأول", code="no_item_level_line")
-            expired = is_expired(lot["expiry_date"], local_today())
+            expired = is_expired(last_day(lot, month_stops_first(self.db, ctx.org_id)), local_today())
             reason = (reason or "").strip()[:200] if expired else None
             if expired and len(reason) < 5:
                 raise ValidationFailed(EXPIRED_STOCK_REASON, code="count_reason_required",
@@ -786,7 +787,7 @@ class Counting:
             "SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=?",
             (k[1], ctx.org_id)) or {"o": "pharmacy"})["o"] != "pharmacy"}
         large_reasons = self._large_entry_reasons(ctx.org_id, sid)
-        today = local_today()
+        today, stops_first = local_today(), month_stops_first(self.db, ctx.org_id)
         open_session = s["status"] == "open"
         expired_entries, expired_choices = self._expired_reason_dates(ctx.org_id, sid) if open_session else ({}, {})
         # review v12: the ceiling and the reason are the item's, across its batches and places (hospital lots apart)
@@ -922,7 +923,7 @@ class Counting:
             # the places a line was counted in, kept for the pre-approval check (owner 08/12/2026, request ج-2):
             # «""» is the line counted with no place, and it is what the check has to see
             expiry = r.get("expiry_date")
-            if open_session and not r.get("problem") and own and r["difference"] > 0 and is_expired(expiry, today):
+            if open_session and not r.get("problem") and own and r["difference"] > 0 and is_expired(last_day(r, stops_first) if expiry else None, today):
                 # A lot can expire (or its date can be corrected) after the shelf count or lot choice.
                 if bk and any(expired_entries.get(eid) != expiry for eid, (_, qty) in
                               zip(r["_entries"], r["_places"]) if qty > 0):

@@ -35,6 +35,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import (cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
@@ -167,8 +168,8 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
 
     stock = {r["item_id"]: dict(r) for r in db.all(
         "SELECT sb.item_id, sum(sb.qty) qty,"
-        " sum(CASE WHEN sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date < ? THEN 1 ELSE 0 END) expired_lots,"
-        " sum(CASE WHEN sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date >= ? AND b.expiry_date <= ?"
+        f" sum(CASE WHEN sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY} < ? THEN 1 ELSE 0 END) expired_lots,"
+        f" sum(CASE WHEN sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY} >= ? AND b.expiry_date <= ?"
         "     THEN 1 ELSE 0 END) near_lots,"
         " min(CASE WHEN sb.qty>0 THEN b.expiry_date END) nearest"
         " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id"

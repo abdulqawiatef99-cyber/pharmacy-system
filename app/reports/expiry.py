@@ -18,6 +18,7 @@ from datetime import date
 from decimal import Decimal
 
 from ..core.errors import ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.service import cost_piasters, local_today, retail_value
@@ -62,12 +63,12 @@ def _months(db: Database, ctx: Context, months: int | None) -> int:
 
 def _where(group: str, today: date, end: date, month: str | None) -> tuple[str, tuple]:
     if group == "expired":
-        return " AND b.expiry_date IS NOT NULL AND b.expiry_date < ?", (today.isoformat(),)
+        return f" AND b.expiry_date IS NOT NULL AND {LAST_DAY} < ?", (today.isoformat(),)
     if group == "near":
         if month:
-            return (" AND b.expiry_date IS NOT NULL AND b.expiry_date >= ? AND b.expiry_date <= ?"
+            return (f" AND b.expiry_date IS NOT NULL AND {LAST_DAY} >= ? AND b.expiry_date <= ?"
                     " AND substr(b.expiry_date,1,7)=?", (today.isoformat(), end.isoformat(), month))
-        return (" AND b.expiry_date IS NOT NULL AND b.expiry_date >= ? AND b.expiry_date <= ?",
+        return (f" AND b.expiry_date IS NOT NULL AND {LAST_DAY} >= ? AND b.expiry_date <= ?",
                 (today.isoformat(), end.isoformat()))
     return " AND (sb.batch_key='' OR b.expiry_date IS NULL)", ()
 

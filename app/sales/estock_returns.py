@@ -22,6 +22,7 @@ from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
+from ..purchasing.model import printed_month
 from . import cash
 from .service import return_window_days
 from ..core.clock import local_today
@@ -583,8 +584,8 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             no = l["batch_no"]
             if inv["owner"] == "hospital" and not no and not l["expiry"]:
                 no = f"HK-{sales_id}-{k}"          # goods with neither would fall among our own untracked stock
-            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], no, l["expiry"],
-                                                "day" if l["expiry"] else None, owner=inv["owner"])
+            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], no, *printed_month(l["expiry"], "day" if l["expiry"] else None),
+                                                owner=inv["owner"])
             inventory.post_movement(db, ctx, item_id=l["item_id"], qty_delta=q, movement_type="sale_return",
                                     batch_id=bid, unit_cost=l["unit_cost"], ref_type=REF, ref_id=sales_id,
                                     ref_line_id=str(k), note=f"مرتجع فاتورة إي ستوك {sales_id}: {reason.strip()}")

@@ -10,6 +10,7 @@ from datetime import date, timedelta
 
 from ..db import Database
 from . import notify
+from .expiry_rules import LAST_DAY
 from .permissions import Context
 
 log = logging.getLogger("pharm.daily")
@@ -51,13 +52,13 @@ def run(db: Database, today: date | None = None) -> int:
         # a hospital-owned lot (E-Stock's store 2) is not the pharmacy's shelf: same owner test as the purchase
         # plan (review b-stock 4). A recalled lot still counts here: expired, it still has to come off the shelf.
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                         " WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<?" + PHARMACY_OWNED,
+                         f" WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<?" + PHARMACY_OWNED,
                          (o["id"], today.isoformat()))["c"]
         # batches entering the last 30 days: one notice for the ones that are new since last time
         soon = (today + timedelta(days=30)).isoformat()
         soon_ids = {r["batch_key"] for r in db.all(
             "SELECT DISTINCT sb.batch_key FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=?"
-            " AND sb.qty>0 AND b.expiry_date>=? AND b.expiry_date<=?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
+            f" AND sb.qty>0 AND {LAST_DAY}>=? AND b.expiry_date<=?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
         # selling much faster than usual: last 7 days vs the 8 weeks before
         lo7, _ = local_day_bounds(today - timedelta(days=7))
         lo63, _ = local_day_bounds(today - timedelta(days=63))
