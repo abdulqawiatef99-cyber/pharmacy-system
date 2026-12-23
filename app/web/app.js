@@ -15161,9 +15161,11 @@ async function viewCustomer(id) {
 // ------------------------------------------------------------------ expenses
 const EX_ST = { pending: ["b-warn", "⚠ بانتظار الموافقة"], approved: ["b-ok", "✓ معتمد"], rejected: ["b-err", "✕ مرفوض"] };
 async function viewExpenses(period) {
-  const pr = periodPresets().month, [pf, pt] = period || [isoDay(pr[1]), isoDay(pr[2])];
-  const [r, accs] = await Promise.all([api(`/api/expenses?from=${pf}&to=${pt}`), moneyAccounts(true)]), canA = ME.permissions.includes("expenses.approve");
-  const pending = r.expenses.filter((e) => e.status === "pending");
+  const pr = periodPresets().month, [pf, pt] = period || [isoDay(pr[1]), isoDay(pr[2])], canA = ME.permissions.includes("expenses.approve");
+  // all that waits for a word, whatever its day, the oldest first: the period is the report's only. Taken out of the report's month, last month's stood
+  // nowhere on this screen, and the first screen counts them
+  const [r, accs, w] = await Promise.all([api(`/api/expenses?from=${pf}&to=${pt}`), moneyAccounts(true), canA ? api("/api/expenses?status=pending") : null]);
+  const pending = w ? [...w.expenses].reverse() : [];
   app.innerHTML = `<form class="panel" id="exNew"><h1>تسجيل مصروف</h1>
     <div class="formgrid"><label class="f">البند <select name="cat">${r.categories.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
       <label class="f">المبلغ (ج) <input name="a" type="number" step="0.25" min="0" required></label>
@@ -15172,7 +15174,7 @@ async function viewExpenses(period) {
       <label class="f">ملاحظة <input name="n" placeholder="مثال: أكياس + بكرة إيصالات"></label></div>
     <button class="btn mt">سجّل</button>
     <p class="muted">${ME.role === "owner" ? "مصروفاتك تُعتمد مباشرة." : `ينتظر المصروف موافقة ${canA ? "المالك إذا كان أكبر من " + money(r.manager_limit) + " ج" : "المدير أو المالك"} قبل احتسابه.`}</p></form>
-  ${canA && pending.length ? `<section class="panel"><h2>⚠ بانتظار موافقتك (${pending.length})</h2>${exTable(pending, true)}</section>` : ""}
+  ${pending.length ? `<section class="panel" id="exWait"><h2>⚠ بانتظار موافقتك (${w.totals.pending_n}) — ${money(w.totals.pending)} ج</h2>${exTable(pending, true)}</section>` : ""}
   ${canA ? `<section class="panel" id="scBox"></section>` : ""}
   <section class="panel" id="exRep"><div class="row between"><h2>المصروفات — ${subSpan(pf, pt)}</h2>${reportTools("exp")}</div>
     <div class="row between noprint"><div id="exRangeBox"></div>${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح</a>` : ""}</div>
@@ -15199,11 +15201,11 @@ async function viewExpenses(period) {
   });
   $("#exCat")?.addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/api/expenses", { method: "POST", body: { new_category: e.target.n.value } }); viewExpenses(); } catch (err) { toast(err.message, true); } });
   document.querySelectorAll("[data-exok]").forEach((b) => b.addEventListener("click", async () => {
-    try { await api(`/api/expenses/${b.dataset.exok}/decide`, { method: "POST", body: { approve: true } }); viewExpenses(); } catch (err) { toast(err.message, true); }
+    try { await api(`/api/expenses/${b.dataset.exok}/decide`, { method: "POST", body: { approve: true } }); viewExpenses(period); } catch (err) { toast(err.message, true); }
   }));
   document.querySelectorAll("[data-exno]").forEach((b) => b.addEventListener("click", async () => {
     const reason = prompt("سبب الرفض:"); if (!reason) return;
-    try { await api(`/api/expenses/${b.dataset.exno}/decide`, { method: "POST", body: { approve: false, reason } }); viewExpenses(); } catch (err) { toast(err.message, true); }
+    try { await api(`/api/expenses/${b.dataset.exno}/decide`, { method: "POST", body: { approve: false, reason } }); viewExpenses(period); } catch (err) { toast(err.message, true); }
   }));
 }
 const EVERY_T = { 1: "كل شهر", 2: "كل شهرين", 3: "كل 3 أشهر", 6: "كل 6 أشهر", 12: "كل سنة" };
