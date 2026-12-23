@@ -148,6 +148,9 @@ def _lot_day(v) -> str | None:
     return day if "2000" <= day[:4] <= "2100" else None
 
 
+HEAD_PAID = ("total_disc_per", "total_disc_money", "total_after_disc", "total_bill_net", "bill_other_expenses")      # what `_nets` reads of a head
+
+
 def _nets(head: dict, lines: list[dict]) -> list[int]:
     """What was paid for each line, in piasters: its own total less its share of a discount given on the whole invoice, as a
     return of the program's own invoice does. E-Stock keeps that discount in the head alone (`total_disc_per`, or its money)

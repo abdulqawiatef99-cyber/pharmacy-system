@@ -226,8 +226,8 @@ def claim(db: Database, ctx: Context, contract_id: str, date_from: str, date_to:
     for the pharmacy store, half the margin for the hospital's store) is applied by whoever makes the claim
     from these figures; this only gathers them, each line marked with its source.
 
-    E-Stock line values come from its archive: sale = total_sell (else amount x sell_price - disc_money)
-    minus what came back at the money E-Stock kept for it; cost = what stayed x buy_price. To be checked once against
+    E-Stock line values come from its archive: sale = total_sell (else amount x sell_price - disc_money), less its share of
+    a discount on the whole invoice, minus what came back at the money E-Stock kept for it; cost = what stayed x buy_price. To be checked once against
     E-Stock's own «مبيعات أصناف عميل» report in the rehearsal before a real claim."""
     from .service import _local_date, line_fixed, local_day_bounds, outstanding_value, returns_history
     ctx.require("sales.totals")
@@ -343,6 +343,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
         heads = {}
         for r in con.execute(f"SELECT {h('sales_id')} sid, {h('bill_number')} bill, {h('insert_date')} at,"
                              f" {h('customer_id')} cust, {h('store_id')} store, {h('ticket_name')} tname,"
+                             f" {', '.join(f'{h(c)} {c}' for c in er.HEAD_PAID)},"
                              f" {h('ticket_id')} tref, {h('ticket_num')} tno FROM \"e_Sales_header\" h"
                              f" WHERE substr({h('insert_date')}, 1, 10) BETWEEN ? AND ?", (d1.isoformat(), d2.isoformat())):
             if idn(r["cust"]) in ids:
@@ -373,6 +374,13 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
         for sid, rows in of.items():
             for r, old in zip(rows, units.invoice(rows, docs.get(sid, []))):
                 r["old"] = old
+            # a discount given on the whole invoice stands in its head alone: each line carries its share of it, as a line of
+            # the program's own invoice does, and what came back of it comes off at the same
+            own = [{"total_sell": r["ts"], "disc_money": r["dm"], "amount": r["amount"], "sell_price": r["sell_price"]} for r in rows]
+            shared = er._nets(rows[0], own)
+            if shared != er._nets({}, own):
+                for r, net in zip(rows, shared):
+                    r["paid"] = Decimal(net) / 100
         # returns the program made on these old invoices (estock_returns, audit records): base units and refunds
         item_map = {idn(r["estock_id"]): r["program_id"] for r in con.execute("SELECT estock_id, program_id FROM map_items")} \
             if "map_items" in tables else {}
@@ -393,6 +401,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             if left <= 0:
                 continue
             gross = ts if ts is not None else amt * (sp or 0) - (dm or 0)
+            gross = r.get("paid", gross)
             # a returned pack comes off at what it was charged (Codex on #340/#381): the line's own return at its
             # back_price when E-Stock kept one, else, and for a return kept only in the return documents, at the
             # line's net price per pack (its discount included); the program's own returns by their exact refund.
@@ -400,7 +409,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             # line's own is that too, or for one, is not checked yet: the one nearer to what was charged is taken
             net_unit = gross / amt if amt else Decimal(0)
             charged, given, q = line_back * net_unit, bpr or Decimal(0), _dec(r["back_amount"]) or Decimal(0)
-            if given > 0 and q > 0:
+            if given > 0 and q > 0 and "paid" not in r:
                 charged = min(given, given * q, key=lambda v, near=charged: abs(v - near))
             sale = gross - charged - take * net_unit - Decimal(prefund) / 100
             code, name = prods.get(r["product_id"], (r["product_id"], None))
