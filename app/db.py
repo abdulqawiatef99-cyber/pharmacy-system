@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import sqlite3
+import sys
 import threading
 import uuid
 import time
@@ -59,7 +60,10 @@ class _Held:
     worker threads when a screen asks for many things at once and ends them after ten quiet seconds, and every one of them
     used to leave its connection open, with its memory, until the program was closed (23/12/2026)."""
     def __init__(self, conn: sqlite3.Connection):
-        self.conn = conn
+        self.conn, self.thread = conn, threading.get_ident()
+
+    def holders(self) -> int:
+        return sys.getrefcount(self.conn)
 
     def close(self) -> None:
         try:
@@ -67,7 +71,12 @@ class _Held:
         except sqlite3.Error:
             pass
 
-    __del__ = close
+    def __del__(self):
+        if threading.get_ident() == self.thread:      # another thread that lets go of it cannot know if it is in use
+            self.close()
+
+
+IDLE = _Held(sqlite3.connect(":memory:")).holders()   # a thread in the middle of a call on its connection is one holder more
 
 
 class Database:
@@ -108,15 +117,18 @@ class Database:
         return held.conn
 
     def close(self) -> None:
-        """Close every connection opened by any thread (server shutdown / tests)."""
+        """Close every connection opened by any thread (server shutdown / tests). A thread in the middle of a statement is let
+        end it, two seconds at most: a connection closed under its statement ends the whole program, with no error to catch."""
         with self._all_lock:
-            for held in list(self._all):
-                held.close()
-            self._all.clear()
+            everybody, self._local = list(self._all), threading.local()      # from here on nobody begins with one of them
             if self._watch is not None:
                 self._watch.close()
             self._watch = None
-        self._local = threading.local()
+        until = time.monotonic() + 2
+        for held in everybody:
+            while held.holders() > IDLE and held.thread != threading.get_ident() and time.monotonic() < until:
+                time.sleep(0.001)
+            held.close()
 
     @property
     def write_lock(self) -> threading.RLock:

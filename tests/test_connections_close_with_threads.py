@@ -1,5 +1,7 @@
 """A thread that ends closes its database connection. The web server starts threads when a screen asks for many things at
-once and ends them after ten quiet seconds: each left its connection open, with its memory, until the program was closed."""
+once and ends them after ten quiet seconds: each left its connection open, with its memory, until the program was closed.
+And nobody closes the connection of a thread that is in the middle of something: that ends the whole program, with no error
+to catch (a run of this suite, 23/12/2026: a test left a job running, and its database was closed under it)."""
 import threading
 import time
 import unittest
@@ -66,28 +68,69 @@ class TestConnectionsCloseWithThreads(DBTestCase):
         self.in_threads(6, write)
         self.assertEqual(self.db.one("SELECT count(*) n FROM org_settings WHERE key LIKE 'Thread-%'")["n"], 6)
 
-    def test_close_still_closes_everybodys(self):
-        hold, ready = threading.Event(), threading.Event()
-        seen = []
+    def beside(self, work, then) -> list:
+        """work(conn, answers) in another thread; `then` runs here once that thread holds its connection."""
+        inside, out = threading.Event(), []
 
-        def work():
-            seen.append(self.db.conn)
+        def run():
+            conn = self.db.conn
+            inside.set()
+            work(conn, out)
+        t = threading.Thread(target=run)
+        t.start()
+        inside.wait()
+        then()
+        t.join()
+        return out
+
+    def test_close_closes_everybodys_and_the_next_question_opens_again(self):
+        hold, ready = threading.Event(), threading.Event()
+
+        def quiet():
+            self.db.one("SELECT 1")
             ready.set()
             hold.wait()
-        t = threading.Thread(target=work)
+        t = threading.Thread(target=quiet)
         t.start()
         ready.wait()
-        mark = self.db.change_marker()
-        mine = self.db.conn
+        mark, held = self.db.change_marker(), list(self.db._all)
+        self.assertEqual(len(held), 2)
+        start = time.monotonic()
         self.db.close()
-        for conn in (mine, *seen):
+        self.assertLess(time.monotonic() - start, 1.5)                     # nobody was in the middle of anything: no waiting
+        for h in held:
             with self.assertRaisesRegex(Exception, "closed"):
-                conn.execute("SELECT 1")
+                h.conn.execute("SELECT 1")
         hold.set()
         t.join()
-        self.assertEqual(self.open_now(), 0)
-        self.assertNotEqual(self.db.change_marker(), mark)                 # and it opens again when it is asked
+        self.assertNotEqual(self.db.change_marker(), mark)
         self.assertEqual(self.db.one("SELECT count(*) n FROM organizations")["n"], 1)
+
+    def test_close_lets_a_thread_end_what_it_is_in_the_middle_of(self):
+        go_on = threading.Event()
+
+        def work(conn, out):
+            go_on.wait()
+            out.extend(conn.execute(f"SELECT {n}").fetchone()[0] for n in (7, 8))
+
+        def then():
+            threading.Timer(0.2, go_on.set).start()
+            self.db.close()
+        self.assertEqual(self.beside(work, then), [7, 8])
+
+    def test_a_connection_let_go_by_another_thread_is_not_closed_there(self):
+        """One opened at the very moment of close(), which is no longer on its list and is only let go of."""
+        go_on = threading.Event()
+
+        def work(conn, out):
+            go_on.wait()
+            out.append(conn.execute("SELECT 7").fetchone()[0])
+            conn.close()
+
+        def then():
+            self.db._local = threading.local()
+            go_on.set()
+        self.assertEqual(self.beside(work, then), [7])
 
     def test_two_transactions_never_carry_one_number(self):
         """The search index of a write that is not saved yet is kept under this number: two threads one after the other may
