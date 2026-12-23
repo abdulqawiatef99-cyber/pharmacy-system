@@ -23,7 +23,7 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ..core import audit, clock
-from ..core.errors import Conflict, Forbidden
+from ..core.errors import Forbidden, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database
 
@@ -74,10 +74,11 @@ def status(db: Database, org_id: str) -> dict:
 def choose(db: Database, ctx: Context, wanted: bool) -> dict:
     """The owner's switch. Opening it fills the layers from the ledger now and reads them from the first day of the next
     month; closing it before that day drops the choice, and after it the average comes back on the first day of a month."""
+    ctx.require("settings.manage")
     if not ctx.is_owner:
         raise Forbidden("فتح وإغلاق «التكلفة: كل علبة بخصمها» للمالك فقط", code="owner_only")
     if not isinstance(wanted, bool):
-        raise Conflict("اختر فتح أو إغلاق", code="switch_invalid")
+        raise ValidationFailed("اختر فتح الميزة أو إغلاقها", code="switch_invalid")
     with db.transaction():
         before = setting(db, ctx.org_id)
         now, first = state_of(before), next_month(clock.local_today()).isoformat()

@@ -225,6 +225,8 @@ def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
     qty_after = qty_before + delta
     if exact:
         new = unit_cost
+        if old is not None and old == new.quantize(COST_Q, ROUND_HALF_UP):
+            return                                       # most sales leave the mean where it was: nothing to write
     elif scale is not None:
         if old is None:
             return
