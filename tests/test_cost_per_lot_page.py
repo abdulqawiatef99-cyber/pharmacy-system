@@ -135,6 +135,18 @@ class TestThePage(Case):
                           (1, 7000, 3000, "estimate", None)])
         self.assertEqual(row["boxes"][0]["day"], today())
 
+    def test_the_shelf_is_rounded_as_the_stock_report_rounds_it(self):
+        """Two items of 6.666666 in two categories are 6.67 and 6.67 there, not 13.33."""
+        ensure_default_categories(self.db)
+        for n in (0, 1):
+            y = self.item(f"Thirdin {n} Tab", price=1200, pack=3)
+            self.buy(y, 1, 1000, price=1200)
+            self.sell(y, 1)
+            with self.db.transaction():
+                self.db.execute("UPDATE items SET category_id=(SELECT id FROM categories ORDER BY sort LIMIT 1 OFFSET ?) WHERE id=?", (n, y))
+        shelf = cost_per_lot.report(self.db, self.ctx)["shelf"]
+        self.assertEqual((shelf["value"], shelf["value_layers"], shelf["difference"]), (24000 + 2 * 667, 24000 + 2 * 667, 0))
+
     def test_a_voided_sale_is_in_neither_way(self):
         self.s.void(self.ctx, self.sell(self.x, 2)["id"], "اتعملت بالغلط")
         self.assertEqual(cost_per_lot.report(self.db, self.ctx)["months"], [])
