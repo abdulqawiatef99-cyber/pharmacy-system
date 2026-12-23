@@ -3892,6 +3892,7 @@ async function purchaseTabs(curId) {
   box.innerHTML = drafts.map((d) => { const name = `${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}`;
     return `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}" title="${name}">${name}</a>`; }).join("")
     + `<button class="tab add" id="pNew">+ فاتورة شراء</button>`;
+  box.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });      // the open one is always in sight
   $("#pNew").addEventListener("click", async (e) => {
     const b = e.currentTarget;
     if (b.disabled) return;

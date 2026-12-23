@@ -783,7 +783,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-side .dmyf:has(.dmyerr:not([hidden])) { flex-wrap: wrap; }
   /* when it was typed in and when it was approved: to be read, on one line each, under the boxes */
   #app .purchase-fields > label:has([readonly]) { order: 1; display: flex; flex-direction: row; gap: 4px; align-items: baseline; font-size: 12px; white-space: nowrap; }
-  #app .purchase-side .purchase-fields input[readonly] { flex: none; inline-size: 7.6rem; margin-inline-start: auto; min-height: 0; padding: 0; border: 0; background: none; font-size: 12px; text-align: end; opacity: 1; color: var(--ink); }
+  #app .purchase-side .purchase-fields input[readonly] { flex: none; inline-size: 8.1rem; margin-inline-start: auto; min-height: 0; padding: 0; border: 0; background: none; font-size: 12px; text-align: end; opacity: 1; color: var(--ink); }
   .purchase-side #puDeclaredHint { display: none; }                          /* the total's own label says it */
   .purchase-side .totals { display: block; }
   .purchase-side .totals div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px;

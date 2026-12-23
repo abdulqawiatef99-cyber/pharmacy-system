@@ -40,6 +40,8 @@ ROWS = HEAD + r"""
         sideways: pane.scrollWidth - pane.clientWidth, page: [page.scrollHeight - innerHeight, page.scrollWidth - innerWidth] };
     });
   }
+  // many open invoices: this one and «+ فاتورة شراء» are in sight on the title's line
+  out.tabs = await p.evaluate(() => { const w = document.querySelector('#pTabs').getBoundingClientRect(); return ['.on', '.add'].map((x) => { const r = document.querySelector('#pTabs ' + x).getBoundingClientRect(); return r.left >= w.left - 1 && r.right <= w.right + 1; }); });
   // a line that is not the chosen one: its own text, its warning whole inside the pane, and nothing of the strip
   out.chosen = await p.locator('[data-chosen]').evaluateAll((all) => all.map((r) => r.rowIndex));
   out.second = await row(1).evaluate((r) => ({ text: r.innerText.replace(/\s+/g, ' '), boxes: [...r.querySelectorAll('input')].filter((i) => i.getClientRects().length).map((i) => i.dataset.field) }));
@@ -97,12 +99,14 @@ class TestMoreItemsOnThePurchaseScreen(APICase):
             self.service.add_line(self.ctx, self.invoice, {
                 "item_id": item, "qty": n + 1, "public_price": 4000, "discount_bp": 2000,
                 "expiry_date": (date.today() + timedelta(days=60)).isoformat() if n == 2 else self.good}, None, picked=True)
+        for n in range(11):
+            self.service.create_manual(self.ctx)
         out = run_node(self, ROWS, "owner", OWNER_PW, self.invoice, "")
         for width, rows in (("1366", 12), ("1600", 15)):
             with self.subTest(width):
                 self.assertGreaterEqual(out[width]["rows"], rows, out[width])
                 self.assertEqual((out[width]["sideways"], out[width]["page"]), (0, [0, 0]))
-        self.assertEqual(out["chosen"], [1])
+        self.assertEqual((out["tabs"], out["chosen"]), ([True, True], [1]))
         self.assertRegex(out["second"]["text"], r"Synthetic Item 02 · 2 mg · tab.*3 شريط")
         self.assertEqual(out["second"]["boxes"], ["qty", "bonus_qty", "public_price", "discount_bp", "tax_amount", "line_total", "expiry_date"])
         self.assertIn("صلاحية أقل من 3 شهور", out["warned"]["text"])
