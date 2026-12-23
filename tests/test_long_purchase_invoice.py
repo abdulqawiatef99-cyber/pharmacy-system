@@ -6,11 +6,12 @@ Here: one line saved draws that line and the totals, asks for nothing else, the 
 and a code read while the line before it is still being saved is not lost.
 """
 from datetime import date, timedelta
-from unittest import mock
+from decimal import Decimal
+from fractions import Fraction
 
 from app.catalog import service as catalog
-from app.procurement.service import Procurement
-from app.purchasing.service import Purchasing
+from app.inventory import service as inventory
+from app.purchasing.service import Purchasing, _daily_rate
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
@@ -40,6 +41,50 @@ class LongPurchaseCase(APICase):
     @staticmethod
     def paper(item):
         return {"item_id": item, "qty": 2, "public_price": 1000, "discount_bp": 2000, "expiry_date": EXPIRY}
+
+
+class TestTheItemsAreAskedForOnce(LongPurchaseCase):
+    def asked(self, purchases, inv, item):
+        with QueryRecorder(self.db) as seen:
+            purchases.add_line(self.ctx, inv, self.paper(item), None, picked=True)
+        return seen.selects()
+
+    def test_each_line_already_on_the_invoice_adds_one_read(self):
+        purchases, inv, items = self.purchase(5, spare=22)
+        few = len(self.asked(purchases, inv, items[5]))
+        for item in items[6:26]:
+            purchases.add_line(self.ctx, inv, self.paper(item), None, picked=True)
+        many = len(self.asked(purchases, inv, items[26]))
+        self.assertLessEqual((many - few) / 21, 1, "3 reads for each line until 23/12/2026")
+
+    def test_a_change_never_walks_the_list_of_items(self):
+        purchases, inv, items = self.purchase(3)
+        for q in dict.fromkeys(self.asked(purchases, inv, items[3])):
+            plan = [r[3] for r in self.db.conn.execute("EXPLAIN QUERY PLAN " + q).fetchall()]
+            for table in ("items", "i"):
+                self.assertEqual([p for p in plan if p.startswith(f"SCAN {table}") and "json_each" not in p
+                                  or p.startswith(f"SEARCH {table} ") and p.endswith("(org_id=?)")], [], q)
+
+    def test_what_is_beside_each_line_is_its_own_items(self):
+        """The same item on two lines, one with nothing on the shelf, one with an expired lot, one of the hospital's."""
+        purchases, inv, items = self.purchase(4, spare=0)
+        today = date.today()
+        with self.db.transaction():
+            for item, days, qty, owner in ((items[0], 300, 7, "pharmacy"), (items[0], -5, 3, "pharmacy"),
+                                           (items[2], -5, 4, "pharmacy"), (items[3], 300, 9, "hospital")):
+                batch = inventory.get_or_create_batch(self.db, self.ctx, item, f"L{days}", (today + timedelta(days=days)).isoformat())
+                self.db.execute("UPDATE batches SET owner=? WHERE id=?", (owner, batch))
+                inventory.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, batch_id=batch, movement_type="opening",
+                                        unit_cost=Decimal("5"))
+        got = purchases.add_line(self.ctx, inv, {**self.paper(items[0]), "expiry_date": "11-2028"}, None, picked=True)["lines"]
+        self.assertEqual([(l["item"]["name_en"][-3:], l["stock_qty"], l["expired_qty"], l["on_hand_qty"]) for l in got],
+                         [("000", 7, 3, 10), ("001", 0, 0, 0), ("002", 0, 4, 4), ("003", 0, 0, 0), ("000", 7, 3, 10)])
+        self.assertNotIn("id", got[0]["item"])
+        self.assertEqual(got, purchases.get(self.ctx, inv)["lines"], "the answer is not what is saved")
+
+    def test_the_days_sales_are_an_exact_fraction(self):
+        for sold in (0, 1, 13, 89, 90, 91, 1234567):
+            self.assertEqual(_daily_rate(sold / 90), Fraction(sold, 90))
 
 
 SCREEN = r"""
