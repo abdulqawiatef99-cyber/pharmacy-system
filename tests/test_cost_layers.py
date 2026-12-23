@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -270,8 +271,11 @@ class TestTheSwitch(Case):
     def test_who_is_not_the_owner_is_refused(self):
         from app.core import people
         people.add_user(self.db, self.ctx, username="boss", full_name="مدير", password="Boss-Pass-2026", role_code="manager")
-        with self.assertRaises(DomainError):
-            layers.choose(self.db, self.login("boss", "Boss-Pass-2026"), True)
+        boss = self.login("boss", "Boss-Pass-2026")
+        for his in (boss, replace(boss, permissions=boss.permissions | {"settings.manage"})):      # given the settings too
+            with self.assertRaises(DomainError) as no:
+                layers.choose(self.db, his, True)
+        self.assertEqual(no.exception.code, "owner_only")
         self.assertEqual(layers.status(self.db, self.ctx.org_id)["state"], "off")
 
     def test_a_sale_of_before_comes_back_at_what_it_was_charged(self):
