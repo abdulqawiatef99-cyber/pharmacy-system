@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 
 from ..catalog.normalize import normalize_text
 from ..core import audit
@@ -132,14 +133,23 @@ def save(db: Database, ctx: Context, notes: dict) -> dict:
     return get(db, ctx.org_id)
 
 
-def _has(text: str | None, name: str) -> bool:
-    return bool(text) and re.search(rf"(?<![a-z؀-ۿ]){re.escape(name)}(?![a-z؀-ۿ])",
-                                    normalize_text(text)) is not None
+_plain = lru_cache(maxsize=4096)(normalize_text)      # the same names come back at every change of an open invoice
 
 
-def _matches(it: dict, name: str, v: dict) -> bool:
-    return any(_has(it.get(f), n) for n in (name, *(v.get("names") or []))
-               for f in ("active_ingredient", "ingredient_key", "name_en", "name_ar"))
+def _text(it: dict) -> str:
+    """The item's names, each on a line of its own: a rule's name never runs from one into the next."""
+    return "\n".join(_plain(it[f]) for f in ("active_ingredient", "ingredient_key", "name_en", "name_ar") if it.get(f))
+
+
+def _matches(text: str, name: str, v: dict) -> bool:
+    return any(n in text and re.search(rf"(?<![a-z؀-ۿ]){re.escape(n)}(?![a-z؀-ۿ])", text)
+               for n in (name, *(v.get("names") or [])))
+
+
+def _carried(it: dict, notes: dict) -> list[str]:
+    """The notes this item carries, in their order. Its names are read once, not again for each of the forty rules."""
+    text = _text(it)
+    return [name for name, v in notes.items() if (name in text or v.get("names")) and _matches(text, name, v)]
 
 
 def _injectable(it: dict) -> bool:
@@ -161,10 +171,9 @@ def for_items(db: Database, org_id: str, items: list[dict]) -> list[dict]:
     notes = {k: v for k, v in get(db, org_id).items() if v.get("enabled") and v.get("rules")}
     out, seen = [], set()
     for it in items:
-        for name, v in notes.items():
-            if name in seen:
-                continue
-            if _matches(it, name, v):
+        for name in _carried(it, notes):
+            v = notes[name]
+            if name not in seen:
                 seen.add(name)
                 out.append({"ingredient": name, "rules": v["rules"], "source": v.get("source"),
                             "group": v.get("group") or "", "item": it.get("name") or it.get("name_en"),
@@ -188,7 +197,7 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
     for l in lines:
         it = l["item"]
         if it["id"] not in carried:
-            carried[it["id"]] = [n for n, v in notes.items() if _matches(it, n, v)]
+            carried[it["id"]] = _carried(it, notes)
     from fractions import Fraction
     packs: dict[str, Fraction] = {}       # exact: one pack is one pack, no rounding (AGENTS.md quantities)
     for iid, names in carried.items():
@@ -202,9 +211,8 @@ def findings(db: Database, org_id: str, lines: list[dict], *, customer_id: str |
             continue
         done.add(it["id"])
         name_shown = it.get("name_en") or it.get("name_ar") or it.get("name") or ""
-        for name, v in notes.items():
-            if not _matches(it, name, v):
-                continue
+        for name in carried[it["id"]]:
+            v = notes[name]
             src = {"name": v.get("source") or "", "version": "", "ref": ""}
             title = v.get("group") or name
             if v.get("inj_block") and _injectable(it):
@@ -239,7 +247,7 @@ def _sold(db: Database, org_id: str, sale_id: str, name: str, v: dict) -> bool:
     rows = db.all("SELECT DISTINCT i.name_en, i.name_ar, i.active_ingredient, i.ingredient_key FROM sale_lines l"
                   " JOIN items i ON i.id=l.item_id AND i.org_id=?"
                   " WHERE l.sale_id=? AND l.qty_base>0", (org_id, sale_id))
-    return any(_matches(dict(r), name, v) for r in rows)
+    return any(_matches(_text(dict(r)), name, v) for r in rows)
 
 
 def _bought_lately(db: Database, org_id: str, customer_id: str, name: str, v: dict, days: int) -> bool:
@@ -251,7 +259,7 @@ def _bought_lately(db: Database, org_id: str, customer_id: str, name: str, v: di
                   " JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id"
                   " WHERE s.org_id=? AND s.customer_id=? AND s.status='completed' AND s.completed_at>=?",
                   (org_id, customer_id, since))
-    return any(_matches(dict(r), name, v) for r in rows)
+    return any(_matches(_text(dict(r)), name, v) for r in rows)
 
 
 
