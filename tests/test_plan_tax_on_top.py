@@ -137,6 +137,29 @@ class TestTheOldProgramsQuotes(ArchiveBase):
             r = self.rows()[self.it]
             self.assertEqual([(s["supplier_id"], s["discount_bp"], s.get("paid_bp")) for s in r["suppliers"]][0], (self.ibn, 2000, None))
 
+    def test_an_invoice_that_fits_both_ways_says_nothing(self):
+        """Five piasters away from each of the two sums: no answer, whichever way a binary fraction leans (Codex on 956 and 957)."""
+        self.two()
+        for n, (net, tax, total) in enumerate((("20.00", "0.10", "20.05"), ("9.95", "0.05", "10.00"), ("0.1", "0.1", "0.15"))):
+            with closing(sqlite3.connect(self.path)) as con, con:
+                con.execute("DELETE FROM e_Purchase_header WHERE purchase_id LIKE 'b%'")
+                con.execute("DELETE FROM e_Purchase_details WHERE purchase_id LIKE 'b%'")
+                for i in range(12):
+                    con.execute("INSERT INTO e_Purchase_header VALUES (?,'85',?,?,?)", (f"b{i}", *("2026-02-01 10:00:00",) * 2, total))
+                    con.execute("INSERT INTO e_Purchase_details VALUES (?,?,'902','1','0','60.00',?,?)", (f"b{n}{i}", f"b{i}", net, tax))
+            r = self.rows()[self.it]
+            self.assertEqual([(s["supplier_id"], s["discount_bp"], s.get("paid_bp")) for s in r["suppliers"]][0], (self.ibn, 2000, None), total)
+
+    def test_many_small_lines_are_added_exactly(self):
+        """A total is counted from its lines to the last digit the old program wrote: 200 lines of 0.1 and a tax of 0.0001 each."""
+        self.two()
+        with closing(sqlite3.connect(self.path)) as con, con:
+            for i in range(12):
+                con.execute("INSERT INTO e_Purchase_header VALUES (?,'85',?,?,'20.0700')", (f"c{i}", *("2026-02-01 10:00:00",) * 2))
+                con.executemany("INSERT INTO e_Purchase_details VALUES (?,?,'902','1','0','60.00','0.1','0.0001')", [(f"c{i}-{k}", f"c{i}") for k in range(200)])
+        r = self.rows()[self.it]                                             # 20.00 or 20.02, and 20.07 is five piasters from the second: on top
+        self.assertEqual([(s["supplier_id"], s.get("paid_bp")) for s in r["suppliers"]][1], (self.ibn, 880))
+
 
 class TestAgainstTheApproval(PlanBase):
     def test_the_plans_box_is_the_box_the_approval_put_on_the_shelf(self):
