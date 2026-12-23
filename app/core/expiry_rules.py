@@ -34,8 +34,8 @@ MONTH_ONLY_KEY = "expiry_month_only"        # org_settings: "first" = from the f
 def last_day_sql(b: str = "b") -> str:
     """SQL of the last day a lot may be sold (NULL with no date), for every question that asks whether it is past its date.
     No parameter: the switch is read by the lot's own pharmacy."""
-    return (f"(CASE WHEN {b}.expiry_precision='month' AND EXISTS (SELECT 1 FROM org_settings mo WHERE mo.org_id={b}.org_id"
-            f" AND mo.key='{MONTH_ONLY_KEY}' AND mo.value='first') THEN date({b}.expiry_date,'start of month','-1 day')"
+    return (f"(CASE WHEN {b}.expiry_precision='month' AND {b}.org_id IN (SELECT mo.org_id FROM org_settings mo"      # asked once, not for each lot
+            f" WHERE mo.key='{MONTH_ONLY_KEY}' AND mo.value='first') THEN date({b}.expiry_date,'start of month','-1 day')"
             f" ELSE {b}.expiry_date END)")
 
 
