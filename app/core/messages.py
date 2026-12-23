@@ -117,6 +117,62 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "الكمية لم تعد متاحة (ربما بيعت من شاشة أخرى): حدّث الشاشة وقلّل الكمية",
         "en": "That quantity is no longer available (it may have sold on another screen): refresh and reduce the quantity",
     },
+    "sale.lot_no_date": {
+        "ar": "بلا تاريخ",
+        "en": "no date",
+    },
+    "sale.lot_short": {
+        "ar": "صلاحية {day} متاح منها {free} فقط: قلّل الكمية، أو اجعل الباقي في سطر ثانٍ من صلاحية أخرى",
+        "en": "Only {free} are available of expiry {day}: reduce the quantity, or put the rest on a second line from another expiry",
+    },
+    "sale.lot_gone": {
+        "ar": "لم يتبقَّ من صلاحية {day} ما يُباع (ربما بيعت من شاشة أخرى): اختر صلاحية أخرى من السطر",
+        "en": "Nothing is left to sell of expiry {day} (it may have sold on another screen): choose another expiry on the line",
+    },
+    "sale.lot_expired": {
+        "ar": "صلاحية {day} انتهت ولا تُباع: اختر صلاحية أخرى من السطر",
+        "en": "Expiry {day} has passed and is not sold: choose another expiry on the line",
+    },
+    "sale.lot_recalled": {
+        "ar": "صلاحية {day} من تشغيلة عليها منشور سحب مؤكد ولا تُباع: اختر صلاحية أخرى من السطر",
+        "en": "Expiry {day} is from a batch under a confirmed recall and is not sold: choose another expiry on the line",
+    },
+    "sale.lot_unknown": {
+        "ar": "الصلاحية المختارة غير صحيحة: افتح القائمة من السطر واختر من جديد",
+        "en": "The chosen expiry is not valid: open the list on the line and choose again",
+    },
+    "sale.lot_service": {
+        "ar": "هذا الصنف خدمة وليس له صلاحية: أكمل البيع كما هو",
+        "en": "This item is a service and has no expiry: go on with the sale as it is",
+    },
+    "sale.lot_hospital": {
+        "ar": "فاتورة مخزن المستشفى تُباع من الأقرب صلاحية دائمًا: أكمل البيع كما هو",
+        "en": "An invoice of the hospital's store always sells the nearest expiry: go on with the sale as it is",
+    },
+    "sale.lines_lot": {
+        "ar": "{name}: الصلاحية المختارة {day} لم تعد تكفي أو انتهت: اختر صلاحية أخرى من السطر ثم أتمم البيع",
+        "en": "{name}: the chosen expiry {day} is no longer enough or has passed: choose another on the line, then complete the sale",
+    },
+    "sale.lot_passed_over": {
+        "ar": "بيع من صلاحية {day} باختيار {who}، وكان الأقرب {nearest}",
+        "en": "Sold from expiry {day}, chosen by {who}; the nearest was {nearest}",
+    },
+    "sale.box_expired": {
+        "ar": "العلبة الممسوحة انتهت صلاحيتها ({day}) ولا تُباع: ضعها جانبًا وامسح علبة أخرى",
+        "en": "The scanned box has expired ({day}) and is not sold: put it aside and scan another box",
+    },
+    "sale.box_recalled": {
+        "ar": "العلبة الممسوحة من تشغيلة {batch} وعليها منشور سحب مؤكد ولا تُباع: ضعها جانبًا وراجع تنبيهات السحب",
+        "en": "The scanned box is from batch {batch}, which is under a confirmed recall, and is not sold: put it aside and check the recall alerts",
+    },
+    "sale.box_not_in_stock": {
+        "ar": "العلبة الممسوحة صلاحيتها {day}، ولا يوجد في الرصيد بهذا التاريخ: سُجّلت من الأقرب صلاحية",
+        "en": "The scanned box expires {day}, and the stock holds none with this date: it was taken from the nearest expiry",
+    },
+    "sale.box_two_prices": {
+        "ar": "العلبة الممسوحة صلاحيتها {day}، وفي الرصيد منها بأكثر من سعر: اختر سعر العلبة التي في يدك",
+        "en": "The scanned box expires {day}, and the stock holds it at more than one price: choose the price of the box in your hand",
+    },
     "sale.line_not_found": {
         "ar": "السطر غير موجود في الفاتورة: حدّث الشاشة واختر الصنف من جديد",
         "en": "Line not found on the invoice: refresh the screen and pick the item again",
