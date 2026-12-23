@@ -3037,7 +3037,7 @@ function renderInvoice(keepPicker = true, line = false) {
   if (stays) {
     const total = $('[data-h="declared_total"]');
     while (total.nextSibling) total.nextSibling.remove();
-    total.insertAdjacentHTML("afterend", paper);
+    total.insertAdjacentHTML("afterend", ` ${paper}`);
     if (!keep) picker.outerHTML = quickAddHtml();
     $(".purchase-summary").innerHTML = side;
   } else {
@@ -3046,8 +3046,7 @@ function renderInvoice(keepPicker = true, line = false) {
   <div class="invoice-main">${head(paper)}
   ${draft ? (keep ? `<div id="qaSlot"></div>` : quickAddHtml()) : ""}${table}
   </div>
-  <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">${side}
-  </aside>
+  <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">${side}</aside>
   </div>`;
     body().around = around;
   }

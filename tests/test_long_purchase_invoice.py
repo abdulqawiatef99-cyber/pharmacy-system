@@ -112,3 +112,83 @@ class TestACodeReadDuringASaveIsNotLost(LongPurchaseCase):
 
     def test_the_answer_comes_in_the_middle_of_the_code(self):
         self.scan("inside")
+
+
+REDRAW = SCREEN + r"""
+  let asked = [];
+  p.on('request', (r) => { if (r.url().includes('/api/')) asked.push(r.method() + ' ' + new URL(r.url()).pathname.replace(inv, 'ID').replace(/[0-9a-f-]{32,}/g, 'x')); });
+  p.on('dialog', (d) => d.accept());
+  const row = (n) => p.locator('.purchase-workspace .lines tbody tr', { hasText: `PROBE ITEM ${n}` });
+  const box = (n, field) => row(n).locator(`input[data-field="${field}"]`);
+  const text = () => p.evaluate(() => ['.purchase-header', '.purchase-lines-panel', '.purchase-summary', '#qa'].map((x) => document.querySelector(x).outerHTML.replace(/\s+/g, ' ')));
+  // everything on the page is marked, and what is drawn again comes without the mark
+  const step = async (name, act) => {
+    await p.waitForLoadState('networkidle');
+    await p.evaluate(() => document.querySelectorAll('.purchase-workspace *').forEach((x) => { x.stayed = true; }));
+    asked = [];
+    const [answer] = await Promise.all([p.waitForResponse((r) => r.request().method() !== 'GET' && r.url().includes('/api/purchases/')), act()]);
+    await p.waitForLoadState('networkidle'); await sleep(150);
+    out.steps[name] = await p.evaluate(() => {
+      const kept = (x) => document.querySelector(x)?.stayed === true;
+      return { made: [...document.querySelectorAll('.purchase-workspace .lines tbody tr')].filter((tr) => !tr.stayed)
+          .map((tr) => tr.querySelector('[data-line-item]').innerText.match(/probe item (\d+)/i)[1]).sort(),
+        around: ['[data-h="supplier_id"]', '#paySrc', '#pTabs a', '.lines thead', '[data-h="declared_total"]'].every(kept) };
+    });
+    Object.assign(out.steps[name], { status: answer.status(), asked: [...asked] });
+  };
+  // the same invoice drawn whole, from nothing, says the same
+  const whole = async (name) => { const now = await text(); await open(); const fresh = await text(); out.steps[name].whole = now.map((x, i) => x === fresh[i]); };
+  const paper = () => p.evaluate(() => document.querySelector('[data-h="declared_total"]').parentElement.querySelector('.badge')?.innerText || '');
+  const total = () => p.evaluate(() => document.querySelector('.purchase-summary .totals div:nth-child(2) b').innerText.replace(/\s/g, ''));
+  await open();
+  await step('header', async () => { await p.fill('[data-h="declared_total"]', '500'); await p.press('[data-h="declared_total"]', 'Tab'); });
+  out.before = [await total(), await paper()];
+  await step('new line', async () => {
+    await p.locator('#qaQ').focus(); await p.keyboard.type(codes[0]); await p.keyboard.press('Enter');
+    await picked(codes[0]); await add();
+  });
+  out.after = [await total(), await paper()];
+  out.focus = await p.evaluate(() => document.activeElement.id);
+  out.view = await p.evaluate(() => [...document.querySelectorAll('[data-purchase-bonus]')].map((x) => x.hidden));
+  await whole('new line');
+  await step('quantity', async () => { await box('004', 'qty').fill('5'); await box('004', 'qty').press('Enter'); });
+  out.next = await p.evaluate(() => [document.activeElement.dataset.field, document.activeElement.closest('tr').querySelector('[data-line-item]').innerText.match(/probe item (\d+)/i)[1]]);
+  await step('its neighbour', async () => { await box('005', 'discount_bp').fill('30'); await box('005', 'discount_bp').press('Tab'); });
+  await whole('its neighbour');
+  await step('refused', async () => { await box('006', 'qty').fill('0'); await box('006', 'qty').press('Tab'); });
+  out.refused = await box('006', 'qty').inputValue();
+  await step('removed', () => row('002').locator('[data-del]').click());
+  await whole('removed');
+""" + END
+
+
+@needs_browser
+class TestOnlyTheSavedLineIsDrawn(LongPurchaseCase):
+    def drawn(self, supplier_type):
+        _, inv, _ = self.purchase(12, spare=1, supplier_type=supplier_type)
+        out = run_node(self, REDRAW, "owner", OWNER_PW, inv, CODE.format(12))
+        self.assertEqual(out["errors"], [])
+        steps = out["steps"]
+        self.assertFalse(steps["header"]["around"], "a saved header draws the whole screen")
+        for name, made in (("new line", ["012"]), ("quantity", ["004"]), ("its neighbour", ["005"]), ("removed", [])):
+            with self.subTest(name):
+                got = steps[name]
+                self.assertEqual((got["status"], got["made"], got["around"]), (200, made, True))
+                self.assertEqual([q for q in got["asked"] if "/suppliers" in q or "/money/" in q or q.endswith("/api/purchases")], [],
+                                 "one saved line asks again for what it did not change")
+                self.assertEqual(got.get("whole", [True] * 4), [True] * 4, "not what a whole drawing says")
+        self.assertEqual(out["before"], ["192.00", "الفرق 308.00 ج"])
+        self.assertEqual(out["after"], ["216.00", "الفرق 284.00 ج"])
+        self.assertEqual(out["focus"], "qaQ", "the next scan has nowhere to go")
+        self.assertEqual(set(out["view"]), {supplier_type == "warehouse"})
+        self.assertNotEqual(out["next"], ["qty", "004"], "Enter did not move on")
+        self.assertEqual(out["next"][1], "004")
+        self.assertGreaterEqual(steps["refused"]["status"], 400)
+        self.assertEqual((len(steps["refused"]["made"]), out["refused"]), (13, "2"), "a refused figure stayed on the screen")
+        return out
+
+    def test_an_invoice_of_a_company(self):
+        self.drawn("company")
+
+    def test_an_invoice_of_a_warehouse_keeps_its_free_boxes_hidden(self):
+        self.drawn("warehouse")
