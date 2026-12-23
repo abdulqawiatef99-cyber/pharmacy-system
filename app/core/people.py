@@ -41,7 +41,7 @@ def _easy_pin(pin: str) -> bool:
 
 
 def _check_pin_format(pin: str) -> None:
-    if not pin.isdecimal() or not 4 <= len(pin) <= 6:
+    if not (pin.isascii() and pin.isdecimal()) or not 4 <= len(pin) <= 6:
         raise ValidationFailed(msg("auth.pin_length"))
     if _easy_pin(pin):
         raise ValidationFailed(msg("auth.pin_weak"))
@@ -407,7 +407,7 @@ def add_user(db: Database, ctx: Context, *, username: str, full_name: str, passw
     if role_code == "owner":
         raise Forbidden("للصيدلية مالك واحد فقط", code="one_owner")
     if pin:
-        _check_pin_format(str(pin))
+        _check_pin_format(normalize_digits(pin).strip())
     uid = accounts.add_user(db, ctx, username=username, full_name=full_name, password=password,
                             role_code=role_code)
     if pin:

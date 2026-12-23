@@ -790,6 +790,13 @@ function takeLoginPrefill() {
     return v && typeof v === "object" ? v : null;
   } catch { return null; }
 }
+// The PIN typed in an approval box, as the server's check takes it. It goes in a header, which holds plain characters only: Arabic
+// digits are sent as the same number, and a letter typed unseen as "?", so the box says that the PIN is wrong; a program that does
+// not answer is said there too. The button never does nothing.
+const pinCheck = (who, typed, asked) => ({ method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who,
+    "X-Approver-Pin": digits(typed).trim().replace(/[^\x21-\x7e]/g, "?") }, body: JSON.stringify(asked) });
+const noAnswer = () => new Response(JSON.stringify({ error: { message: "لا يوجد اتصال بالخادم" } }), { status: 503 });
 async function askApproval(details, message, method, path, operation) {
   // only who really holds what is asked (a discount: whose own limit covers it); ownerOnly: no manager holds it
   let list = [], ownerOnly = false;
@@ -828,11 +835,9 @@ async function askApproval(details, message, method, path, operation) {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
-      const who = form.who.value, pin = form.pin.value.trim(), err = dlg.querySelector("[data-err]");
-      const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
-        headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
-        body: JSON.stringify({ permission: details?.permission || "", method, path, challenge: details?.challenge,
-          previous: APPROVAL && APPROVAL.id === who && APPROVAL.action === `${method} ${path}` && APPROVAL.operation === operation && APPROVAL.until > Date.now() ? APPROVAL.token : null }) });
+      const who = form.who.value, pin = form.pin.value, err = dlg.querySelector("[data-err]");
+      const r = await fetch("/api/approvals/check", pinCheck(who, pin, { permission: details?.permission || "", method, path, challenge: details?.challenge,
+        previous: APPROVAL && APPROVAL.id === who && APPROVAL.action === `${method} ${path}` && APPROVAL.operation === operation && APPROVAL.until > Date.now() ? APPROVAL.token : null })).catch(noAnswer);
       const d = await r.json().catch(() => ({}));
       const enough = r.ok && d.ok && d.token && (details?.permission !== "discount" || d.discount_limit_bp >= (details.requested_bp || 0));
       if (!enough) {
@@ -12348,7 +12353,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
       const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       let why = form.why.value.trim();
-      const who = form.who.value, pin = form.pin.value.trim();
+      const who = form.who.value, pin = form.pin.value;
       if (why.length < 3) { say("اكتب سبب الإغلاق (٣ حروف على الأقل)"); form.why.focus(); return; }
       let stopped = false;
       const floatAgain = async (e) => {
@@ -12371,9 +12376,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
           if (e1.code !== "deliveries_unsettled" || !e1.details?.challenge) { say(e1.message); return; }
           challenge = e1.details.challenge;
         }
-        const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
-          headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
-          body: JSON.stringify({ permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/close", challenge }) });
+        const r = await fetch("/api/approvals/check", pinCheck(who, pin, { permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/close", challenge })).catch(noAnswer);
         const d = await r.json().catch(() => ({}));
         if (!(r.ok && d.ok && d.token)) {
           say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
@@ -12428,7 +12431,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
       const err = dlg.querySelector("[data-err]");
       const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
-      const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value.trim();
+      const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value;
       if (why.length < 3) { say("اكتب سبب الفتح (٣ حروف على الأقل)"); form.why.focus(); return; }
       const payload = { ...body, note: why }, key = newKey();
       let challenge = null;
@@ -12439,9 +12442,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
         if (e1.code !== "deliveries_unchecked_open" || !e1.details?.challenge) { say(e1.message); return; }
         challenge = e1.details.challenge;
       }
-      const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
-        headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
-        body: JSON.stringify({ permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/open", challenge }) });
+      const r = await fetch("/api/approvals/check", pinCheck(who, pin, { permission: details?.permission || "cash.close", method: "POST", path: "/api/cash/open", challenge })).catch(noAnswer);
       const d = await r.json().catch(() => ({}));
       if (!(r.ok && d.ok && d.token)) {
         say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
