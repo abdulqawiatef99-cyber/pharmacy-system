@@ -1322,8 +1322,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         ctx.require("settings.manage")
         st = await run_in_threadpool(_update_status)
+        from ..core import whats_new
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
-        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
+        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id),
+                  "history": await run_in_threadpool(whats_new.updates, s.data_dir, upd_root)})
+
+    @handler
+    async def whats_new_card(req):
+        """«الجديد في التحديث»: GET = the lines this person has not read; POST = he closed the card."""
+        from ..core import whats_new
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "POST":
+            release = str((await body(req)).get("release") or "")
+            await run_in_threadpool(whats_new.close, db, ctx, s.data_dir, upd_root, release)
+        return J(await run_in_threadpool(whats_new.card, db, ctx, s.data_dir, upd_root))
 
     upd_refresh = {"running": False}
     upd_refresh_lock = threading.Lock()
@@ -1359,6 +1371,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         out = await run_in_threadpool(data_home.status, db, ctx)
         st = _cached_update_status()
+        known = False
         if st is None:
             days = 0                           # not known yet: never a false «old»
         else:
@@ -1370,6 +1383,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 s.data_dir, bool(st.get("available")), time.time(), known=known))
         out["outdated_days"] = days
         out["outdated"] = days >= data_home.OUTDATED_DAYS
+        # «تحديث» beside «المزيد», for whoever presses it: null = no check has reached the channel. Someone whose quick PIN
+        # sign-in does not carry that right is told to come back with his password; the session itself gains nothing.
+        cut = "settings.manage" in ctx.pin_cut
+        if cut or ctx.can("settings.manage"):
+            out.update(update=bool(st["available"]) if known else None, update_by_password=cut)
         return J(out)
 
     @handler
@@ -5615,6 +5633,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
         Route("/api/system/device-alert", device_alert),
+        Route("/api/system/whats-new", whats_new_card, methods=["GET", "POST"]),
         Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
