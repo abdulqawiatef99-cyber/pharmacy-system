@@ -8698,7 +8698,7 @@ async function viewDispensingNotes() {
       const tr = b.closest("tr");
       try {
         draw(await api("/api/settings/dispensing-notes", { method: "PUT", body: { notes: { [tr.dataset.k]: {
-          enabled: tr.querySelector("[data-chosen]").checked, rules: tr.querySelector("[data-rules]").value.split("\n") } } } }));
+          enabled: tr.querySelector("[data-on]").checked, rules: tr.querySelector("[data-rules]").value.split("\n") } } } }));
         toast("اتحفظ");
       } catch (er) { toast(er.message, true); }
     }));
