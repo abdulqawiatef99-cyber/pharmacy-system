@@ -47,6 +47,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from heapq import merge
 from math import floor
@@ -641,14 +642,16 @@ _ARCH_ROWS_MAX = 4
 _arch_lock = threading.Lock()
 
 
-def _archive_rows(path, con, org_id: str, sql: str, params: tuple) -> list[dict]:
+def _archive_rows(path, con, org_id: str, sql: str, params: tuple, make=None):
+    """What the archive answers to one question, kept until its file changes: the rows, or what `make` counts from them."""
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size, org_id, sql, params)
     with _arch_lock:
         hit = _ARCH_ROWS.get(key)
     if hit is not None:
         return hit
-    rows = [dict(r) for r in con.execute(sql, params)]
+    rows = con.execute(sql, params)
+    rows = [dict(r) for r in rows] if make is None else make(rows)
     with _arch_lock:
         if len(_ARCH_ROWS) >= _ARCH_ROWS_MAX:
             _ARCH_ROWS.clear()
@@ -656,22 +659,40 @@ def _archive_rows(path, con, org_id: str, sql: str, params: tuple) -> list[dict]
     return rows
 
 
-TAX_VOTES, TAX_SHARE = 10, 0.9     # old invoices with a taxed line that must say it, and how many of them must agree
+TAX_VOTES, TAX_SHARE = 10, Fraction(9, 10)     # old invoices with a taxed line that must say it, and how many of them must agree
+TAX_BILLS = 1000                               # the last ones written are asked: the quotes of the plan are of the last year
 
 
 def _archive_tax_on_top(a, read) -> bool:
     """Is E-Stock's `tax_price` paid on top of a unit's `buy_price`? Its own invoices answer: the total of one that has a taxed
     line is one of the two sums. Too few that say it, or no agreement: no tax is read from the archive, as before."""
     head, lines = "Purchase_header", "Purchase_details"
-    net, tax = (f'sum(CAST({a.col(lines, "amount", "l")} AS REAL)*CAST({a.col(lines, c, "l")} AS REAL))' for c in ("buy_price", "tax_price"))
+    of = a.col(lines, "purchase_id", "l")
+    return read(f'SELECT h.rowid inv, {a.col(head, "total_bill", "h")} total, {a.col(lines, "amount", "l")} qty,'
+                f' {a.col(lines, "buy_price", "l")} net, {a.col(lines, "tax_price", "l")} tax'
+                f' FROM "e_{lines}" l JOIN "e_{head}" h ON {of}={a.col(head, "purchase_id", "h")}'
+                f' WHERE {of} IN (SELECT {a.col(lines, "purchase_id", "t")} FROM "e_{lines}" t WHERE CAST({a.col(lines, "tax_price", "t")} AS REAL)>0'
+                f' GROUP BY 1 ORDER BY max(t.rowid) DESC LIMIT {TAX_BILLS})', (), _say_on_top)
+
+
+def _say_on_top(rows) -> bool:
+    """The votes of _archive_tax_on_top. The figures are the old program's own text, added and compared exactly: read as binary
+    fractions, an invoice that is five piasters from both sums gave a vote (Codex on 956 and 957)."""
+    from ..dataimport.estock_history import _dec
+    bills: dict = {}
     on_top = without = 0
-    for r in read(f'SELECT CAST({a.col(head, "total_bill", "h")} AS REAL) total, {net} net, {tax} tax FROM "e_{lines}" l JOIN "e_{head}" h'
-                  f' ON {a.col(lines, "purchase_id", "l")}={a.col(head, "purchase_id", "h")} GROUP BY h.rowid HAVING tax>0', ()):
-        if r["total"] and r["net"]:
-            far = abs(r["total"] - r["net"]), abs(r["total"] - r["net"] - r["tax"])
-            near = max(0.05, r["total"] * 0.002)
-            if min(far) <= near < max(far):
-                on_top, without = on_top + (far[1] < far[0]), without + (far[0] < far[1])
+    with localcontext(prec=100):
+        for r in rows:
+            bill = bills.setdefault(r["inv"], [_dec(r["total"]), 0, 0])
+            qty = _dec(r["qty"]) or 0
+            bill[1] += qty * (_dec(r["net"]) or 0)
+            bill[2] += qty * (_dec(r["tax"]) or 0)
+        for total, net, tax in bills.values():
+            if total and net and tax > 0:
+                far = abs(total - net), abs(total - net - tax)
+                near = max(Decimal("0.05"), total * Decimal("0.002"))
+                if min(far) <= near < max(far):
+                    on_top, without = on_top + (far[1] < far[0]), without + (far[0] < far[1])
     return on_top + without >= TAX_VOTES and on_top >= TAX_SHARE * (on_top + without)
 
 
@@ -721,7 +742,7 @@ def _archive_purchases(db: Database, ctx: Context, since: str, until: str, sups:
                     ON {a.col(lines, "purchase_id", "l")}={inv}
                   WHERE trim({pid}) IN (SELECT value FROM json_each(?)) AND substr({at},1,10) BETWEEN ? AND ?
                   ORDER BY day DESC, replace({at}, ' ', 'T') DESC, {entered} DESC, {inv} DESC, l.rowid"""
-        read = lambda text, params: _archive_rows(eh.archive_path(db), con, ctx.org_id, text, params)      # noqa: E731
+        read = lambda text, params, make=None: _archive_rows(eh.archive_path(db), con, ctx.org_id, text, params, make)   # noqa: E731
         rows = read(sql, (product_ids, since, until))
         taxed = any(r["tax"] and (eh._dec(r["tax"]) or 0) > 0 for r in rows) and _archive_tax_on_top(a, read)
         for r in rows:
