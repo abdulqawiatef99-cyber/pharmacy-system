@@ -8915,12 +8915,17 @@ async function viewCustomerNameReview() {
 const IH_KEYS = { pack_vs_name: "العبوة مش زي الاسم", unit_price_split: "سعر الوحدة × العدد ≠ سعر العلبة", no_public_price: "مفيش سعر جمهور",
   price_vs_purchase: "السعر بعيد عن آخر شراء", cost_above_public: "التكلفة أعلى من السعر", duplicate_name: "اسم مكرر",
   barcode_is_other_code: "باركود = كود صنف تاني", stock_no_expiry: "رصيد من غير صلاحية", negative_stock: "رصيد بالسالب",
-  no_unit: "الوحدة الصغرى غير مكتوبة" };
+  no_unit: "الوحدة الصغرى غير مكتوبة", names_differ: "الاسمين مختلفين", name_slip: "غلطة كتابة في الاسم", strength_field: "التركيز مش زي الاسم",
+  price_not_last: "السعر مش سعر آخر فاتورة" };
+// a ready correction in words: what the field becomes when it is pressed
+const IH_FIX = { name_ar: "الاسم العربي يبقى", name_en: "الاسم الإنجليزي يبقى", strength: "التركيز يبقى", public_price: "السعر يبقى", base_unit_name: "الوحدة تبقى", barcode: "شيل من هنا الباركود" };
+const ihWords = (c) => Object.entries(c).filter(([k]) => IH_FIX[k]).map(([k, v]) => `<span>${IH_FIX[k]}</span> <b>${k === "public_price" ? money(v) : bidi(v ?? "—")}</b>`).join("، ");
 async function viewItemHealth() {
   app.innerHTML = `<section class="panel"><div class="row between"><h1>فحص بيانات الأصناف</h1><button class="btn secondary" id="ihRe">افحص تاني</button></div>
-    <p class="muted">البرنامج بيدوّر على الأخطاء في بيانات الأصناف ومبيغيّرش أي شيء لوحده. «صحّح» بيفتح بطاقة الصنف وانت اللي بتقرر.</p>
-    <div id="ihChips" class="row"></div><div id="ihOut" class="muted">بيفحص…</div></section>`;
+    <p class="muted">البرنامج بيدوّر على الأخطاء في بيانات الأصناف، والأكثر بيعًا الأول، ومبيغيّرش أي شيء لوحده. اللي ليه تصحيح جاهز بيتصحح بضغطة وبيرجع بضغطة، وغيره «صحّح» بيفتح بطاقة الصنف وانت اللي بتقرر.</p>
+    <div id="ihSpaces"></div><div id="ihChips" class="row"></div><div id="ihOut" class="muted">بيفحص…</div><div id="ihFixed"></div></section>`;
   let only = "", limit = 200, seq = 0;  // QA-29: the first 200 rows (of the chosen kind) and the full counts
+  const fail = (er) => toast(er.message, true), can = ME.permissions.includes("items.write");
   const load = async () => {
     const n = ++seq, kind = only;
     const r = await api(`/api/reports/item-health?${new URLSearchParams({ limit: String(limit), ...(kind ? { key: kind } : {}) })}`);
@@ -8931,24 +8936,68 @@ async function viewItemHealth() {
       const rows = r.rows.filter((x) => !kind || x.key === kind), all = r.matching ?? rows.length;
       $("#ihOut").className = "";
       $("#ihOut").innerHTML = rows.length ? `<table class="phone-rows"><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
-        ${rows.map((x) => `<tr><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}</td>
+        ${rows.map((x, i) => `<tr data-row="${i}"><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}${x.sold ? `<div class="muted small">اتباع في ${x.sold} فاتورة</div>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
-          <td class="row"><a class="btn small" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${x.key === "pack_vs_name" && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
-            ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}">صحّح العبوة</button>` : ""}</td></tr>`).join("")}</tbody></table>
+          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}" style="white-space:normal;text-align:start">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${x.key === "pack_vs_name" && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
+            ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}">صحّح العبوة</button>` : ""}${can ? `<button type="button" class="btn small secondary" data-leave>سيبه كده</button>` : ""}</div></td></tr>`).join("")}</tbody></table>
         ${all > rows.length ? `<p><button class="btn secondary" id="ihMore">اعرض أكتر (${rows.length} من ${all})</button></p>` : ""}`
         : `<p class="t-ok">مفيش مشاكل${only ? " من النوع ده" : ""} في ${r.items_checked} صنف.</p>`;
       document.querySelectorAll("#ihChips [data-k]").forEach((b) => b.addEventListener("click", () => {
-        only = b.dataset.k; limit = 200; load().catch((er) => toast(er.message, true));
+        only = b.dataset.k; limit = 200; load().catch(fail);
       }));
-      $("#ihMore")?.addEventListener("click", () => { limit += 200; load().catch((er) => toast(er.message, true)); });
-      document.querySelectorAll("#ihOut [data-fix]").forEach((b) => b.addEventListener("click", async () => {
-        if (await packFix(b.dataset.fix, b.dataset.s)) load().catch((er) => toast(er.message, true));
+      $("#ihMore")?.addEventListener("click", () => { limit += 200; load().catch(fail); });
+      // one press: the row says it is done and keeps its way back; the list is not drawn again under the hand
+      const wire = (tr) => {
+        tr.querySelector("[data-fix]")?.addEventListener("click", async (e) => {
+          if (await packFix(e.currentTarget.dataset.fix, e.currentTarget.dataset.s)) load().catch(fail);
+        });
+        tr.querySelector("[data-leave]")?.addEventListener("click", async (e) => {
+          const b = e.currentTarget, x = rows[+tr.dataset.row];
+          b.disabled = true;
+          try { await api(`/api/items/${x.item_id}/fix`, { method: "POST", body: { key: x.key, text: x.text, left: true } }); tr.remove(); toast("اتساب. تلاقيه تحت في «سايبها زي ما هي»"); }
+          catch (er) { b.disabled = false; fail(er); }
+        });
+        tr.querySelectorAll("[data-take]").forEach((b) => b.addEventListener("click", async () => {
+        const x = rows[+tr.dataset.row], f = x.fixes[+b.dataset.take], cell = tr.lastElementChild, was = cell.innerHTML;
+        cell.querySelectorAll("button").forEach((y) => { y.disabled = true; });
+        try {
+          const done = await api(`/api/items/${x.item_id}/fix`, { method: "POST", body: { key: x.key, changes: f.changes } });
+          cell.innerHTML = `<span class="ok">✓ اتصحح</span> <button type="button" class="btn small secondary" data-undo>رجّع</button>`;
+          cell.querySelector("[data-undo]").addEventListener("click", async () => {
+            try { await api(`/api/item-fixes/${done.fixed}/undo`, { method: "POST", body: {} }); cell.innerHTML = was; wire(tr); toast("✓ رجع زي ما كان"); } catch (er) { fail(er); }
+          });
+          for (let next = tr.nextElementSibling; next; next = next.nextElementSibling) { const go = next.querySelector("[data-take]"); if (go) { go.focus({ preventScroll: true }); break; } }
+        } catch (er) { cell.innerHTML = was; wire(tr); fail(er); }
+        }));
+      };
+      document.querySelectorAll("#ihOut [data-row]").forEach(wire);
+      const sp = r.spaces || {};
+      $("#ihSpaces").innerHTML = can && (sp.count || sp.last) ? `<div class="row mt">${sp.count ? `<span>${sp.count} اسم ناقصه مسافة أو وحدته مكتوبة بطريقة تانية (زي «مج»)، والمعنى مابيتغيّرش.</span>
+          <button type="button" class="btn small" id="ihSpaceGo">ظبّطهم كلهم</button>` : ""}${sp.last ? `<button type="button" class="btn small secondary" id="ihSpaceBack">رجّع آخر ضبط أسماء (${sp.last.items} اسم)</button>` : ""}</div>
+        ${sp.count ? `<p class="muted small">${sp.sample.map(([o, w]) => `${bidi(o)} ← ${bidi(w)}`).join(" · ")}</p>` : ""}` : "";
+      const press = (id, body, say) => $(id)?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+        try { toast(say(await api("/api/item-fixes/spaces", { method: "POST", body }))); await load(); } catch (er) { fail(er); }
       }));
+      press("#ihSpaceGo", { count: sp.count }, (d) => `✓ اتظبط ${d.items} اسم`);
+      press("#ihSpaceBack", { undo: sp.last?.run }, (d) => `✓ رجع ${d.back} اسم زي ما كان`);
+      const fixed = r.fixed || [];
+      $("#ihFixed").innerHTML = can && fixed.length ? `<details class="mt"><summary>اتصحح من هنا قبل كده (${fixed.length})</summary><table class="phone-rows"><tbody>
+        ${fixed.map((f) => `<tr><td>${esc(f.name)}</td><td class="muted small">${esc(stamp(f.at))}</td><td>${ihWords(f.was)}</td><td><button type="button" class="btn small secondary" data-back="${esc(f.id)}">رجّعه</button></td></tr>`).join("")}</tbody></table></details>` : "";
+      const left = r.left || [];
+      if (can && left.length) $("#ihFixed").insertAdjacentHTML("beforeend", `<details class="mt"><summary>سايبها زي ما هي (${left.length})</summary><table class="phone-rows"><tbody>
+        ${left.map((x, i) => `<tr><td>${esc(x.name)}</td><td>${esc(x.text)}</td><td><button type="button" class="btn small secondary" data-again="${i}">رجّعه للقايمة</button></td></tr>`).join("")}</tbody></table></details>`);
+      document.querySelectorAll("#ihFixed [data-again]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
+        const x = left[+b.dataset.again];
+        try { await api(`/api/items/${x.item_id}/fix`, { method: "POST", body: { key: x.key, text: x.text, left: false } }); await load(); } catch (er) { fail(er); }
+      })));
+      document.querySelectorAll("#ihFixed [data-back]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
+        try { await api(`/api/item-fixes/${b.dataset.back}/undo`, { method: "POST", body: {} }); toast("✓ رجع زي ما كان"); await load(); } catch (er) { fail(er); }
+      })));
     };
     draw();
   };
-  $("#ihRe").addEventListener("click", () => load().catch((er) => toast(er.message, true)));
+  $("#ihRe").addEventListener("click", () => load().catch(fail));
   load().catch((er) => { $("#ihOut").textContent = er.message; });
 }
 

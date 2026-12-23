@@ -1,9 +1,10 @@
 """U3-1 «فحص بيانات الأصناف»: item data health report (owner / manager). Read only.
 
 Each row is one item with one problem: what is wrong, in plain Arabic, and what the program thinks the right value
-might be. Nothing is changed here: the screen's «صحّح» button opens the item card, and the person decides.
+might be. Nothing is changed here: a ready correction waits for a press (app/catalog/item_fixes.py, which finds the names, the
+strengths and the prices too), «صحّح» opens the item card, and the person decides.
 
-Checks (worst first):
+Checks (the most sold item first; worst first where they sold the same):
 - pack_vs_name: the count written in the name (e.g. «21TAB») does not fit the pack size. Real case: RANXAPIN 10MG
   21TAB with a pack of 6 strips; 21 tablets cannot be 6 equal strips, the real box is 3 strips of 7.
 - unit_price_split: the box price does not divide by the units in it, so units sold one by one add up to a different
@@ -14,7 +15,7 @@ Checks (worst first):
   tablet was never written, so every quantity and price on it is read in the wrong unit.
 - price_vs_purchase: public price far (> 25%) from the public price on the last approved purchase invoice.
 - cost_above_public: average cost of a box above its public price (only for someone who may see costs).
-- duplicate_name: two or more active items with the same normalized name.
+- duplicate_name: two or more active items with the same normalized name, however it is spaced or its units spelled.
 - barcode_is_other_code: an item's barcode is another item's internal code (a scan may pick the wrong item).
 - stock_no_expiry: stock on hand with no expiry date (not a service).
 - negative_stock: the balance is below zero.
@@ -26,6 +27,7 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 
+from ..catalog import item_fixes
 from ..catalog.normalize import parse_name
 from ..core.permissions import Context
 from ..db import Database
@@ -111,7 +113,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (org, ctx.branch_id))}
     dup_names: dict[str, list] = {}
     for it in items:
-        dup_names.setdefault(it["name_norm"], []).append(it)
+        dup_names.setdefault(item_fixes.one_name(it["name_en"] or it["name_ar"] or ""), []).append(it)
     codes = {r["code"]: r["id"] for r in items if r["code"]}
     by_id = {r["id"]: r for r in items}
     bc_rows = db.all("SELECT barcode, item_id FROM item_barcodes WHERE org_id=?", (org,))
@@ -164,8 +166,10 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             it = by_id.get(b["item_id"])
             if it:
                 out.append(_row(it, "barcode_is_other_code", "warn",
-                                f"الباركود {b['barcode']} هو نفسه كود صنف تاني — المسح ممكن يجيب الصنف الغلط"))
+                                f"الباركود {b['barcode']} هو نفسه كود صنف تاني — المسح ممكن يجيب الصنف الغلط", barcode=b["barcode"]))
     out.sort(key=lambda r: (ORDER[r["status"]], r["key"], r["name"]))
+    # the ready corrections, what they find beside the checks above, and the most sold item first (owner 23/12/2026)
+    out, spaced, left = item_fixes.whole(db, ctx, out, by_id)
     counts: dict[str, int] = {}
     for r in out:
         counts[r["key"]] = counts.get(r["key"], 0) + 1
@@ -177,7 +181,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     if limit is not None:
         out = out[:limit]
     return {"rows": out, "counts": counts, "total": total, "matching": shown, "items_checked": len(items),
-            "costs": costs,
+            "costs": costs, "spaces": spaced, "fixed": item_fixes._fix_rows(db, ctx), "left": left[:200],
             "no_price_by_choice": sum(1 for it in items if it["no_price"] and not it["public_price"]
                                       and not it["is_service"])}
 

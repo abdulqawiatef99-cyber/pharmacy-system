@@ -269,8 +269,19 @@ def get_item(db: Database, ctx: Context, item_id: str) -> dict:
     return item
 
 
+def read_from_names(item: dict) -> dict:
+    """The columns an item's names, strength, form and pack decide: what the search and the doubles read."""
+    name = item.get("name_en") or item.get("name_ar")
+    p = parse_name(name)
+    key = dedupe_key(name, item.get("strength"), item.get("dosage_form"), item["pack_size"], item.get("manufacturer"))
+    if "|dup:" in (item.get("dedupe_key") or ""):
+        key += item["dedupe_key"][item["dedupe_key"].index("|dup:"):]
+    return {"name_norm": p.norm, "strength_norm": strength_norm(item.get("strength")) or p.strength, "dedupe_key": key}
+
+
 def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_price: dict | None = None,
-                *, require_answer: bool = False) -> dict:
+                *, require_answer: bool = False, note: dict | None = None) -> dict:
+    """`note`: what the audit row says besides the values (a correction of item_fixes.py, or its way back)."""
     ctx.require("items.write")
     before = get_item(db, ctx, item_id)
     d = _clean_item(changes)
@@ -317,13 +328,7 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
         raise ValidationFailed(msg("catalog.item_name_required"))
     if any(k in d for k in ("name_en", "name_ar", "strength", "dosage_form", "pack_size",
                             "manufacturer")):
-        p = parse_name(name)
-        d["name_norm"] = p.norm
-        d["strength_norm"] = strength_norm(merged.get("strength")) or p.strength
-        d["dedupe_key"] = dedupe_key(name, merged.get("strength"), merged.get("dosage_form"),
-                                     merged["pack_size"], merged.get("manufacturer"))
-        if "|dup:" in (before.get("dedupe_key") or ""):
-            d["dedupe_key"] += before["dedupe_key"][before["dedupe_key"].index("|dup:"):]
+        d.update(read_from_names(merged))
     if "name_ar" in d:
         d["name_ar_norm"] = normalize_text(d.get("name_ar")) or None
     d["updated_at"] = _now()
@@ -338,7 +343,8 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
         except sqlite3.IntegrityError as e:
             raise Conflict(msg("catalog.item_duplicate_on_edit")) from e
         if "public_price" in d and d["public_price"] != before.get("public_price"):
-            record_price(db, ctx, item_id, d["public_price"], before.get("public_price"), "manual")
+            if d["public_price"] is not None:            # the history keeps prices; «no price» is in the audit row
+                record_price(db, ctx, item_id, d["public_price"], before.get("public_price"), "manual")
             if stock_price is not None and stock_reprice_on(db, ctx.org_id):
                 reprice = _reprice_stock(db, ctx, item_id, before.get("public_price"), d["public_price"], stock_price)
             old = before.get("public_price")
@@ -347,7 +353,7 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
                         f"{(old or 0) / 100:,.2f} ← {(d['public_price'] or 0) / 100:,.2f} ج", "item", item_id)
         audit.record(db, ctx, "item.update", "item", item_id,
                      before={k: before.get(k) for k in d if k != "updated_at"},
-                     after={k: v for k, v in d.items() if k != "updated_at"})
+                     after={**{k: v for k, v in d.items() if k != "updated_at"}, **(note or {})})
     matching.item_changed(db, ctx.org_id, item_id, seen)
     saved = get_item(db, ctx, item_id)
     if reprice is not None:
@@ -582,7 +588,7 @@ def record_price(db: Database, ctx: Context, item_id: str, new_price: int, old_p
                (new_id(), ctx.org_id, item_id, new_price, old_price, source, ref_id, ctx.user_id))
 
 
-def add_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> str:
+def add_barcode(db: Database, ctx: Context, item_id: str, barcode: str, *, note: dict | None = None) -> str:
     ctx.require("items.write")
     bc = normalize_barcode(barcode)
     if not bc or len(bc) < 6:
@@ -600,7 +606,7 @@ def add_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> str:
         db.execute("INSERT INTO item_barcodes (org_id, barcode, item_id) VALUES (?,?,?)",
                    (ctx.org_id, bc, item_id))
         audit.record(db, ctx, "item.barcode_add", "item", item_id,
-                     after={"barcode": bc, "gtin_valid": valid_gtin(bc)})
+                     after={"barcode": bc, "gtin_valid": valid_gtin(bc), **(note or {})})
     return bc
 
 

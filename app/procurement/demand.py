@@ -304,6 +304,14 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
     return {"months": ms, "items": items, "cutoff": cut, "archive_from": first, "estock_units": arch.get("units")}
 
 
+def sold_on(db: Database, ctx: Context, months: int = 6) -> dict[str, int]:
+    """{item: on how many invoices it was sold in the last `months`}, the old program's and this one's: which item comes first
+    in a list a person works through. {} for whoever may not see the pharmacy's demand."""
+    if not ctx.can("purchases.read"):
+        return {}
+    return {iid: sum(m["events"] for m in per.values()) for iid, per in monthly(db, ctx, months=months)["items"].items()}
+
+
 def _one_item_archive(db: Database, ctx: Context, item_id: str, cut: str | None, lo: str) -> dict:
     """_archive_months() for one item, without reading the whole archive: a card is opened at the counter. The reader is
     _read_archive() itself, so an old sale line never counts one way on the card and another way in the plan. It is given
