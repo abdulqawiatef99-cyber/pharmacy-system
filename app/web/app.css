@@ -340,8 +340,10 @@ a { color: var(--brand); }
 /* a link the pointer rests on is without its address for that while (app.js, quietLinks): what the browser gives a link
    by itself. No weight of its own, so every rule that draws a link otherwise still wins */
 :where(a[data-quiet]) { text-decoration: underline; cursor: pointer; }
-[data-theme="dark"] a:not(.topbar a):not(.alertbar) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
+[data-theme="dark"] a:not(.topbar a):not(.alertbar):not(:where(.btn, .stock-alert)) { color: #7fd0c3; }   /* the near-expiry strip keeps its own
    warning ink in dark too: it is a link, but it is not body copy (14/12/2026) */
+/* the dark look's red is a light one: what is written on it is dark (white was 2.0 to 1) */
+[data-theme="dark"] :is(.btn.danger, .stock-alert, #toast.error, .bell .badge) { color: #2a0d0a; }
 .search-hint { margin: 6px 0; }
 .iname-ar { display: block; color: var(--muted); font-size: 0.875rem; font-weight: 400; }
 /* appearance settings */
@@ -415,8 +417,9 @@ kbd { font: inherit; font-size: .75rem; border: 1px solid var(--line); border-bo
 input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand); }
 .results { display: flex; flex-direction: column; gap: 6px; }
 .res { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.res:first-child { background: var(--info-bg); }
 .res.out { background: var(--err-bg); }
+.res.on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
+#posCustRes .on { background: var(--brand); color: var(--brand-ink); }
 .res .price { font-size: 1.1rem; white-space: nowrap; }
 .last-price { color: var(--muted); }
 .last-price .price { font-weight: 500; }
@@ -474,6 +477,7 @@ input.narrow { width: 104px; }
 th.big { font-size: 1.5rem; }
 .result { font-size: 1.6rem; font-weight: 700; padding: 14px 18px; border-radius: 12px; }
 
+.t-ok { color: var(--ok); } .t-warn { color: var(--warn); } .t-err { color: var(--err); }      /* a sentence of its own too, not a total only */
 .totals .t-ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .totals .t-warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .totals .t-err { background: var(--err-bg); color: var(--err); border-color: currentColor; }
@@ -586,7 +590,11 @@ table.inv tfoot td { font-weight: 700; border-top: 2px solid var(--ink); backgro
 .lotbtn { display: grid; grid-template-columns: 5.5em 1fr auto minmax(4.5em, auto); gap: 12px; align-items: center; width: 100%; min-height: 44px; margin-block: 4px;
   padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); text-align: start; cursor: pointer; }
 .lotbtn:hover, .lotbtn:focus-visible { background: var(--brand-soft); border-color: var(--brand); }
-@media (max-width: 700px) { #posCart .lotpick { min-block-size: 44px; min-inline-size: 44px; } }
+/* on a phone the thumb has its 44 px around the date, and the card of the line does not grow for it */
+@media (max-width: 700px) {
+  #app #posCart .lotpick { min-block-size: 44px; min-inline-size: 44px; margin-block: -12px; padding-block: 12px; background-clip: content-box; border-color: transparent; }
+  #app #posCart .lotpick.tied { text-decoration: underline; }
+}
 
 /* help line, help button, column chooser, customize */
 .helpline { margin: 2px 0 10px; padding: 6px 10px; border-inline-start: 3px solid var(--info); background: var(--info-bg); color: var(--ink); border-radius: 6px; font-size: .8125rem; }
@@ -635,7 +643,7 @@ fieldset.lblp legend { padding: 0 6px; font-weight: 700; } fieldset.lblp p { gri
 .panel.sub { box-shadow: none; border: 1px solid var(--line, #ddd); margin-top: .5rem; }
 
 /* part 3 C: the cart line chosen with the arrow keys */
-.cart tbody tr.sel { outline: 2px solid var(--brand, #0a7); outline-offset: -2px; }
+.cart tbody tr.sel, #exList tr.sel { outline: 2px solid var(--brand, #0a7); outline-offset: -2px; }
 th[data-sort] { cursor: pointer; user-select: none; }
 th[data-sort]::after { content: " " attr(data-dir); }
 

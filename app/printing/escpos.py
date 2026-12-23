@@ -730,14 +730,14 @@ def receipt_lines(org_name: str, sale: dict, when: str, cfg: dict | None = None,
     voided = sale.get("status") == "voided"
     if voided:                                   # the void slip (owner 04/12): what was cancelled, why, when, by whom
         out.extend([("rule", "", ""), ("total", L("إيصال إلغاء", "VOID RECEIPT"), ""),
-                    ("center", L("الفاتورة دي ملغاة", "This invoice is cancelled"), "")])
+                    ("center", L("هذه الفاتورة ملغاة", "This invoice is cancelled"), "")])
         if sale.get("void_reason"):
             out.append(("small", L(f"السبب: {sale['void_reason']}", f"Reason: {sale['void_reason']}"), ""))
         if sale.get("voided_when"):
-            out.append(("small", L(f"اتلغت: {sale['voided_when']}", f"Voided: {sale['voided_when']}"), ""))
+            out.append(("small", L(f"أُلغيت: {sale['voided_when']}", f"Voided: {sale['voided_when']}"), ""))
         if sale.get("voided_by_name"):
             out.append(("small", L(f"ألغاها: {sale['voided_by_name']}", f"Voided by: {sale['voided_by_name']}"), ""))
-        out.append(("center", L("الأصناف دي رجعت المخزون", "These items went back to stock"), ""))
+        out.append(("center", L("أُعيدت هذه الأصناف إلى المخزون", "These items went back to stock"), ""))
 
     customer, delivery = sale.get("customer") or {}, sale.get("delivery") or {}
     is_delivery = sale.get("kind") == "delivery"
