@@ -287,8 +287,9 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
                                               part=month_of, part_args=month_args, own_lots=PHARMACY_OWNED).items():
         acc[iid][mo][0] += more                              # sold before its pack was corrected: in today's units
     first = arch.get("first")
-    for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE "
-                    + one.format("") + "org_id=? AND branch_id=?", (*only, ctx.org_id, ctx.branch_id)):
+    for r in repack.uploaded_now(db, ctx.org_id, db.all(
+            f"SELECT item_id, period_start, period_end, qty_base, created_at, {repack.ANY_SQL} corrected FROM consumption_history WHERE "
+            + one.format("") + "org_id=? AND branch_id=?", (ctx.org_id, *only, ctx.org_id, ctx.branch_id))):
         mo = str(r["period_start"])[:7]
         if mo not in keep or str(r["period_end"])[:7] != mo:
             continue                                     # whole calendar months only (the upload is monthly)
@@ -297,8 +298,8 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
         if cut and _local_day(cut) <= str(r["period_end"]):
             continue                                     # the program's own sales cover it
         c = acc.setdefault(r["item_id"], {}).setdefault(mo, [Fraction(0), 0])
-        c[0] += int(r["qty_base"])
-        c[1] += max(1, -(-int(r["qty_base"]) // pack.get(r["item_id"], 1))) if int(r["qty_base"]) > 0 else 0
+        c[0] += r["qty_base"]
+        c[1] += max(1, -(-r["qty_base"] // pack.get(r["item_id"], 1))) if r["qty_base"] > 0 else 0
     items = {iid: {mo: {"units": _whole(c[0]), "events": int(c[1])} for mo, c in per.items()} for iid, per in acc.items()}
     return {"months": ms, "items": items, "cutoff": cut, "archive_from": first, "estock_units": arch.get("units")}
 

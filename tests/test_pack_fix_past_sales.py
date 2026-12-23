@@ -67,7 +67,7 @@ class TestTheProgramsOwnSales(Ledger):
         self.fix(self.it, 24)
         self.move(self.it, -1, f"{now}-20")
         self.assertEqual(self.sold(self.it), {**{mo: 240 for mo in MONTHS12[-6:]}, now: (6 - 3) * 2 + 1})
-        self.assertEqual([pack for _, pack in repack.older_packs(self.db, self.ctx.org_id)[self.it]], [1, 12])
+        self.assertEqual([pack for _, pack, _ in repack.older_packs(self.db, self.ctx.org_id)[self.it]], [1, 12])
 
     def test_a_smaller_pack_rounds_a_month_once(self):
         it = self.item("Ranzapin 21 tab", pack_size=6)
@@ -98,6 +98,25 @@ class TestTheProgramsOwnSales(Ledger):
         self.fix(it, 10)
         self.assertEqual(self.sold(it), {MONTHS12[2]: 70})
 
+    def test_what_was_uploaded_is_not_lost_when_a_correction_is_taken_back(self):
+        """One unit of a box of 24 is no whole box; it is one unit again when the card is put back (Codex on 941)."""
+        it = self.item("Uploaded 24 tab", pack_size=24)
+        self.months(it, {MONTHS12[2]: 1, MONTHS12[3]: 36})
+        self.fix(it, 1)
+        self.assertEqual(self.sold(it), {MONTHS12[2]: 0, MONTHS12[3]: 2})                     # 1.5 boxes, rounded once
+        self.fix(it, 24)
+        self.assertEqual(self.sold(it), {MONTHS12[2]: 1, MONTHS12[3]: 36})
+        self.assertEqual([r["qty_base"] for r in self.db.all("SELECT qty_base FROM consumption_history WHERE item_id=? ORDER BY period_start", (it,))], [1, 36])
+
+    def test_months_uploaded_again_after_the_correction_are_in_the_new_units(self):
+        it = self.item("Uploaded Drops")
+        month = lambda q: Procurement(self.db, TODAY).record_consumption(self.ctx, it, f"{MONTHS12[2]}-01", f"{MONTHS12[2]}-28", q)      # noqa: E731
+        month(7)
+        self.fix(it, 10)
+        self.assertEqual(self.sold(it), {MONTHS12[2]: 70})
+        month(65)
+        self.assertEqual(self.sold(it), {MONTHS12[2]: 65})
+
 
 class TestTheOtherReaders(Ledger):
     def setUp(self):
@@ -114,6 +133,21 @@ class TestTheOtherReaders(Ledger):
         self.assertEqual(three[0], three[1])
         self.assertEqual(three[0], three[2])
         return three[0]["sold_in_system"]
+
+    def test_usage_reads_the_uploaded_months_the_same_three_ways(self):
+        month = (self.today - timedelta(days=60)).isoformat(), (self.today - timedelta(days=31)).isoformat()
+        Procurement(self.db, self.today).record_consumption(self.ctx, self.it, *month, 30)
+        p = Procurement(self.db)
+        before = p._usage(self.ctx, self.it, 90)
+        self.assertEqual((before["sold_in_system"], before["history_qty"]), (9, 30))
+        self.fix(self.it, 24)
+        all_ = p._all_items(self.ctx, 90)
+        three = (p._usage(self.ctx, self.it, 90), p._usage_many(self.ctx, [self.it], 90)[self.it],
+                 p._usage_of(all_["sold"][self.it], all_["periods"][self.it], 90))
+        self.assertEqual(three[0], three[1])
+        self.assertEqual(three[0], three[2])
+        self.assertEqual((three[0]["sold_in_system"], three[0]["history_qty"]), (9 * 24, 30 * 24))
+        self.assertAlmostEqual(three[0]["daily"], before["daily"] * 24)
 
     def test_usage_and_stock_health(self):
         self.assertEqual(self.usage(), 9)
