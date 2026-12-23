@@ -20,7 +20,7 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
 from .. import config as config_mod
-from ..catalog import gs1, matching, service as catalog
+from ..catalog import gs1, matching, repack, service as catalog
 from ..catalog.normalize import normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
@@ -1838,6 +1838,7 @@ class Purchasing:
             packs_of = {l["id"]: items[l["item_id"]]["pack_size"] for l in lines}
             units = {l["id"]: (l["qty"] + (l["bonus_qty"] or 0)) * packs_of[l["id"]] for l in lines}
             all_units = sum(units.values())
+            older = repack.older_packs(self.db, ctx.org_id, items)        # a pack corrected since the last purchase
             for l, amount in zip(lines, amounts):
                 if l["line_total"] is not None and amount != validation.effective_amount(l):
                     # Keep the corrected VAT basis for later invoice returns. Historical approved lines keep
@@ -1896,14 +1897,15 @@ class Purchasing:
                 # line on 3.5 M movements, and the approval holds every screen while it runs)
                 # a cancelled invoice is not "the last price" (review c-purchasing 6): its reversal is another
                 # movement type, so its purchase row stays in the ledger
-                last = self.db.one("SELECT unit_cost FROM stock_movements m WHERE org_id=? AND branch_id=? AND item_id=? AND"
+                last = self.db.one("SELECT unit_cost, rowid position FROM stock_movements m WHERE org_id=? AND branch_id=? AND item_id=? AND"
                                    " movement_type='purchase' AND unit_cost IS NOT NULL AND NOT EXISTS (SELECT 1 FROM"
                                    " purchase_invoices pi WHERE pi.id=m.ref_id AND m.ref_type='purchase_invoice'"
                                    " AND pi.status='cancelled') ORDER BY +rowid DESC LIMIT 1",
                                    (ctx.org_id, inv["branch_id"], item["id"]))
-                if last and Decimal(last["unit_cost"]) > 0 and unit_cost > Decimal(last["unit_cost"]) * Decimal("1.005"):
-                    up_pct = (unit_cost / Decimal(last["unit_cost"]) - 1) * 100
-                    pack_old = Decimal(last["unit_cost"]) * item["pack_size"]
+                was = repack.cost_now(last, item["pack_size"], older.get(item["id"], [])) if last else 0
+                if was > 0 and unit_cost > was * Decimal("1.005"):
+                    up_pct = (unit_cost / was - 1) * 100
+                    pack_old = was * item["pack_size"]
                     pack_new = unit_cost * item["pack_size"]
                     cost_ups.append(f"{item['name_en'] or item['name_ar']}: {pack_old:.2f} ← {pack_new:.2f}"
                                     f" (+{up_pct:.1f}%)")
