@@ -3218,8 +3218,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # named is sent beside the answers, and the screen marks none of them for Enter.
             typed = normalize_text(query.get("q", ""))
             named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
-            if len(typed) >= 3 and any(map(has, rows)) and not any(has(r) and named(r) for r in rows):
-                gone = next((r for r in rows if named(r)), None)
+            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
+                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
                 rows = [r for r in rows if r is not gone]
             rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
             if only_stock:
