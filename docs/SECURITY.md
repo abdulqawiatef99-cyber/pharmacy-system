@@ -4,7 +4,7 @@
 | Control | How | Test |
 |---|---|---|
 | Password storage | scrypt, random salt, params in hash, rehash on login when params change | `test_core.TestPasswords` |
-| Password policy | ≥10 chars, not trivially repetitive | `test_weak_password_rejected` |
+| Password and PIN policy | A new password: ≥10 chars, not repetitive, and not only digits, a row of keys, a common word or the sign-in name (with or without digits). A new PIN: no run, repeat, pairs or year. A password or PIN already in use keeps working. | `test_easy_passwords.py`, `test_weak_password_rejected` |
 | Failed password attempts | Bound concurrent verification. Record failures by account and peer, delay repeated errors, and alert owner and managers after five failures in 15 minutes. A valid password can still authenticate. | `test_failed_password_policy_has_no_account_wide_lockout` |
 | User enumeration | same message + equalized hashing time for unknown users | `test_wrong_password_same_message_as_unknown_user` |
 | Sessions | random 256-bit token, SHA-256 stored, 12h absolute + 2h idle expiry, revoke on logout / password change / org suspension | `TestAuth` |
@@ -19,7 +19,7 @@
 | Authorization | permission checks inside services; roles per org | `test_permission_enforced_in_service`, `test_assistant_cannot_approve` |
 | Tenant isolation | every query filtered by `ctx.org_id`; cross-tenant tests at service and HTTP level | `test_tenant_isolation` (×3), `test_cross_tenant_via_api` |
 | Audit | append-only (DB triggers), written in the same transaction as the change | `TestAudit`, `test_edits_are_audited_and_original_kept` |
-| Upload safety | magic-byte sniffing, size limit, storage path never from user input, spreadsheets served as attachment | `test_upload_garbage_rejected`, `test_sniff_rejects_unknown` |
+| Upload safety | magic-byte sniffing, size limit, storage path never from user input; a picture must open and hold at most 65 million pixels and a PDF must be whole, checked from their first bytes before anything is kept (`core/uploads.py`); a kept file is shown only as a picture or a PDF, anything else is a download | `test_upload_garbage_rejected`, `test_sniff_rejects_unknown`, `test_uploads_checked.py` |
 | Request size before reading | JSON bodies and every upload route are refused from `Content-Length` before reading; a body without a length is read only up to the limit; uploads need a `Content-Length` (#140). JSON limit 256 KB, except the screen-table Excel export (8 MB; its rows are capped at 50,000) | `test_sec_misc_hardening.TestRequestSize`, `test_export_xlsx_size` |
 | Spreadsheet bombs | an uploaded xlsx is refused if it unpacks past 256 MB or holds more than 5 million cells (a tiny file can declare a huge sheet) (#140) | `test_sec_misc_hardening.TestSpreadsheetBomb` |
 | No personal data in the server log | the access log keeps the path, never the query string (customer search by phone or name) (#140) | `test_sec_misc_hardening.TestAccessLog` |
