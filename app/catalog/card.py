@@ -258,14 +258,14 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     return out
 
 
-def remove_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> None:
+def remove_barcode(db: Database, ctx: Context, item_id: str, barcode: str, *, note: dict | None = None) -> None:
     ctx.require("items.write")
     with db.transaction():
         n = db.execute("DELETE FROM item_barcodes WHERE org_id=? AND item_id=? AND barcode=?",
                        (ctx.org_id, item_id, barcode)).rowcount
         if not n:
             raise NotFound("الباركود غير مسجل على هذا الصنف")
-        audit.record(db, ctx, "item.barcode_remove", "item", item_id, before={"barcode": barcode})
+        audit.record(db, ctx, "item.barcode_remove", "item", item_id, before={"barcode": barcode}, after=note)
 
 
 MOVE_LABELS = {"purchase": "شراء", "purchase_reversal": "إلغاء شراء", "sale": "بيع", "sale_return": "مرتجع بيع",

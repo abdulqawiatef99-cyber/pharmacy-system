@@ -1775,6 +1775,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(people.set_prefs(db, ctx, await body(req)))
 
     @handler
+    async def item_fix(req):
+        """One ready correction of «فحص بيانات الأصناف», taken as the screen showed it; or taken back."""
+        from ..catalog import item_fixes
+        ctx = await run_in_threadpool(ctx_of, req)
+        if fix := req.path_params.get("fix"):
+            return J(await run_in_threadpool(item_fixes.undo, db, ctx, fix))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if "left" in b:
+            return J(await run_in_threadpool(item_fixes.leave, db, ctx, req.path_params["id"], b.get("key"), b.get("text"), b["left"]))
+        return J(await run_in_threadpool(item_fixes.accept, db, ctx, req.path_params["id"], b.get("key"), b.get("changes")))
+
+    @handler
+    async def item_names_spaced(req):
+        """The spaces of the names, all together: {count} as the screen showed, or {undo: the press's number}."""
+        from ..catalog import item_fixes
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if b.get("undo"):
+            return J(await run_in_threadpool(item_fixes.undo_spaces, db, ctx, b["undo"]))
+        return J(await run_in_threadpool(item_fixes.tidy_spaces, db, ctx, b.get("count")))
+
+    @handler
     async def item_health_api(req):
         from ..reports.item_health import item_health
         return J(await off_loop(item_health, db, ctx_of(req), key=req.query_params.get("key") or None,
@@ -5945,6 +5971,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/item-fixes/spaces", item_names_spaced, methods=["POST"]),
+        Route("/api/item-fixes/{fix}/undo", item_fix, methods=["POST"]),
+        Route("/api/items/{id}/fix", item_fix, methods=["POST"]),
         Route("/api/reports/distribution", distribution_report),
         Route("/api/reports/distribution.xlsx", distribution_xlsx),
         Route("/api/items/{id}/branch-stock", item_branch_stock),
