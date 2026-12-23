@@ -8566,8 +8566,10 @@ async function viewHikmaClaim() {
     $("#hkSave").disabled = false;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
-      ${R.saved ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>` : ""}
-      ${R.no_cost_lines ? `<p class="t-err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر. راجعها قبل ما تبعت المطالبة.</p>` : ""}
+      ${!R.saved ? "" : R.saved.total === R.total && R.saved.date_from === R.from && R.saved.date_to === R.to
+        ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>`
+        : `<p class="t-err err"><b>⚠ الأرقام دي لسه ماتسجلتش: المسجل ${money(R.saved.total)} ج. راجعها واضغط «حدّث المطالبة».</b></p>`}
+      ${R.no_cost_lines ? `<p class="t-err err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية. راجعها قبل ما تبعت المطالبة.</p>` : ""}
       <p class="muted small">المطالبة صافية من أي مرتجع لحد نهاية الفترة. أول ما تسجلها، توليدها تاني (أو توليد فترة بتشاركها يوم) بيتقفل لحد ما تعيد التوليد بسبب مكتوب — كده مرتجعاتها مش هتتخصم مرتين.</p>
       ${sec("مخزن الصيدلية", R.pharmacy, "المطلوب")}${sec("مخزن مستشفيات الحكمة", R.hospital, "نصيبنا")}
       ${R.previous_returns.rows.length ? `<p class="t-warn">يُخصم: مرتجعات عن مطالبات سابقة (${R.previous_returns.rows.length}): ${money(R.previous_returns.due)}</p>` : ""}
@@ -8577,7 +8579,7 @@ async function viewHikmaClaim() {
       ${hospitalCredit(R.total)}
       <p class="${a.matched_bp === 10000 ? "t-ok" : "t-warn"}">مطابقة حساب العميل: الفواتير على الحساب ${money(a.debit)} − مرتجع ${money(a.returns)} = ${money(a.net)} · قيمة المطالبة ${money(R.pharmacy.value + R.hospital.value)} · التطابق ${pct(a.matched_bp)}%${a.paid_not_on_account ? ` · اتدفع نقدي/بطاقة ومش على الحساب ${money(a.paid_not_on_account)}` : ""}</p>
       ${R.paid_at_counter ? `<p class="t-warn">⚠ ${R.invoices_list.filter((i) => i.settled).length} فاتورة اتدفعت كلها عند الكاشير (${money(R.paid_at_counter)} ج): المستشفى دفعها خلاص، فمش محسوبة في المطالبة. لو واحدة منها المفروض تبقى آجل، راجعها قبل ما تبعت المطالبة (فاتورة التوصيل تتحول من صفحتها: «حوّل النقدي إلى آجل»).</p>` : ""}
-      ${R.part_paid_at_counter ? `<p class="t-err">⚠ ${R.invoices_list.filter((i) => i.paid && !i.settled).length} فاتورة اتدفع جزء منها عند الكاشير (${money(R.part_paid_at_counter)} ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.</p>` : ""}
+      ${R.part_paid_at_counter ? `<p class="t-err err">⚠ ${R.invoices_list.filter((i) => i.paid && !i.settled).length} فاتورة اتدفع جزء منها عند الكاشير (${money(R.part_paid_at_counter)} ج): لسه محسوبة كلها في المطالبة. راجعها واخصم المدفوع قبل ما تبعت المطالبة.</p>` : ""}
       <details class="mt" ${R.paid_at_counter || R.part_paid_at_counter ? "open" : ""}><summary>فواتير الفترة (${R.invoices_list.length}) وطريقة دفعها</summary>
         <div class="tablewrap"><table><thead><tr><th>رقم</th><th>اليوم</th><th>الإجمالي</th><th>اتدفع عند الكاشير</th><th>على الحساب</th></tr></thead>
         <tbody>${R.invoices_list.map((i) => `<tr class="${i.paid && !i.settled ? "has-err" : ""}"><td>${i.sale_no}</td><td>${esc(dmy(dayOf(i.completed_at)))}</td><td class="num">${money(i.total)}</td><td class="num">${i.paid ? `${money(i.paid)}${i.tender ? ` <span class="muted small">${esc(i.tender)}</span>` : ""}` : "—"}</td><td class="num">${money(i.due - i.paid)}</td></tr>`).join("")}</tbody></table></div></details>
