@@ -60,6 +60,7 @@ PERMISSIONS: dict[str, str] = {
     "sales.delivery_to_credit": "تصحيح فاتورة توصيل محفوظة نقدي إلى آجل على حساب العميل (بسبب مكتوب)",
     "sales.below_cost": "خصم يوصّل الصنف لسعر التكلفة بالضبط (بسبب مكتوب؛ تحت التكلفة ممنوع لأي حد)",
     "sales.pick_lot": "اختيار الصلاحية التي يُباع منها الصنف (بدل الأقرب)",
+    "sales.price": "تغيير سعر صنف داخل فاتورة البيع (لهذه الفاتورة وحدها)",
     "sales.void": "إلغاء فاتورة بيع",
     "sales.return": "مرتجع فاتورة باعها بنفسه",
     "sales.return_others": "مرتجع فاتورة باعها شخص آخر",
@@ -85,7 +86,7 @@ PERMISSIONS: dict[str, str] = {
 
 # Permission groups, in the order the users screen shows them.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.pick_lot", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
+    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.pick_lot", "sales.price", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
@@ -135,7 +136,7 @@ PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "us
 # decision, never his rights.
 OWNER_DECISION = "owner"
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-22-staff-messages"
+ROLES_VERSION = "2026-12-23-line-price"
 
 
 def password_only(perm: str) -> Forbidden:

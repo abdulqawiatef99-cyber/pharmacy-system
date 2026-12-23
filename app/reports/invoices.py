@@ -55,7 +55,7 @@ def _lines_and_allocations(db: Database, org_id: str, sale_ids: list[str]) -> tu
     line_ids: list[str] = []
     for k in range(0, len(sale_ids), _CHUNK):
         part = sale_ids[k:k + _CHUNK]
-        for l in db.all("SELECT l.sale_id, l.id, l.item_id, l.qty_base, l.discount_bp, l.discount_amount, l.invoice_share,"
+        for l in db.all("SELECT l.sale_id, l.id, l.item_id, l.qty_base, l.discount_bp, l.discount_amount, l.invoice_share, l.price_set, l.price_was,"
                         " l.discount_source, l.line_total, i.name_en,"
                         " i.name_ar, i.pack_size, i.pack_unit_name, i.base_unit_name, i.hidden FROM sale_lines l JOIN items i ON i.id=l.item_id"
                         f" WHERE l.sale_id IN ({','.join('?' * len(part))}) ORDER BY l.sale_id, l.line_no", tuple(part)):
@@ -256,6 +256,8 @@ def _figures(r: dict, lines_of: dict, allocs_of: dict, history: dict, show_cost:
                           "base_unit_name": l["base_unit_name"], "pack_unit_name": l["pack_unit_name"], "qty": l["qty_base"], "returned": returned, "gross": gross,
                           "discount_bp": l["discount_bp"], "invoice_share": l["invoice_share"] or 0,
                           "official_prices": prices, "net": net, "contract": l["discount_source"] == "contract",
+                          # a price changed for this line alone: its registered price beside it, never counted as a discount
+                          "price_set": l["price_set"], "price_was": l["price_was"],
                           # expiry and quantity of each batch the line was sold from; never its cost
                           "expiries": [{"expiry_date": a["expiry_date"], "qty": a["qty_base"]} for a in allocs],
                           "hidden": bool(l["hidden"]) and not hidden_ok})

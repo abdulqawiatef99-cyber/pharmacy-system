@@ -4282,7 +4282,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(Sales(db).update_line, ctx, req.path_params["id"], req.path_params["line_id"],
                                          qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
                                          discount_amount=b.get("discount_amount"),
-                                         lot=b["lot"] if "lot" in b else False, rest=b.get("rest") is True))
+                                         lot=b["lot"] if "lot" in b else False, rest=b.get("rest") is True,
+                                         price=b["price"] if "price" in b else False, price_note=b.get("price_note")))
 
     @handler
     async def sales_line_lots(req):

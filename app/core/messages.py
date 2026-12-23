@@ -173,6 +173,30 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "العلبة الممسوحة صلاحيتها {day}، وفي الرصيد منها بأكثر من سعر: اختر سعر العلبة التي في يدك",
         "en": "The scanned box expires {day}, and the stock holds it at more than one price: choose the price of the box in your hand",
     },
+    "sale.line_price_invalid": {
+        "ar": "سعر العلبة غير صحيح: اكتب سعرًا أكبر من صفر بالجنيه والقرش",
+        "en": "The price of the box is not valid: enter a price above zero, in pounds and piasters",
+    },
+    "sale.line_price_hospital": {
+        "ar": "فاتورة مخزن المستشفى تُباع بالسعر المسجل لأن المطالبة تُحسب منه: أكمل البيع كما هو",
+        "en": "An invoice of the hospital's store sells at the registered price, for the claim is counted from it: go on with the sale as it is",
+    },
+    "sale.line_price_above": {
+        "ar": "السعر {price} ج أعلى من السعر المسجل {was} ج: اكتب السبب لتأكيده (مثال: سعر جديد لم يُسجَّل بعد)",
+        "en": "The price {price} EGP is above the registered price {was} EGP: write the reason to confirm it (for example: a new price not registered yet)",
+    },
+    "sale.line_price_below_cost": {
+        "ar": "السعر يخلّي {name} تحت التكلفة، والبيع بخسارة ممنوع لأي حد: اكتب سعرًا أعلى",
+        "en": "The price takes {name} below cost, and selling at a loss is refused for everyone: enter a higher price",
+    },
+    "sale.line_price_least": {
+        "ar": " (أقل سعر للعلبة {price} ج)",
+        "en": " (the lowest price of a box is {price} EGP)",
+    },
+    "sale.line_price_notice": {
+        "ar": "سعر تغيّر داخل فاتورة {no}",
+        "en": "A price changed inside invoice {no}",
+    },
     "sale.line_not_found": {
         "ar": "السطر غير موجود في الفاتورة: حدّث الشاشة واختر الصنف من جديد",
         "en": "Line not found on the invoice: refresh the screen and pick the item again",
