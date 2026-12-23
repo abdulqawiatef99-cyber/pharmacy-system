@@ -558,6 +558,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         db = Database(s.db_path)
         db.migrate()
     accounts.sync_system_roles(db)
+    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -3209,9 +3210,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
-        hidden_no_stock = 0
+        hidden_no_stock, gone = 0, None
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
+            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
+            # named is sent beside the answers, and the screen marks none of them for Enter.
+            typed = normalize_text(query.get("q", ""))
+            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
+            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
+                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
+                rows = [r for r in rows if r is not gone]
             rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
@@ -3226,7 +3235,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
@@ -4224,12 +4233,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except (TypeError, ValueError):
             raise ValidationFailed(f"قيمة غير صحيحة: {name}")
 
+    # One person signed in on two devices has one list of open invoices, and each screen used to take the last of them: two
+    # customers' items met in one invoice (23/12/2026). So the server remembers which device worked on an open invoice last.
+    # The name is one the browser made for itself: it opens nothing, a wrong or missing one only means «not known».
+    open_on: dict[str, tuple[str, float]] = {}
+
+    def device_of(req) -> str:
+        return req.headers.get("x-device", "")[:64]
+
+    def works_on(req, sid: str) -> None:
+        if device_of(req):
+            if len(open_on) > 5000:
+                open_on.clear()                      # nothing depends on an old one
+            open_on[sid] = (device_of(req), time.monotonic())
+
     @handler
     async def sales_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
         sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id") or None)
+        works_on(req, sid)
         return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
@@ -4244,16 +4268,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_get(req):
-        return J(Sales(db).get(ctx_of(req), req.path_params["id"]))
+        sale = Sales(db).get(ctx_of(req), req.path_params["id"])
+        if req.headers.get("x-works-on"):            # the sale screen takes it, not only a look at it: it is worked on there now
+            works_on(req, sale["id"])
+        return J(sale)
 
     @handler
     async def sales_add_line(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
-                                         packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
-                                         discount_bp=_int(b.get("discount_bp"), "discount"),
-                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+        sale = await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
+                                       packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
+                                       discount_bp=_int(b.get("discount_bp"), "discount"),
+                                       client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None))
+        works_on(req, sale["id"])                    # after the answer: only an invoice this person may work on is remembered
+        return J(sale)
 
     @handler
     async def sales_remove_line(req):
@@ -4262,7 +4291,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_drafts(req):
-        return J({"drafts": Sales(db).list_drafts(ctx_of(req))})
+        drafts = Sales(db).list_drafts(ctx_of(req))
+        for d in drafts:
+            name, at = open_on.get(d["id"], ("", 0.0))
+            d["elsewhere"] = bool(name and device_of(req) and name != device_of(req) and time.monotonic() - at < 12 * 3600)
+        return J({"drafts": drafts})
 
     @handler
     async def sales_details(req):
@@ -4999,7 +5032,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
-        from ..sales.cash import DENOMINATIONS
+        from ..sales.cash import DENOMINATIONS, difference_word, small_difference
         ctx = ctx_of(req)
         r = CashDrawer(db).report(ctx, req.path_params["id"])
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
@@ -5031,7 +5064,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{difference_word(diff)}</td><td>{m(abs(diff or 0))}</td></tr>")
         # delivery cash recorded in this shift by mistake and corrected to credit after its close: the figures
         # above are final, this line says how much of the difference is no real shortage
         res += "".join(f"<tr><td><small>من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل</small></td>"
@@ -5069,7 +5102,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     f"<tr class='t'><td>المحوَّل إلى الخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
                     f"{short}</table>")
         hint = ""
-        if r["status"] == "closed" and diff:
+        if r["status"] == "closed" and diff and not small_difference(diff):
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>إغلاق الشيفت</title>
@@ -5413,7 +5446,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for part in (req.query_params.get("items") or "").split(",")[:200]:
             iid, _, n = part.partition(":")
             if iid:
-                wanted.append((iid, max(1, min(int(n) if n.isdigit() else 1, 500))))
+                wanted.append((iid, max(1, min(int(n) if n.isdecimal() else 1, 500))))
         e = _html.escape
         cells, refused = [], []
         for iid, n in wanted:

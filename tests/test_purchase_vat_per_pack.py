@@ -188,12 +188,12 @@ class TestTheButton(PerPackCase):
         self.assertNotIn("line_tax_not_vat_rate", self.errors(d),
                          "with the button closed the refusals are exactly the ones that existed before it")
 
-    def test_the_box_column_is_drawn_only_while_the_button_is_open(self):
+    def test_the_box_tax_is_drawn_only_while_the_button_is_open(self):
         source = APP_JS.read_text(encoding="utf-8")
-        self.assertIn('${CUR.vat_button ? `<td data-label="ضريبة العلبة"', source,
-                      "the per-box column must be behind the button, as entry_settings.py promises")
-        self.assertIn("${CUR.vat_button ? '<th title=\"ضريبة العلبة", source,
-                      "and its header with it")
+        # 23/12: a field of the chosen line's strip, with its word beside it, not a column with a header
+        self.assertIn('${CUR.vat_button ? `<div class="f" data-rest title="ضريبة العلبة', source,
+                      "the per-box field must be behind the button, as entry_settings.py promises")
+        self.assertEqual(source.count('fieldInput(l, "unit_tax_milli"'), 1, "and it is drawn nowhere else")
         self.assertIn("${CUR.vat_button ? '<button type=\"button\" class=\"btn small secondary\" id=\"qaVat\"", source,
                       "quick add's «ضريبة الصنف» belongs to the same switch")
 

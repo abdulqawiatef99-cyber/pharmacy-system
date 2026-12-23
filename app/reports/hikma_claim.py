@@ -333,7 +333,7 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
     """The claim's lines for these invoices. `unpaid(sale_ids)` answers what was paid at the counter for each of
     them (see `_counter_paid`): an invoice settled at the till is left out whole, every other invoice is read
     exactly as before."""
-    from ..sales.service import kept_at, line_fixed, outstanding_value, returns_history
+    from ..sales.service import _rule_as_sold, kept_at, line_fixed, outstanding_value, returns_history
     if not sale_ids:
         return []
     hist = returns_history(db, org, sale_ids, dated=True)
@@ -359,11 +359,13 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
             history = [r for r in events if r["returned_at"] < end]
             value = outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["id"], history, **fx)
             parts = [(kept[a["id"]], a) for a in allocs]
+            priced = _rule_as_sold(allocs, l["discount_bp"], l["line_total"], line_fixed(l))
             for owner, (v, cost, owned) in _by_owner(value, parts).items():
                 if not owned:
                     continue
+                # gross: before the line's discount, as the sale priced it (two strips of a box of three at 10.00 are 6.66, never 6.67)
                 out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
-                            "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
+                            "qty": sum(q for q, _ in owned), "value": v, "gross": priced(owned), "cost": cost,
                             "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
     return out
 
@@ -1004,9 +1006,10 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
 
     rows: dict[tuple, dict] = {}
     for x in _lines(db, org, sales, hi, unpaid):
-        g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "cost": Decimal(0), "no_cost": False})
+        g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
         g["qty"] += x["qty"]
         g["value"] += x["value"]
+        g["gross"] += x["gross"]
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     # The period's invoices as the screen lists them, each with how it was paid and what was paid at the counter, so
@@ -1331,7 +1334,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             "previous_returns": {"rows": back, "value": back_v, "cost": back_c, "due": back_due,
                                  "by_owner": {owner: pv[owner][0] for owner in OWNERS},
                                  "reversed": sorted(in_period)},
-            "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "note", "created_at")} if issued else None,
+            "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "invoices", "note", "created_at")} if issued else None,
             "fingerprint": _fingerprint({"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv,
                                          "total": due, "advance": adv, "invoices": len(sales),
                                          "pharmacy": out["pharmacy"], "hospital": out["hospital"],

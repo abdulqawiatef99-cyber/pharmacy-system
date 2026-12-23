@@ -59,6 +59,12 @@ class TestThePaperSaysWhatItsPageSays(APICase):
         self.assertRegex(day, r"^\d\d/\d\d/\d{4}$")
         self.assertIn(f"بيعت {day}", paper)
 
+    def test_a_count_that_is_no_number_is_one_label(self):
+        size = "&size=60x40"
+        one = self.c.get(f"/labels?items={self.pan}:1{size}")
+        self.assertEqual(one.status_code, 200)
+        self.assertEqual(self.c.get(f"/labels?items={self.pan}:²{size}").text, one.text)       # it answered 500 (issue 293)
+
 
 if __name__ == "__main__":
     import unittest
