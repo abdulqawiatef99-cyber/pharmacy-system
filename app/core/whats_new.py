@@ -25,7 +25,8 @@ _RELEASE = re.compile(r"[0-9a-f]{64}")
 
 def _selected(home: Path, active: str) -> list[tuple[str, str]]:
     """[(release, when)] in the order they were selected, the one running now last. A start that failed put the program
-    back by itself and is no update he had; whatever follows the running release was taken back by hand."""
+    back by itself and is no update he had, nor is one taken back by hand; whatever follows the running release was taken
+    back by a program that did not write it in the log yet."""
     try:
         text = (home / "update-log.jsonl").read_text(encoding="utf-8", errors="replace")
     except OSError:

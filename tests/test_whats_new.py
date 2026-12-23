@@ -8,10 +8,12 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from starlette.testclient import TestClient
 
+import manage
 import release_bootstrap as releases
 from app.core import people, whats_new
 from tests.helpers import DBTestCase
@@ -81,8 +83,19 @@ class TestTheLastUpdates(unittest.TestCase):
     def test_a_release_taken_back_by_hand_is_not_shown(self):
         a = self.pc.update("a", ["سطر أ"])
         self.pc.update("b", ["سطر أ", "سطر ب"])
-        self.pc.run(a)                                                # manage.py update --rollback writes no event
+        self.pc.run(a)                                                # by a release that did not write the event yet
         self.assertEqual([u["release"] for u in self.pc.updates()], [a])
+
+    def test_what_comes_after_a_going_back_by_hand_is_counted_from_the_release_he_went_back_to(self):
+        a = self.pc.update("a", ["سطر أ"])
+        b = self.pc.update("b", ["سطر أ", "سطر ب"])
+        releases.atomic_json(self.pc.home / "active-release.json",
+                             {"protocol": 1, "active": {"id": b}, "previous": {"id": a}, "pending": False})
+        with mock.patch("app.core.smart_update.verify_selected_release"), mock.patch.object(releases, "verify_release"):
+            manage.cmd_update(SimpleNamespace(rollback=True, from_zip=None, check=False), SimpleNamespace(data_dir=self.pc.data))
+        self.assertEqual([u["release"] for u in self.pc.updates()], [a])
+        c = self.pc.update("c", ["سطر أ", "سطر ب", "سطر ج"])
+        self.assertEqual([(u["release"], u["lines"]) for u in self.pc.updates()], [(c, ["سطر ب", "سطر ج"]), (a, ["سطر أ"])])
 
     def test_a_list_that_is_gone_or_damaged_never_makes_every_line_look_new(self):
         a = self.pc.update("a", ["سطر أ"])
