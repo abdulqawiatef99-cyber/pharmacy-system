@@ -3,10 +3,11 @@ from app.core import notify, people
 from app.core.errors import Conflict, Forbidden, ValidationFailed
 from app.sales import attachments as att
 from app.sales.service import local_today
+from tests.fixtures.pictures import picture
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+PNG = picture()
 PW = "Staff-Pass-2026"
 
 

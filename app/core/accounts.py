@@ -43,7 +43,7 @@ def create_organization(db: Database, *, name: str, org_type: str = "pharmacy",
                         branch_name: str = "الفرع الرئيسي", owner_username: str,
                         owner_full_name: str, owner_password: str) -> dict:
     """Bootstrap a tenant: org + main branch + default roles + owner user."""
-    problems = security.check_password_policy(owner_password)
+    problems = security.check_password_policy(owner_password, owner_username)
     if problems:
         raise ValidationFailed("؛ ".join(problems))
     with db.transaction():
@@ -87,7 +87,7 @@ def _insert_user(db: Database, username: str, full_name: str, password: str) -> 
 def add_user(db: Database, ctx: Context, *, username: str, full_name: str, password: str,
              role_code: str, branch_id: str | None = None) -> str:
     ctx.require("users.manage")
-    problems = security.check_password_policy(password)
+    problems = security.check_password_policy(password, username)
     if problems:
         raise ValidationFailed("؛ ".join(problems))
     with db.transaction():
@@ -261,7 +261,7 @@ def change_password(db: Database, ctx: Context, old: str, new: str, *, keep_toke
     user = db.one("SELECT * FROM users WHERE id=?", (ctx.user_id,))
     if not security.verify_password(old, user["password_hash"]):
         raise ValidationFailed(msg("auth.current_password_wrong_full"))
-    problems = security.check_password_policy(new)
+    problems = security.check_password_policy(new, user["username"])
     if problems:
         raise ValidationFailed("؛ ".join(problems))
     with db.transaction():
