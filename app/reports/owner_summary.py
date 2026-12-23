@@ -88,7 +88,7 @@ def day_totals(db: Database, ctx: Context, day=None, branch_id: str | None = Non
 
 def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
     ctx.require("cash.see_expected")
-    from ..sales.cash import CashDrawer
+    from ..sales.cash import CashDrawer, difference_word
     r = CashDrawer(db).report(ctx, shift_id)
     if r["status"] != "closed":
         raise Conflict("الملخص بيطلع بعد قفل الشيفت", code="shift_open")
@@ -117,7 +117,7 @@ def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
         f"المرتجع: {_egp(r['returns_total'])} ج ({r['returns_count']}) · الملغي: {r['voided_count']} فاتورة",
         f"الخصومات: {_egp(r['discount_total'])} ج",
         f"المتوقع في الخزينة: {_egp(r['expected_cash'])} ج · المعدود: {_egp(r['counted_cash'])} ج · "
-        + ("مطابق" if not diff else f"{'عجز' if diff < 0 else 'زيادة'} {_egp(abs(diff))} ج"),
+        + difference_word(diff) + (f" {_egp(abs(diff))} ج" if diff else ""),
     ]
     shift = db.one("SELECT * FROM cash_shifts WHERE id=? AND org_id=?", (shift_id, ctx.org_id))
     voids = [{"sale_id": v["id"], "sale_no": v["sale_no"], "amount": v["total"], "cash": v["paid_cash"],

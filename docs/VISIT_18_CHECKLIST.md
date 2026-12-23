@@ -164,7 +164,7 @@ The trial ran on the test setup in use that day. The steps and results below pre
 | T2 | Hands rows 1–4 were done by hand (printer chosen and saved, test page, drawer) | Owner | As the list says; a missing device was written down, not a failure of the program |
 | T3 | The script's «قبل اليوم» ran (the two trial items), then hands row 5 (a barcode on «صنف تجربة أ»), then steps 1–11, with hands rows 6–11 inside steps 3, 4, 5 and 7 | Owner | Each «المفروض تشوف» cell |
 | T4 | `(await visit.day19()).md` was taken before step 12 | Claude | Every row PASS (no `D-close` row yet) |
-| T5 | Script step 12 was counted (170.50 with a note) and hands row 12 was done | Owner | «عجز» 0.16; shift report printed |
+| T5 | Script step 12 was counted (170.50 with a note) and hands row 12 was done | Owner | «قروش ناقصة» 0.16; shift report printed |
 | T6 | `(await visit.day19()).md` again | Claude | Every row PASS, `D-close` included |
 | T7 | Optional that day: the recall check under «بعد المطابقة» in the script was run | Owner | «منشور سحب مؤكد لا تُباع» |
 Not on this day: `visit.flows()`, `visit.print("sale")` (they add sales and break T4/T6). A row that fails: photo, stop
