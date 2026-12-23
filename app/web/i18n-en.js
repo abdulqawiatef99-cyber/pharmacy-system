@@ -522,7 +522,6 @@ window.I18N_EN = {
 "مرتجعات": "Returns",
 "مشتريات": "Purchases",
 "من إي ستوك": "From E-Stock",
-"إي ستوك 0": "E-Stock 0",
 "مفيش تاريخ إي ستوك في البرنامج ده (النقل ماتعملش).": "There is no E-Stock history in this program (the move was not done).",
 "مش مسموح لك تشوف الفواتير القديمة.": "You are not allowed to see the old invoices.",
 "الفواتير دي لعميل أو مورد واحد": "These invoices are for one customer or supplier",
