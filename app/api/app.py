@@ -1740,7 +1740,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..catalog import merge_items
         ctx = await run_in_threadpool(ctx_of, req)
         if run := req.path_params.get("run"):
-            return J(await run_in_threadpool(merge_items.undo, db, ctx, run))
+            return J(await run_in_threadpool(merge_items.bring if req.url.path.endswith("/bring") else merge_items.undo, db, ctx, run))
         if req.method == "GET":
             other = req.query_params.get("with")
             return J(await run_in_threadpool(merge_items.look, db, ctx, req.path_params["id"], other) if other else
@@ -5786,6 +5786,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/reports/item-health", item_health_api),
         Route("/api/items/{id}/merge", item_merge, methods=["GET", "POST"]),
         Route("/api/item-merges/{run}/undo", item_merge, methods=["POST"]),
+        Route("/api/item-merges/{run}/bring", item_merge, methods=["POST"]),
         Route("/api/settings/item-merge", item_merge_setting, methods=["GET", "PUT"]),
         Route("/api/reports/distribution", distribution_report),
         Route("/api/reports/distribution.xlsx", distribution_xlsx),

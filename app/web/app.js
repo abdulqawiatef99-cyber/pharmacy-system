@@ -4369,7 +4369,8 @@ function mergePanel(id, c, box) {
   const here = c.merged_here || [];
   if (!box || !(c.may_merge || here.length)) return;
   box.innerHTML = `<section class="panel"><h2>الصنف ده متسجل مرتين؟</h2>
-    ${here.map((m) => `<div class="row mt"><span>اتدمج فيه</span><b>${bidi(m.name)}</b>${m.code ? `<span class="chip">كود ${esc(m.code)}</span>` : ""}<span class="muted">${esc(dayDmy(m.at))}</span><button type="button" class="btn small secondary" data-unmerge="${esc(m.id)}">رجّع الدمج</button></div>`).join("")}
+    ${here.map((m) => `<div class="row mt"><span>اتدمج فيه</span><b>${bidi(m.name)}</b>${m.code ? `<span class="chip">كود ${esc(m.code)}</span>` : ""}<span class="muted">${esc(dayDmy(m.at))}</span><button type="button" class="btn small secondary" data-unmerge="${esc(m.id)}">رجّع الدمج</button>
+      ${m.returned > 0 ? `<span class="t-warn">⚠ رجع ${m.returned} وحدة على البطاقة القديمة من مرتجع</span><button type="button" class="btn small" data-bring="${esc(m.id)}">هاتهم هنا</button>` : ""}</div>`).join("")}
     ${c.may_merge ? `<p class="muted">الصنف اللي فاتحه هو اللي هيفضل. رصيد التاني وباركوداته وأكواده بييجوا عليه، وفواتيره القديمة بتفضل زي ما هي.</p>
       <label class="f">اكتب اسم أو كود الصنف التاني <input id="mgQ" autocomplete="off"></label><div id="mgList" class="row mt"></div><div id="mgLook"></div>` : ""}</section>`;
   box.querySelectorAll("[data-unmerge]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
@@ -4378,6 +4379,9 @@ function mergePanel(id, c, box) {
       toast(r.stayed ? `✓ رجعوا صنفين. ${r.stayed} وحدة اتباعت بعد الدمج فضلت على الصنف ده` : "✓ رجعوا صنفين زي ما كانوا");
       viewItem(id);
     } catch (er) { toast(er.message, true); }
+  })));
+  box.querySelectorAll("[data-bring]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
+    try { const r = await api(`/api/item-merges/${b.dataset.bring}/bring`, { method: "POST", body: {} }); toast(`✓ اتنقل ${r.units} وحدة`); viewItem(id); } catch (er) { toast(er.message, true); }
   })));
   if (!c.may_merge) return;
   let wait, asked = 0;

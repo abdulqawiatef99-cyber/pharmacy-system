@@ -212,15 +212,29 @@ def _lot_on_kept(db: Database, ctx: Context, kept, gone, lot) -> str | None:
 
 
 def _move(db: Database, ctx: Context, run: str, src: str, dst: str, branch: str, src_lot: str, dst_lot: str, qty: int, cost: str | None) -> None:
+    """Units of one lot from one card to the other, at their cost: each card's average is weighed again, so the shelf is worth the same."""
     from ..inventory import service as inv
+    cost = Decimal(cost) if cost is not None else None
     for item, lot, delta, kind in ((src, src_lot, -qty, "transfer_out"), (dst, dst_lot, qty, "transfer_in")):
-        inv.post_movement(db, ctx, item_id=item, qty_delta=delta, movement_type=kind, batch_id=lot or None, unit_cost=Decimal(cost) if cost is not None else None,
-                          ref_type=REF, ref_id=run, branch_id=branch, note="دمج صنفين")
+        held = inv._item_qty(db, ctx.org_id, branch, item)
+        inv.post_movement(db, ctx, item_id=item, qty_delta=delta, movement_type=kind, batch_id=lot or None, unit_cost=cost, ref_type=REF, ref_id=run, branch_id=branch, note="دمج صنفين")
+        if cost is not None:
+            inv._update_avg_cost(db, ctx.org_id, branch, item, held, delta, cost)
+
+
+def _bring(db: Database, ctx: Context, run: str, kept, gone, lots: list) -> list:
+    """The gone card's units onto the kept one, lot by lot; what undo needs to take them back."""
+    done = []
+    for lot in lots:
+        c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?", (ctx.org_id, lot["branch_id"], gone["id"]))
+        done.append([lot["branch_id"], lot["batch_key"], _lot_on_kept(db, ctx, kept, gone, lot) or "", lot["qty"], c["avg_cost"] if c else None])
+        _move(db, ctx, run, gone["id"], kept["id"], *done[-1])
+    return done
 
 
 def merge(db: Database, ctx: Context, kept_id, gone_id, units) -> dict:
     """`units`: what the screen said would move; another number means the shelf changed since, and he looks again."""
-    run, moved = new_id(), {"lots": [], "names": []}
+    run, moved = new_id(), {"names": []}
     with db.transaction():
         seen = look(db, ctx, kept_id, gone_id)
         kept, gone = _item(db, ctx, kept_id), _item(db, ctx, gone_id)
@@ -228,11 +242,7 @@ def merge(db: Database, ctx: Context, kept_id, gone_id, units) -> dict:
             raise Conflict("مايتدمجوش: " + "، و".join(seen["why_not"]), code="merge_refused")
         if units != seen["units"]:
             raise Conflict("الرصيد اتغيّر من ساعة ما ظهر. بص على الصنفين تاني", code="merge_changed")
-        for lot in _lots(db, ctx.org_id, gone["id"]):
-            c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?", (ctx.org_id, lot["branch_id"], gone["id"]))
-            line = [lot["branch_id"], lot["batch_key"], _lot_on_kept(db, ctx, kept, gone, lot) or "", lot["qty"], c["avg_cost"] if c else None]
-            _move(db, ctx, run, gone["id"], kept["id"], *line)
-            moved["lots"].append(line)
+        moved["lots"] = _bring(db, ctx, run, kept, gone, _lots(db, ctx.org_id, gone["id"]))
         for table, key in POINTERS:
             rows = db.all(f"SELECT {', '.join(key)} FROM {table} WHERE org_id=? AND item_id=?"
                           + (" AND customer_id NOT IN (SELECT customer_id FROM customer_refills WHERE item_id=?)" if table == "customer_refills" else ""),
@@ -260,14 +270,19 @@ def _point(db: Database, org_id: str, table: str, key: tuple, rows: list, was: s
         db.execute(f"UPDATE {table} SET item_id=? WHERE org_id=? AND item_id=? AND " + " AND ".join(f"{k}=?" for k in key), (now, org_id, was, *r))
 
 
-def undo(db: Database, ctx: Context, run) -> dict:
-    """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed. The switch does not
-    hold it back: a merge that was done can always be undone."""
+def _live(db: Database, ctx: Context, run):
     for right in RIGHTS:
         ctx.require(right)
     m = db.one("SELECT * FROM item_merges WHERE id=? AND org_id=? AND undone_at IS NULL", (run, ctx.org_id)) if isinstance(run, str) else None
     if not m:
         raise NotFound("الدمج ده مش موجود أو رجع قبل كده", code="merge_gone")
+    return m
+
+
+def undo(db: Database, ctx: Context, run) -> dict:
+    """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed. The switch does not
+    hold it back: a merge that was done can always be undone."""
+    m = _live(db, ctx, run)
     from ..inventory import service as inv
     kept, gone, back, units = m["kept_id"], m["gone_id"], 0, 0
     with db.transaction():
@@ -290,30 +305,31 @@ def undo(db: Database, ctx: Context, run) -> dict:
     return {"units": back, "stayed": units - back}
 
 
-def arrived(db: Database, ctx: Context, item_id: str, branch: str, lot: str | None, qty: int, cost: Decimal | None) -> None:
-    """Units that came to a card that went (an old sale returned): they go on to the card that stayed, in the same transaction."""
-    m = db.one("SELECT * FROM item_merges WHERE org_id=? AND gone_id=? AND undone_at IS NULL", (ctx.org_id, item_id)) if _table(db) else None
-    if not m:
-        return
-    if qty < 0:
-        name = db.one("SELECT coalesce(name_ar, name_en) n FROM items WHERE id=?", (m["kept_id"],))["n"]
-        raise Conflict(f"الصنف ده اتدمج في «{name}» ورصيده بقى عليه. رجّع الدمج الأول، أو اعمل الحركة من الصنف التاني", code="merged_item")
-    kept, gone = _item(db, ctx, m["kept_id"]), _item(db, ctx, item_id)
-    b = next(r for r in _lots(db, ctx.org_id, item_id) if r["branch_id"] == branch and r["batch_key"] == (lot or ""))
-    line = [branch, lot or "", _lot_on_kept(db, ctx, kept, gone, b) or "", qty, str(cost) if cost is not None else None]
-    _move(db, ctx, m["id"], gone["id"], kept["id"], *line)
-    moved = json.loads(m["moved"])
-    moved["lots"].append(line)
-    db.execute("UPDATE item_merges SET moved=? WHERE id=?", (json.dumps(moved), m["id"]))
+def bring(db: Database, ctx: Context, run) -> dict:
+    """An old sale returned after the merge puts its units on the card it was made on. This brings them to the card that stayed."""
+    m = _live(db, ctx, run)
+    with db.transaction():
+        kept, gone = _item(db, ctx, m["kept_id"]), _item(db, ctx, m["gone_id"])
+        lots = [r for r in _lots(db, ctx.org_id, gone["id"]) if r["qty"] > 0]
+        if not lots:
+            raise Conflict("مفيش رصيد على البطاقة القديمة", code="merge_changed")
+        moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (m["id"],))["moved"])
+        moved["lots"] += _bring(db, ctx, m["id"], kept, gone, lots)
+        db.execute("UPDATE item_merges SET moved=? WHERE id=?", (json.dumps(moved), m["id"]))
+        units = sum(r["qty"] for r in lots)
+        audit.record(db, ctx, "item.merge", "item", gone["id"], after={"merge": m["id"], "into": kept["id"], "units": units})
+    return {"units": units}
 
 
 def of_card(db: Database, ctx: Context, item_id: str) -> dict:
-    """What a card shows: the card it went into, or the cards that came into it, and whether another may."""
+    """What a card shows: the card it went into, or the cards that came into it (and units an old sale's return left there), and
+    whether another may."""
     if not _table(db):
         return {}
     name = "coalesce(i.name_ar, i.name_en) name, i.code"
     into = db.one(f"SELECT m.id, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.kept_id WHERE m.org_id=? AND m.gone_id=? AND m.undone_at IS NULL", (ctx.org_id, item_id))
     may = all(ctx.can(r) for r in RIGHTS)
-    here = db.all(f"SELECT m.id, m.created_at at, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.gone_id"
+    here = db.all(f"SELECT m.id, m.created_at at, i.id item_id, {name}, (SELECT coalesce(sum(qty),0) FROM stock_balances b WHERE b.org_id=m.org_id AND b.item_id=m.gone_id) returned"
+                  " FROM item_merges m JOIN items i ON i.id=m.gone_id"
                   " WHERE m.org_id=? AND m.kept_id=? AND m.undone_at IS NULL ORDER BY m.rowid DESC", (ctx.org_id, item_id)) if may else []
     return {"merged_into": dict(into) if into else None, "merged_here": [dict(r) for r in here], "may_merge": may and on(db, ctx.org_id)}

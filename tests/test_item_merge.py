@@ -155,21 +155,33 @@ class TestTheWayBack(Two):
         self.assertEqual((sum(self.lots(self.kept).values()), sum(self.lots(self.gone).values())), (0, 6))
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
 
-    def test_an_old_sale_returned_goes_on_to_the_card_that_stayed(self):
+    def test_an_old_sale_returned_comes_to_the_card_that_stayed_with_one_press(self):
         old = self.sell(self.gone, 2)
         run = self.merge()["merge"]
-        s = Sales(self.db)
-        s.return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
-        self.assertEqual((sum(self.lots(self.kept).values()), self.lots(self.gone)), (19, {}))
-        self.assertEqual(self.db.one("SELECT sum(qty_delta) n FROM stock_movements WHERE item_id=? AND movement_type='sale_return'", (self.gone,))["n"], 2)
+        here = lambda: [m["returned"] for m in card(self.db, self.ctx, self.kept)["merged_here"]]      # noqa: E731
+        self.assertEqual(here(), [0])
+        with self.assertRaises(Conflict):
+            mg.bring(self.db, self.ctx, run)                                             # nothing there
+        Sales(self.db).return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
+        self.assertEqual((here(), sum(self.lots(self.kept).values()), sum(self.lots(self.gone).values())), ([2], 17, 2))      # seen on the card that stayed
+        value = self.cost(self.kept) * 17 + self.cost(self.gone) * 2
+        self.assertEqual((mg.bring(self.db, self.ctx, run), here(), sum(self.lots(self.kept).values()), self.lots(self.gone)), ({"units": 2}, [0], 19, {}))
+        self.assertAlmostEqual(self.cost(self.kept) * 19, value, delta=Decimal("0.0001"))
         self.assertEqual((mg.undo(self.db, self.ctx, run), sum(self.lots(self.gone).values()), sum(self.lots(self.kept).values())), ({"units": 9, "stayed": 0}, 9, 10))
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+
+    def test_a_return_and_then_the_way_back(self):
+        old = self.sell(self.gone, 2)
+        run = self.merge()["merge"]
+        Sales(self.db).return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
+        mg.undo(self.db, self.ctx, run)                                                  # not brought: it is on its own card already
+        self.assertEqual((sum(self.lots(self.gone).values()), sum(self.lots(self.kept).values())), (9, 10))
 
     def test_the_card_that_went_is_left_alone(self):
         self.merge()
         with self.assertRaises(Conflict) as e, self.db.transaction():
             inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=-1, batch_id=self.b1, movement_type="purchase_reversal", unit_cost=Decimal(18))
-        self.assertEqual(e.exception.code, "merged_item")
+        self.assertEqual(e.exception.code, "insufficient_stock")                         # its units are on the other card
         with self.assertRaises(Conflict) as e:
             cat.update_item(self.db, self.ctx, self.gone, {"status": "active"})
         self.assertEqual(e.exception.code, "merged_item")
@@ -258,13 +270,13 @@ class TestWhatStopsIt(Two):
         self.assertEqual(e.exception.code, "merge_changed")
         for gone in mg.RIGHTS:
             weak = replace(self.ctx, permissions=self.ctx.permissions - {gone})
-            for do in (lambda: mg.look(self.db, weak, self.kept, self.gone), lambda: mg.merge(self.db, weak, self.kept, self.gone, 9), lambda: mg.undo(self.db, weak, "x")):
+            for do in (lambda: mg.look(self.db, weak, self.kept, self.gone), lambda: mg.merge(self.db, weak, self.kept, self.gone, 9), lambda: mg.undo(self.db, weak, "x"), lambda: mg.bring(self.db, weak, "x")):
                 with self.assertRaises(Forbidden):
                     do()
         other = self.second_tenant()[1]
         mg.set_on(self.db, other, {"on": True})
         run = self.merge()["merge"]
-        for do in (lambda: mg.look(self.db, other, self.kept, self.gone), lambda: mg.undo(self.db, other, run), lambda: mg.look(self.db, self.ctx, self.kept, None)):
+        for do in (lambda: mg.look(self.db, other, self.kept, self.gone), lambda: mg.undo(self.db, other, run), lambda: mg.bring(self.db, other, run), lambda: mg.look(self.db, self.ctx, self.kept, None)):
             with self.assertRaises(NotFound):
                 do()
         mg.undo(self.db, self.ctx, run)
@@ -352,7 +364,8 @@ class TestTheScreen(Two):
         self.assertEqual((seen["units"], seen["why_not"], seen["barcodes"]), (9, [], 1))
         for body, code in (({"gone": self.gone, "units": 1}, 409), ({"gone": "x", "units": 9}, 404), ({"gone": {"a": 1}}, 404), ([], 422), ({"gone": self.gone, "units": 9}, 200)):
             self.assertEqual(self.c.post(f"/api/items/{self.kept}/merge", json=body, headers=H).status_code, code, body)
-        self.assertEqual(self.c.post("/api/item-merges/x/undo", json={}, headers=H).status_code, 404)
+        for way in ("undo", "bring"):
+            self.assertEqual(self.c.post(f"/api/item-merges/x/{way}", json={}, headers=H).status_code, 404)
 
 
 if __name__ == "__main__":
