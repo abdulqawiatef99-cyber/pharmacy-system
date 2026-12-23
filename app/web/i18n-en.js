@@ -3672,6 +3672,8 @@ window.I18N_EN = {
 "تعديل الكمية": "Change the quantity",
 "اختر الصنف الذي تريد إزالته بالسهمين ↑ ↓ ثم اضغط Delete": "Choose the item to take out with ↑ ↓, then press Delete",
 "منتهية الصلاحية لا تُباع": "expired, not for sale",
+"الصنف الذي كتبته ليس منه ما يُباع الآن.": "Nothing of the item you typed can be sold now.",
+"لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس": "To sell another item of the answers, choose it with ↓ or with the mouse",
 "أُرسل الإيصال للطابعة": "Receipt sent to the printer",
 "أُرسل أمر فتح الدرج": "Drawer open command sent",
 "⚠ الإيصال لم يُطبع مباشرة": "⚠ The receipt was not printed directly",

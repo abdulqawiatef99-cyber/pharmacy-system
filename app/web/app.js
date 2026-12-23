@@ -10373,7 +10373,8 @@ function drawPos(tabs) {
     if (q.value.trim()) search(false, true).catch(() => {});
     q.focus();
   });
-  let res = [], liveSeq = 0, liveT = null;
+  const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
+  let res = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
   let pick = -1, walked = false;
@@ -10406,12 +10407,12 @@ function drawPos(tabs) {
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
-    res = found.items;
+    res = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const hasPack = (r) => !isSuspended(r) && (r.is_service || r.available_qty >= r.pack_size);
     const hasUnit = (r) => !isSuspended(r) && r.pack_size > 1 && !r.is_service && r.available_qty > 0;
-    const onEnter = res.findIndex((r) => hasPack(r) || hasUnit(r));      // the row the second Enter adds
+    const onEnter = found.gone ? -1 : res.findIndex((r) => hasPack(r) || hasUnit(r));      // the row the second Enter adds
     const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
@@ -10425,6 +10426,7 @@ function drawPos(tabs) {
       ? (found.hint.kind === "gs1"
         ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>`
         : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint))
+      + (found.gone ? `<p class="badge b-warn">⚠ <span>الصنف الذي كتبته ليس منه ما يُباع الآن.</span> <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span></p>` : "")
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
         <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.expired_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.expired_qty, r))} <span>منتهية الصلاحية لا تُباع</span></span>` : ""}${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
         <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)
@@ -10454,7 +10456,7 @@ function drawPos(tabs) {
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
   };
   q.addEventListener("input", () => {
-    clearTimeout(liveT);
+    clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++;                                                          // any suggestion still on its way is for other text
     const v = q.value.trim();
     if (v.length < 2 || /^\d+$/.test(v)) {                             // digits: a barcode scanner's Enter follows
@@ -10464,11 +10466,18 @@ function drawPos(tabs) {
   });
   let lastEnter = -Infinity;
   q.addEventListener("keydown", (e) => {
+    if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; }
+    if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
+      e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input", { bubbles: true })); return;
+    }
     if (e.key !== "Enter" || e.ctrlKey) return;          // Ctrl+Enter is a sale-screen key (U2-19), not a search
     e.preventDefault();
+    // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
+    // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
+    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && q.value.trim() !== burst && q.value.trim().endsWith(burst)) q.value = burst;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     clearTimeout(liveT); liveSeq++;
-    const first = $(`#posRes [data-add="${pick}"]`) || $("#posRes [data-add]");
+    const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && (walked || (!/^\d{3,5}$/.test(q.value.trim()) && q.value.trim() === q.dataset.searched))) {
       const r = res[+first.dataset.add];
