@@ -60,6 +60,24 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   // the time limit passes while a frame is still being read, and that reading then fails
   use(async () => { await sleep(60); throw new Error("late"); }, { moduleUrl: "file:///nowhere/missing.js" });
   out.failsLate = await run({ timeoutMs: 20 }, 250);
+  // one box after another (owner 23/12/2026): what each frame shows, one frame each 5 ms
+  const at = (rawValue, format = "ean_13", x = 4) => ({ rawValue, format, cornerPoints: [{ x, y: 4 }] });
+  const A = at("6223001234567"), B = at("6223007654321"), GS1 = at("010622300123456717290331" + "10B1", "data_matrix");
+  const many = { many: true, againMs: 60, timeoutMs: 150 };
+  use((n) => (n <= 30 ? [A] : []));                          // held for 30 frames: one box
+  out.held = await run(many, 400);
+  let left = 0;                                              // taken away for 90 ms, then shown again: two boxes
+  use((n) => { if (n <= 5) { left = Date.now(); return [A]; } const t = Date.now() - left; return t > 90 && t < 120 ? [A] : []; });
+  out.twice = await run({ ...many, timeoutMs: 300 }, 900);
+  use((n) => (n <= 5 ? [A] : n <= 10 ? [GS1, A] : n <= 15 ? [GS1] : n <= 20 ? [B] : []));     // the two codes of one box, then another
+  out.sameBox = await run(many, 400);
+  use((n) => (n % 2 ? [at("1111111111116"), at("2222222222222", "ean_13", 0)] : [at("1111111111116", "ean_13", 0), at("2222222222222")]));
+  out.shaking = await run(many, 60, async (w) => { await sleep(60); w.stop(); });      // two boxes in sight, the middle moves between them
+  use((n) => (n <= 12 ? [A] : [B]));                         // the reading begins again with the box of before still in his hand
+  out.stillHeld = await run({ ...many, held: GS1.rawValue }, 200);
+  use(() => [A, GS1]);
+  out.square = await run({ timeoutMs: 200 }, 60);
+  out.boxOf = ["6223001234567", "(01)06223001234567(17)290331", "]d20106223001234567", "0106223001234567", "ITEM-12", ""].map(PharmBarcode.boxOf);
   console.log(JSON.stringify(out));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -101,6 +119,26 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
 
     def test_a_code_read_after_the_camera_was_closed_is_dropped(self):
         self.ended("closedMidFrame", [])
+
+    def test_a_box_held_before_the_camera_is_one_box(self):
+        self.assertEqual(self.out["held"]["calls"][0], ["code", "6223001234567", "ean_13"])
+        self.assertEqual([c[0] for c in self.out["held"]["calls"]], ["code", "unreadable"], "one box, then the time limit")
+
+    def test_the_same_code_after_the_box_was_taken_away_is_a_second_box(self):
+        self.assertEqual([c[0] for c in self.out["twice"]["calls"]], ["code", "code", "unreadable"])
+
+    def test_the_two_codes_of_one_box_are_one_box(self):
+        self.assertEqual([c[1] for c in self.out["sameBox"]["calls"] if c[0] == "code"], ["6223001234567", "6223007654321"])
+        self.assertEqual(self.out["boxOf"], ["6223001234567"] * 4 + ["ITEM-12", ""])
+
+    def test_two_boxes_in_sight_are_taken_once_each_when_the_hand_shakes(self):
+        self.assertLessEqual(len(self.out["shaking"]["calls"]), 2, self.out["shaking"])
+
+    def test_the_box_of_before_is_not_a_new_one_when_the_reading_begins_again(self):
+        self.assertEqual([c[1] for c in self.out["stillHeld"]["calls"] if c[0] == "code"], ["6223007654321"])
+
+    def test_of_the_two_codes_of_a_box_the_square_one_is_taken(self):
+        self.assertEqual(self.out["square"]["calls"][0][2], "data_matrix")
 
 
 if __name__ == "__main__":
