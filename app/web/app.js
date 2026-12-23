@@ -656,6 +656,27 @@ function takeCameraCode(code, format, onCode) {
   onCode(v);
   return true;
 }
+// On a phone a table whose buttons, boxes or marks stand outside the glass is read as cards, each cell with the name of its
+// column (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift, the quantity of a return were beside the
+// screen and nothing said so). A table that fits stays a table, and the printed paper is never touched (app.css .cards).
+const PHONE = matchMedia("(max-width: 700px)");
+const OWN_PHONE_SHAPE = ".cart, .cards, .phone-rows, .perms, .prSoldT, .lines table, .cnt-list table, table table";
+function tableCards() {
+  if (!PHONE.matches) return;
+  const name = (cells) => { for (const td of cells) { const th = td.closest("table").tHead.rows[0].cells[td.cellIndex];
+    if (td.colSpan === 1 && td.dataset.label === undefined) { const t = (th?.textContent || "").trim(); td.dataset.label = (I18N.on && trString(t)) || t; } } };
+  for (const t of app.querySelectorAll("table.cards")) name(t.querySelectorAll("tbody td:not([data-label])"));       // rows drawn since
+  for (const t of app.querySelectorAll("table")) {
+    if (t.matches(OWN_PHONE_SHAPE) || t.tHead?.rows.length !== 1 || [...t.tHead.rows[0].cells].some((c) => c.colSpan > 1)) continue;
+    const out = [...t.querySelectorAll("tbody :is(button, .btn, input, select, .badge)")].some((el) => {
+      const r = el.getBoundingClientRect(); return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1); });
+    if (out) { t.classList.add("cards"); name(t.querySelectorAll("tbody td")); }
+  }
+}
+let cardsWait = 0;
+const cardsSoon = () => { if (PHONE.matches && !cardsWait) cardsWait = requestAnimationFrame(() => { cardsWait = 0; tableCards(); }); };
+new MutationObserver(cardsSoon).observe(app, { childList: true, subtree: true });
+PHONE.addEventListener("change", cardsSoon);
 const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-info search-hint">القسم: <bdi>${esc(h.section)}</bdi></p>`
   : h.kind === "section_unknown" ? `<p class="badge b-warn search-hint">⚠ مفيش قسم بالاسم ده. اكتب # وبعدها اسم القسم.</p>`
@@ -3329,8 +3350,10 @@ function bindQuickAdd() {
     const button = $("#qaLastDisc", picker), request = ++lastDiscSeq, supplier = CUR?.invoice.supplier_id || null;
     lastDiscSupplier = supplier;
     button.hidden = true; delete button.dataset.bp;
-    if (!it || !supplier) return;
-    const last = (await api(`/api/purchases/${picker.dataset.invoice}/last-discount?item=${encodeURIComponent(it.id)}`).catch(() => null))?.last;
+    // a question the program asks by itself never opens the approval box (release 41: an assistant met it at every item, and
+    // the quantity he typed went into it as the owner's PIN); whoever may not see costs is not offered a discount
+    if (!it || !supplier || !ME.permissions.includes("costs.read")) return;
+    const last = (await api(`/api/purchases/${picker.dataset.invoice}/last-discount?item=${encodeURIComponent(it.id)}`, { quiet403: true }).catch(() => null))?.last;
     // an answer for another item or for the supplier the invoice had before is dropped (Codex P2 on #585)
     if (request !== lastDiscSeq || !button.isConnected || item?.id !== it.id || !last
       || (CUR?.invoice.supplier_id || null) !== supplier) return;
@@ -3452,7 +3475,7 @@ function bindQuickAdd() {
     timer = setTimeout(() => runSearch(false), 250);
   });
   // a phone: the box he types a name in goes up under the bar, and its answers open right under it, over the keyboard
-  q.addEventListener("focus", () => { if (matchMedia("(max-width: 700px)").matches) picker.scrollIntoView({ block: "start" }); });
+  q.addEventListener("focus", () => { if (PHONE.matches) picker.scrollIntoView({ block: "start" }); });
   picker.addEventListener("purchase-scan", ({ detail }) => {
     q.focus();
     q.value = detail;

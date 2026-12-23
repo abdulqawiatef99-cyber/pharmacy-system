@@ -1022,6 +1022,23 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media screen and (max-width: 600px) {
   body:has(.pos.invoice-workspace) #toast, body:has(.purchase-workspace) #toast { inset-block: calc(var(--dhikr-h, 0px) + 6px) auto; }
 }
+/* a table read as cards (app.js tableCards): what decides first (the mark), then the figures by twos, each with the name of
+   its column, and what is pressed or typed on a row of its own. The rights of one person: the right and his own answer;
+   the four roles' columns are for a wide screen */
+@media screen and (max-width: 700px) {
+  #app table.cards, #app table.cards tbody { display: block; }
+  #app table.cards thead { display: none; }
+  #app table.cards tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
+  #app table.cards tbody tr:nth-child(even) { background: var(--zebra); }
+  #app table.cards tbody tr:nth-child(even) > td { background: none; }
+  #app table.cards td { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; text-align: start; overflow-wrap: anywhere; }
+  #app table.cards td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; }
+  #app table.cards td:has(.badge) { order: -1; }
+  #app table.cards td:is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #app table.cards td:empty { display: none; }
+  #app table.cards :is(button, .btn, input:not([type=checkbox], [type=radio]), select) { min-block-size: 44px; }
+  #app table.perms :is(th, td):nth-child(n + 2):nth-child(-n + 5):not([colspan]) { display: none; }
+}
 @media screen and (max-width: 700px) and (pointer: coarse) { #posDone kbd, #tabNew kbd { display: none; } }      /* no such keys under a thumb */
 
 /* ---------------------------------------------------------------- الجرد في الموبايل (390px)
