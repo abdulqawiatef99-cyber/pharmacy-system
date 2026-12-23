@@ -3028,7 +3028,9 @@ function drawRows(body, rows, made = () => {}) {
   return fresh.map((r) => r.tr);
 }
 
-function renderInvoice(keepPicker = true) {
+// `line`: one line of the open invoice was saved. The header, the supplier's file, the lists and the other lines stay on the
+// page as they are; everything else (a header saved, a refusal, another invoice) draws the whole screen from what is stored
+function renderInvoice(keepPicker = true, line = false) {
   const { invoice: inv, lines, issues } = CUR;
   const draft = inv.status === "draft";
   const picker = $("#qa");
@@ -3047,9 +3049,8 @@ function renderInvoice(keepPicker = true) {
   const totalErr = issues.some((i) => i.code === "total_mismatch" && !i.acknowledged);
   const restoreLines = keepInvoiceScroll(`.invoice-lines[data-invoice="${CSS.escape(inv.id)}"]`);
   const restoreSummary = keepInvoiceScroll(`.purchase-summary[data-invoice="${CSS.escape(inv.id)}"] .invoice-side-scroll`);
-  app.innerHTML = `
-  <div class="invoice-workspace purchase-workspace">
-  <div class="invoice-main">
+  const paper = diff == null ? "" : diff === 0 ? `<small class="badge b-ok">✓ مطابق تمامًا</small>` : `<small class="badge ${totalErr ? "b-err" : "b-warn"}">الفرق ${money(Math.abs(diff))} ج</small>`;
+  const head = (note) => `
   <nav class="tabs" id="pTabs" aria-label="فواتير الشراء المفتوحة"></nav>
   <section class="panel purchase-header">
     <div class="row between">
@@ -3066,7 +3067,7 @@ function renderInvoice(keepPicker = true) {
       <label class="f">تاريخ الإدخال على السيستم <input id="pinEntered" value="${esc(cairoWhen(inv.created_at))}" readonly disabled></label>
       ${inv.approved_at ? `<label class="f">تاريخ الاعتماد <input id="pinApproved" value="${esc(cairoWhen(inv.approved_at))}" readonly disabled></label>` : ""}
       <label class="f">إجمالي فاتورة المورد (من الورقة) (ج) <input data-h="declared_total" aria-describedby="puDeclaredHint" autocomplete="off" type="number" step="0.01" min="0" value="${moneyInput(inv.declared_total)}" ${draft ? "" : "disabled"}>
-        ${diff == null ? "" : diff === 0 ? `<small class="badge b-ok">✓ مطابق تمامًا</small>` : `<small class="badge ${totalErr ? "b-err" : "b-warn"}">الفرق ${money(Math.abs(diff))} ج</small>`}</label>
+        ${note}</label>
       <label class="f">خصم إضافي على الفاتورة (ج) <input data-h="extra_discount" autocomplete="off" type="number" step="0.01" value="${moneyInput(inv.extra_discount)}" ${draft ? "" : "disabled"}></label>
       <label class="f">طريقة الدفع <select data-h="pay_source" id="paySrc" ${draft ? "" : "disabled"}></select>
         <small class="muted">${inv.pay?.default ? "الافتراضي حسب نوع المورد" : ""}</small></label>
@@ -3075,8 +3076,8 @@ function renderInvoice(keepPicker = true) {
     </div>
     <small class="muted" id="puDeclaredHint">اكتب الإجمالي المكتوب في آخر ورقة المورد، والبرنامج يقارنه بمجموع الأصناف</small>
     ${inv.supplier_name_raw && !inv.supplier_id ? `<p class="muted">اسم المورد في الملف: ${esc(inv.supplier_name_raw)}</p>` : ""}
-  </section>
-  ${draft ? (keep ? `<div id="qaSlot"></div>` : quickAddHtml()) : ""}
+  </section>`;
+  const table = `
   <div class="${fileUrl ? "review" : ""}">
     ${fileUrl ? `<section class="panel doc ${["image","pdf"].includes(inv.source_type) ? "" : "compact"}">${doc}</section>` : ""}
     <section class="panel purchase-lines-panel">
@@ -3085,12 +3086,11 @@ function renderInvoice(keepPicker = true) {
       <div class="tablewrap invoice-lines" data-invoice="${esc(inv.id)}" tabindex="0" role="region" aria-label="أصناف فاتورة الشراء"><table class="lines">
         <thead><tr><th>#</th><th>الصنف</th><th>كمية</th><th>الرصيد</th><th data-purchase-bonus ${inv.supplier_type === "warehouse" ? "hidden" : ""}>بونص</th><th>سعر الجمهور</th><th>خصم %</th>
           <th title="هامش ثابت للعلبة زي «4+4» في ورقة الموزع: بيتشال مرتين من سعر الجمهور قبل الخصم ويتزوّد مرة بعده">هامش الموزع</th><th>الصافي</th>${CUR.vat_button ? '<th title="ضريبة العلبة الواحدة بثلاثة أرقام عشرية زي ما هي على الورقة: 31.345">ضريبة العلبة</th>' : ""}<th>ضريبة السطر</th><th>الإجمالي</th><th>التشغيلة</th><th>الصلاحية</th><th></th></tr></thead>
-        <tbody>${lines.map(renderLine).join("")}</tbody>
+        <tbody></tbody>
       </table></div>
     </section>
-  </div>
-  </div>
-  <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">
+  </div>`;
+  const side = `
     <div class="invoice-side-scroll">
     <div class="totals">
       <div>إجمالي فاتورة المورد<b>${moneyParts(inv.declared_total) || "—"}</b></div>
@@ -3130,21 +3130,40 @@ function renderInvoice(keepPicker = true) {
         ? `<small class="badge b-warn" id="vatBadge" role="status" hidden>⚠ الصافي اتغير بعد ما الضريبة اتكتبت: اضغط «ضريبة الأصناف» تاني</small>` : ""}
       ${inv.status === "approved" ? `<button class="btn secondary" id="invLabels">اطبع ملصقات الفاتورة</button>` : ""}
       ${inv.status !== "cancelled" ? `<button class="btn danger" id="cancelInv">إلغاء الفاتورة</button>` : ""}
-    </div>
-  </aside>
+    </div>`;
+  const body = () => $(".purchase-workspace .lines tbody"), around = `${inv.id} ${head("")} ${table}`;
+  const stays = line && draft && picker && body()?.around === around;
+  if (stays) {
+    const total = $('[data-h="declared_total"]');
+    while (total.nextSibling) total.nextSibling.remove();
+    total.insertAdjacentHTML("afterend", ` ${paper}`);
+    if (!keep) picker.outerHTML = quickAddHtml();
+    $(".purchase-summary").innerHTML = side;
+  } else {
+    app.innerHTML = `
+  <div class="invoice-workspace purchase-workspace">
+  <div class="invoice-main">${head(paper)}
+  ${draft ? (keep ? `<div id="qaSlot"></div>` : quickAddHtml()) : ""}${table}
+  </div>
+  <aside class="panel invoice-side purchase-summary" data-invoice="${esc(inv.id)}">${side}</aside>
   </div>`;
+    body().around = around;
+  }
+  drawRows(body(), lines.map((l) => [l.id, renderLine(l), ""]));
   sizeInvoiceLayout();
-  restoreLines();
+  if (!stays) restoreLines();        // a pane that stayed keeps its place by itself
   restoreSummary();
-  fillSuppliers(inv.supplier_id, draft);
-  fillPaySources(inv);
-  restoreTypedDate(inv.id);
-  if (keep) $("#qaSlot").replaceWith(picker);
-  else if (draft) bindQuickAdd();
+  if (!stays) {
+    fillSuppliers(inv.supplier_id, draft);
+    fillPaySources(inv);
+    restoreTypedDate(inv.id);
+    if (keep) $("#qaSlot").replaceWith(picker);
+  }
+  if (draft && !keep) bindQuickAdd();
   updatePurchaseBonus(inv.supplier_type);
   refreshVatBadge();
   if (keep) picker.dispatchEvent(new Event("invoice-lines-changed"));
-  purchaseTabs(inv.id);
+  if (!stays) purchaseTabs(inv.id);
 }
 
 // U2-5: labels after approval (or from any approved invoice). Nothing ticked except the items labelled the last
@@ -3587,6 +3606,8 @@ const PURCHASE_SCAN_GAP = 55;
 const isScanBurst = (text) => /^\p{Nd}{8,}$/u.test(text) ||
   /^(?:\](?:d2|Q3|C1)|\(01\)|01\d{14}|https?:\/\/[^/]+\/.*01\/\d{8,14})/i.test(text);
 let purchaseKeys, purchaseKeyTimer;
+// a code is coming in key by key: what draws the boxes again waits for its last key, or half of it is lost with the old ones
+const purchaseKeysRead = async () => { while (purchaseKeys) await new Promise((done) => setTimeout(done, PURCHASE_SCAN_GAP)); };
 // A date or a clock takes one digit at a time. One buffered character is a keypress and goes in exactly the way a
 // typed key does; a burst is a barcode, which does not belong in a date, so it is dropped and the field is left as it
 // was (owner 05/12). The buffer itself still runs on every field, so a scan is never skipped.
@@ -3645,9 +3666,14 @@ document.addEventListener("keydown", (e) => {
     clearTimeout(purchaseKeyTimer);
     capture();
     if (barcode) {
-      const send = () => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: barcode }));
+      const invoice = picker.dataset.invoice;
+      const send = async () => {      // the line before it may still be on its way, and its answer draws new boxes: the code goes to those
+        if (purchaseSaves.size) await waitForPurchaseSave(invoice);
+        const boxes = $("#qa");
+        if (boxes?.dataset.invoice === invoice) boxes.dispatchEvent(new CustomEvent("purchase-scan", { detail: barcode }));
+      };
       const dialog = $("dialog[open]");
-      if (dialog) dialog.addEventListener("close", () => { if (picker.isConnected) send(); }, { once: true });
+      if (dialog) dialog.addEventListener("close", send, { once: true });
       else send();
     }
     return;
@@ -4093,10 +4119,10 @@ async function savePurchase(path, body, method, keepPicker) {
   const current = onThisScreen();
   PG_SAVING++;
   try {
-    const updated = await api(path, { method, body: { ...body, version: CUR.invoice.version } });
+    const updated = await api(path, { method, body: { ...body, version: CUR.invoice.version } }).finally(purchaseKeysRead);
     if (!current() || updated.invoice.version < CUR.invoice.version) return;
     CUR = updated;
-    renderInvoice(keepPicker);
+    renderInvoice(keepPicker, /\/lines(\/|$)/.test(path));
     pgFocus();
     return true;
   } catch (e) {
