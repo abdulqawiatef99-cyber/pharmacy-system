@@ -6,6 +6,9 @@ it refused and from the database, never by the screen (OWASP Transaction Authori
 the screen of the person who asked, so a line holds only what he may see already or has just typed: a colleague's
 invoice is its number, its seller and its time until it is opened. An action that is not listed here gives no line, and
 the box names the right that is asked for, as before.
+
+A fact is (label, value) or (label, value, {"item": a name} or {"at": a stored moment}): the screen writes a name and an
+hour the way it writes every other one. A fact with nothing in it is left out.
 """
 from __future__ import annotations
 
@@ -13,23 +16,21 @@ import re
 
 from ..db import Database
 from .clock import local_date_of, local_today
-from .messages import msg, msg_en
+from .messages import msg, translate
 from .permissions import Context
 
 SHOWN = 6                                 # goods named one by one; the rest are counted
-KINDS = {"fact_sold_at": "at", "fact_goods": "item", "fact_item": "item"}
 
 
 def describe(db: Database, ctx: Context, method: str, path: str, body, refusal: dict, *, english: bool = False) -> dict:
-    """{"facts": [{"label", "value"}], "title"?: str} for the refused request, or {} when it has no words here. An item's
-    name goes as "item" and a stored moment as "at": the screen writes them the way it writes every name and hour."""
+    """{"facts": [{"label", "value"?, "item"?, "at"?}], "title"?} for the refused request; {} when it has no words here."""
     for pattern, tell in ACTIONS:
         ids = pattern.fullmatch(f"{method} {path}")
         if ids:
             q = _Refused(db, ctx, ids.groupdict(), body if isinstance(body, dict) else {}, refusal, english)
-            facts = [{"label": q.say(f"approval.{key}"), KINDS.get(key, "value"): v if isinstance(v, str) else str(v), **more}
-                     for key, v, more in ((*f, {})[:3] for f in tell(q)) if v not in (None, "")]
-            return {**({"title": q.say(q.title)} if q.title else {}), "facts": facts} if facts else {}
+            facts = [{"label": q.words(label), **more, **({} if value in (None, "") else {"value": str(value)})}
+                     for label, value, more in ((*fact, {})[:3] for fact in tell(q)) if more or value not in (None, "")]
+            return {**({"title": q.words(q.title)} if q.title else {}), "facts": facts} if facts else {}
     return {}
 
 
@@ -38,14 +39,17 @@ class _Refused:
     title = None
 
     def __init__(self, db, ctx, ids, body, refusal, english):
-        self.db, self.ctx, self.ids, self.body, self.refusal = db, ctx, ids, body, refusal
-        self.say, self.pound = (msg_en, "EGP") if english else (msg, "ج")
+        self.db, self.ctx, self.ids, self.body, self.refusal, self.english = db, ctx, ids, body, refusal, english
+
+    def words(self, text: str) -> str:
+        """The program's own words in the language of the screen."""
+        return self.english and translate(text) or text
 
     def money(self, v) -> str | None:
         if type(v) is not int:
             return None
         pounds, piasters = divmod(abs(v), 100)
-        return f"{'-' if v < 0 else ''}{pounds:,}.{piasters:02d} {self.pound}"
+        return f"{'-' if v < 0 else ''}{pounds:,}.{piasters:02d} ج"
 
     def typed(self, *names: str) -> str | None:
         """The first of these that he really wrote."""
@@ -59,14 +63,21 @@ class _Refused:
         """An invoice the way the searches show a colleague's: its number, who sold it and when, nothing more."""
         if not s or not s["completed_at"] or not self.ctx.can("sales.read"):
             return []
-        return [("fact_invoice", s["sale_no"]), ("fact_seller", s["seller"] if s["created_by"] != self.ctx.user_id else None),
-                ("fact_sold_at", s["completed_at"])]
+        seller = s["seller"] if s["created_by"] != self.ctx.user_id else None
+        return [(msg("approval.fact_invoice"), s["sale_no"]),
+                (msg("approval.fact_seller"), seller),
+                (msg("approval.fact_sold_at"), None, {"at": s["completed_at"]})]
+
+
+def _sum(parts, method: str | None = None) -> int:
+    return sum(p["amount"] for p in parts if isinstance(p, dict) and type(p.get("amount")) is int
+               and method in (None, p.get("method")))
 
 
 def _open(q):
     s = q.sale()
     if s and s["created_by"] != q.ctx.user_id:
-        q.title = "approval.open_colleague"
+        q.title = msg("approval.open_colleague")
     return q.whose(s)
 
 
@@ -81,38 +92,44 @@ def _goods(q) -> list:
                      " JOIN items i ON i.id=l.item_id WHERE l.id=? AND l.sale_id=? AND l.org_id=?",
                      (line_id, q.ids["id"], q.ctx.org_id))
         if i and str(qty).isdecimal():
-            out.append(("fact_goods", i["name_en"] or i["name_ar"], {"value": qty_words(int(qty), dict(i))}))
-    return out + ([("fact_more", len(lines) - SHOWN)] if out and len(lines) > SHOWN else [])
+            out.append((msg("approval.fact_goods"), qty_words(int(qty), dict(i)), {"item": i["name_en"] or i["name_ar"]}))
+    if out and len(lines) > SHOWN:
+        out.append((msg("approval.fact_more"), len(lines) - SHOWN))
+    return out
 
 
 def _return(q):
+    """A return, or a return with its replacement: whose invoice, what comes back, what is paid."""
     from ..sales.service import return_window_days
-    s, body = q.sale(), q.body
+    s = q.sale()
     if not s or not s["completed_at"]:
         return []
     days, age = return_window_days(q.db, q.ctx.org_id), (local_today() - local_date_of(s["completed_at"])).days
-    parts = body.get("expected_refund_due")                      # an exchange gives back only what is left over
-    back = _sum(parts) if isinstance(parts, list) else body.get("expected_refund")
-    return [*q.whose(s), ("fact_late", q.say("approval.late", age=age, days=days) if age > days else None), *_goods(q),
-            ("fact_new_total", q.money(body.get("expected_new_total"))), ("fact_refund", q.money(back)),
-            ("fact_reason", q.typed("reason")), *_warnings(q)]
-
-
-def _sum(parts, method: str | None = None) -> int:
-    return sum(p["amount"] for p in parts if isinstance(p, dict) and type(p.get("amount")) is int
-               and method in (None, p.get("method")))
+    parts = q.body.get("expected_refund_due")                    # an exchange gives back only what is left over
+    back = _sum(parts) if isinstance(parts, list) else q.body.get("expected_refund")
+    return [*q.whose(s),
+            (msg("approval.fact_late"), q.words(msg("approval.late", age=age, days=days)) if age > days else None),
+            *_goods(q),
+            (msg("approval.fact_new_total"), q.money(q.body.get("expected_new_total"))),
+            (msg("approval.fact_refund"), q.money(back)),
+            (msg("approval.fact_reason"), q.typed("reason")),
+            *_warnings(q)]
 
 
 def _complete(q):
     from ..sales.service import Sales
-    s, body = Sales(q.db).get(q.ctx, q.ids["id"]), q.body        # his own open invoice, by the sale's own rule
-    who, parts = s.get("customer") or {}, body.get("payments")
-    credit = _sum(parts, "credit") if isinstance(parts, list) else body.get("on_credit")
-    out = [("fact_customer", who.get("name")), ("fact_total", q.money(s["total"]))]
-    if who and type(credit) is int and credit:
-        out += [("fact_credit", q.money(credit)), ("fact_owes_now", q.money(who["balance"])),
-                ("fact_owes_after", q.money(who["balance"] + credit)), ("fact_limit", q.money(who["credit_limit"]))]
-    return out + _warnings(q) + [("fact_reason", q.typed("cost_reason", "credit_only_reason"))]
+    s, parts = Sales(q.db).get(q.ctx, q.ids["id"]), q.body.get("payments")      # his own open invoice, by the sale's own rule
+    who = s.get("customer") or {}
+    credit = _sum(parts, "credit") if isinstance(parts, list) else q.body.get("on_credit")
+    account = [] if not who or type(credit) is not int or not credit else [
+        (msg("approval.fact_credit"), q.money(credit)),
+        (msg("approval.fact_owes_now"), q.money(who["balance"])),
+        (msg("approval.fact_owes_after"), q.money(who["balance"] + credit)),
+        (msg("approval.fact_limit"), q.money(who["credit_limit"]))]
+    return [(msg("approval.fact_customer"), who.get("name")),
+            (msg("approval.fact_total"), q.money(s["total"])),
+            *account, *_warnings(q),
+            (msg("approval.fact_reason"), q.typed("cost_reason", "credit_only_reason"))]
 
 
 def _warnings(q) -> list:
@@ -122,7 +139,8 @@ def _warnings(q) -> list:
     for i, f in enumerate(found if isinstance(found, list) else []):
         if f.get("requires") in ("override", "block"):
             reason = why.get(str(i)) if isinstance(why, dict) else None
-            out += [("fact_warning", f.get("message")), ("fact_reason", reason[:200] if isinstance(reason, str) else None)]
+            out += [(msg("approval.fact_warning"), f.get("message")),
+                    (msg("approval.fact_reason"), reason[:200] if isinstance(reason, str) else None)]
     return out
 
 
@@ -131,14 +149,18 @@ def _discount(q):
     s = Sales(q.db).get(q.ctx, q.ids["id"])
     line = next((l for l in s["lines"] if l["id"] == q.ids.get("line")), None)
     if line:
-        return [("fact_item", line["item"]["name"]), ("fact_before", q.money(line["gross"]))]
-    return [("fact_customer", (s.get("customer") or {}).get("name")), ("fact_before", q.money(s["subtotal"]))]
+        return [(msg("approval.fact_item"), None, {"item": line["item"]["name"]}),
+                (msg("approval.fact_before"), q.money(line["gross"]))]
+    return [(msg("approval.fact_customer"), (s.get("customer") or {}).get("name")),
+            (msg("approval.fact_before"), q.money(s["subtotal"]))]
 
 
 def _void(q):
     s = q.sale()
     seen = s and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
-    return [*q.whose(s), ("fact_total", q.money(s["total"]) if seen else None), ("fact_reason", q.typed("reason"))]
+    return [*q.whose(s),
+            (msg("approval.fact_total"), q.money(s["total"]) if seen else None),
+            (msg("approval.fact_reason"), q.typed("reason"))]
 
 
 def _old_return(q):
@@ -147,25 +169,28 @@ def _old_return(q):
     for l in estock_returns.invoice_lines(q.db, q.ctx, q.ids["id"]) if isinstance(chosen, dict) else ():
         n = str(chosen.get(str(l["line_key"]), ""))
         if n.isdecimal() and int(n) and len(out) < SHOWN:
-            out.append(("fact_goods", l["item"], {"value": f"{int(n)} وحدة"}))
-    return [("fact_old_invoice", q.ids["id"]), *out, ("fact_reason", q.typed("reason"))]
+            out.append((msg("approval.fact_goods"), f"{int(n)} وحدة", {"item": l["item"]}))
+    return [(msg("approval.fact_old_invoice"), q.ids["id"]), *out,
+            (msg("approval.fact_reason"), q.typed("reason"))]
 
 
 def _payment(q):
     c = q.db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (q.ids["id"], q.ctx.org_id))
-    return [("fact_customer", c["name"] if c and q.ctx.can("sales.read") else None),
-            ("fact_amount", q.money(q.body.get("amount")))]
+    return [(msg("approval.fact_customer"), c["name"] if c and q.ctx.can("sales.read") else None),
+            (msg("approval.fact_amount"), q.money(q.body.get("amount")))]
 
 
 def _handover(q):
     if type(q.refusal.get("amount")) is not int or q.refusal.get("permission") != "cash.manage":
         return []                                                # the courier's cash has a box and words of its own
     who = q.db.one("SELECT full_name FROM users WHERE id=?", (q.ctx.user_id,))
-    return [("fact_amount", q.money(q.refusal["amount"])), ("fact_from", who["full_name"] if who else None)]
+    return [(msg("approval.fact_amount"), q.money(q.refusal["amount"])),
+            (msg("approval.fact_from"), who["full_name"] if who else None)]
 
 
 def _drawer(q):
-    return [("fact_amount", q.money(q.body.get("amount"))), ("fact_reason", q.typed("note"))]
+    return [(msg("approval.fact_amount"), q.money(q.body.get("amount"))),
+            (msg("approval.fact_reason"), q.typed("note"))]
 
 
 def _purchase(q):
@@ -177,8 +202,10 @@ def _purchase(q):
     lines = [dict(l) for l in q.db.all("SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=?",
                                        (p["id"], q.ctx.org_id))]
     total = p["declared_total"] if p["declared_total"] is not None else computed_total(dict(p), lines)
-    return [("fact_supplier", p["supplier"]), ("fact_invoice", p["invoice_no"]), ("fact_count", len(lines)),
-            ("fact_total", q.money(total))]
+    return [(msg("approval.fact_supplier"), p["supplier"]),
+            (msg("approval.fact_invoice"), p["invoice_no"]),
+            (msg("approval.fact_count"), len(lines)),
+            (msg("approval.fact_total"), q.money(total))]
 
 
 def _item(q):
@@ -187,14 +214,18 @@ def _item(q):
     if not i or not q.ctx.can("items.read") or i["hidden"] and not q.ctx.can("items.hidden"):
         return []
     new, moved = q.body.get("public_price"), q.body.get("qty_delta")
-    return [("fact_item", i["name_en"] or i["name_ar"]), ("fact_price_now", q.money(i["public_price"]) if type(new) is int else None),
-            ("fact_price_new", q.money(new)),
-            ("fact_change", f"{'-' if moved < 0 else '+'} {qty_words(abs(moved), dict(i))}" if type(moved) is int and moved else None),
-            ("fact_reason", q.typed("note", "reason"))]
+    return [(msg("approval.fact_item"), None, {"item": i["name_en"] or i["name_ar"]}),
+            (msg("approval.fact_price_now"), q.money(i["public_price"]) if type(new) is int else None),
+            (msg("approval.fact_price_new"), q.money(new)),
+            (msg("approval.fact_change"),
+             f"{'-' if moved < 0 else '+'} {qty_words(abs(moved), dict(i))}" if type(moved) is int and moved else None),
+            (msg("approval.fact_reason"), q.typed("note", "reason"))]
 
 
 def _new_item(q):
-    return [("fact_item", q.typed("name_en", "name_ar")), ("fact_price_new", q.money(q.body.get("public_price")))]
+    name = q.typed("name_en", "name_ar")
+    return [(msg("approval.fact_item"), None, {"item": name} if name else {}),
+            (msg("approval.fact_price_new"), q.money(q.body.get("public_price")))]
 
 
 _ID = r"(?P<id>[^/]+)"
