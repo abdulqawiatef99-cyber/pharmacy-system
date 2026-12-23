@@ -1250,8 +1250,7 @@ class Sales:
         dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
-            raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",
-                           details={"findings": [f.as_dict() for f in findings]})
+            self.safety.refuse(ctx, findings, safety_decisions)
         with self.db.transaction():
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:

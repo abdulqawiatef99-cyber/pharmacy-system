@@ -209,6 +209,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تنبيهات السلامة الدوائية تحتاج قرارًا قبل إتمام البيع: افتح كل تنبيه واختر القرار أو اكتب سبب التجاوز، ثم أتمم البيع",
         "en": "Drug safety alerts need a decision before completing the sale: open each alert, choose the decision or type the override reason, then complete the sale",
     },
+    "sale.safety_reason_short": {
+        "ar": "سبب الاستمرار قصير: اكتبه في {n} حروف على الأقل، ثم أتمم البيع",
+        "en": "The reason for going on is too short: write at least {n} letters, then complete the sale",
+    },
     "sale.patient_phone_required": {
         "ar": "صرف السودوإفيدرين يحتاج رقم الهاتف المحمول للمريض (11 رقمًا) في خانة بيانات المريض، للتحقق من عدم الصرف له خلال أسبوع",
         "en": "Dispensing pseudoephedrine needs the patient's mobile number (11 digits) in the patient box, to check it was not dispensed to him within a week",
