@@ -11699,7 +11699,13 @@ async function finishSale(findings, sid) {
     toast(er.message, true);
     app.inert = false;
     if (SALE?.id !== sid || !$("#posDone")) return;
-    if (er.code === "safety_unresolved") renderCart(er.details.findings);
+    if (er.code === "safety_unresolved") {
+      renderCart(er.details.findings);
+      er.details.findings.forEach((f, i) => {            // the same warning again: what he wrote for it stays in its box
+        const box = $(`#posSafety input[data-dec="${i}"]`);
+        if (box && f.requires !== "acknowledge" && f.message === findings[i]?.message) box.value = decisions[i] || "";
+      });
+    }
     if (er.code === "not_draft") { SALE = null; viewPos(); }
     // the invoice on the server is not the one on the screen (a price, a contract discount or the stock
     // moved, or it was edited elsewhere): show it again, the amount due included, before the next F9.
