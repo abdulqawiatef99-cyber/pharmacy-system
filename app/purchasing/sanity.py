@@ -1,7 +1,7 @@
 """Checks based on approved purchases in the receiving branch."""
-from decimal import Decimal
 from fractions import Fraction
 
+from ..catalog import repack
 from . import entry_settings, validation
 
 
@@ -27,7 +27,7 @@ def unusual_issues(db, inv, lines, items, settings):
     def issue(code, line, field, **details):
         return validation.Issue("error", code, validation.MESSAGES[code], line["id"], field, details)
 
-    found = []
+    found, older = [], repack.older_packs(db, org, by_item) if cost_check else {}       # their packs before a correction
     for item_id, group in by_item.items():
         item = items[item_id]
         qty = sum(l["qty"] + (l["bonus_qty"] or 0) for l in group)
@@ -58,11 +58,12 @@ def unusual_issues(db, inv, lines, items, settings):
                                           group[0]["id"], "qty",
                                           {"qty": qty, "max_qty": validation.QTY_HARD_MAX, "item_id": item_id}))
         last = db.one(
-            "SELECT m.id, m.unit_cost FROM stock_movements m JOIN purchase_invoices p"
+            "SELECT m.id, m.unit_cost, m.rowid position FROM stock_movements m JOIN purchase_invoices p"
             " ON p.id=m.ref_id AND p.org_id=m.org_id AND p.status='approved'"
             " WHERE m.org_id=? AND m.branch_id=? AND m.item_id=? AND m.ref_type='purchase_invoice'"
             " AND m.movement_type='purchase' AND m.unit_cost IS NOT NULL"
             " ORDER BY +m.rowid DESC LIMIT 1", (org, branch, item_id)) if cost_check else None
+        last_cost = repack.cost_now(last, item["pack_size"], older.get(item_id, [])) if last else None
         for line in group:
             bonus = line["bonus_qty"] or 0
             if strict and bonus > line["qty"] * settings["bonus_ratio"]:
@@ -82,7 +83,7 @@ def unusual_issues(db, inv, lines, items, settings):
             received = (line["qty"] + bonus) * item["pack_size"]
             if last and received > 0:
                 cost = validation.allocated_unit_cost(amount, gross, total, received, all_units)
-                if _far(cost, Decimal(last["unit_cost"]), settings["last_cost_delta_pct"], strict):
+                if _far(cost, last_cost, settings["last_cost_delta_pct"], strict):
                     # A ledger entry identifies the reference without returning its restricted price.
                     found.append(issue("unusual_last_cost", line, "unit_net_price", movement=last["id"],
                                        cost=str(cost), received=received))

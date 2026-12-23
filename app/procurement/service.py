@@ -16,7 +16,9 @@ import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
+from ..catalog import repack
 from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
 from ..core.permissions import Context
@@ -73,12 +75,21 @@ class Procurement:
                             (new_id(), ctx.org_id, ctx.branch_id, item_id, ps.isoformat(), pe.isoformat(),
                              qty_base, source))
 
+    def _sold(self, ctx: Context, rows, since: str, item_ids=None) -> dict[str, int]:
+        """{item: units sold} from the ledger's sums, those of a corrected pack in the units of the pack it has today."""
+        sold = {r["item_id"]: -int(r["q"]) for r in rows}
+        if rows and rows[0]["corrected"]:
+            for (iid, _), more in repack.sold_before(self.db, ctx, since, item_ids=item_ids, own_lots=PHARMACY_OWNED).items():
+                sold[iid] = math.floor(sold[iid] + more + Fraction(1, 2))
+        return sold
+
     def _usage(self, ctx: Context, item_id: str, window_days: int) -> dict:
         start = self.today - timedelta(days=window_days)
-        sold = -int(self.db.one(
-            "SELECT coalesce(sum(m.qty_delta),0) q FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=?"
+        since = local_day_bounds(start)[0]
+        sold = self._sold(ctx, self.db.all(
+            f"SELECT m.item_id, sum(m.qty_delta) q, {repack.ANY_SQL} corrected FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=?"
             " AND m.branch_id=? AND m.item_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
-            + PHARMACY_OWNED, (ctx.org_id, ctx.branch_id, item_id, local_day_bounds(start)[0]))["q"])
+            + PHARMACY_OWNED + " GROUP BY m.item_id", (ctx.org_id, ctx.org_id, ctx.branch_id, item_id, since)), since, [item_id]).get(item_id, 0)
         periods = [dict(r) for r in self.db.all(
             "SELECT period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
             " branch_id=? AND item_id=? AND period_end >= ? ORDER BY period_start",
@@ -117,14 +128,15 @@ class Procurement:
         (#253 / #304 B6: 16,000 to 180,000 small queries took 12-25 s and held every other screen meanwhile).
         Same figures as _usage / _sellable / _on_order give for one item."""
         o, b, start = ctx.org_id, ctx.branch_id, self.today - timedelta(days=window_days)
-        sold = {r["item_id"]: -int(r["q"]) for r in self.db.all(
+        since = local_day_bounds(start)[0]
+        sold = self._sold(ctx, self.db.all(
             # the window's sales are read through (org, type, time) and only then grouped. Asked in one plain
             # GROUP BY, SQLite walks an index that starts with the item to save the sort: every movement the
             # pharmacy ever made, instead of the last 90 days. Each movement's lot is then one key lookup.
             "WITH w AS MATERIALIZED (SELECT m.item_id, m.qty_delta FROM stock_movements m" + OWN_LOT +
             " WHERE m.org_id=? AND +m.branch_id=? AND m.movement_type IN ('sale','sale_return') AND m.created_at >= ?"
-            + PHARMACY_OWNED + ") SELECT item_id, sum(qty_delta) q FROM w GROUP BY item_id",
-            (o, b, local_day_bounds(start)[0]))}
+            + PHARMACY_OWNED + f") SELECT item_id, sum(qty_delta) q, {repack.ANY_SQL} corrected FROM w GROUP BY item_id",
+            (o, b, since, o)), since)
         periods: dict[str, list] = {}
         for r in self.db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=?"
                              " AND branch_id=? AND period_end >= ? ORDER BY item_id, period_start", (o, b, start.isoformat())):
@@ -200,17 +212,17 @@ class Procurement:
     def _usage_many(self, ctx: Context, item_ids: list[str], window_days: int) -> dict[str, dict]:
         """_usage for many items in two questions instead of two per item (M-036): the same figures."""
         start = self.today - timedelta(days=window_days)
+        since = local_day_bounds(start)[0]
         sold: dict[str, int] = {}
         periods: dict[str, list] = {}
         for i in range(0, len(item_ids), self.BATCH):
             ids = item_ids[i:i + self.BATCH]
             ph = ",".join("?" * len(ids))
-            for r in self.db.all(
-                    "SELECT m.item_id, coalesce(sum(m.qty_delta),0) q FROM stock_movements m" + OWN_LOT +
+            sold.update(self._sold(ctx, self.db.all(
+                    f"SELECT m.item_id, coalesce(sum(m.qty_delta),0) q, {repack.ANY_SQL} corrected FROM stock_movements m" + OWN_LOT +
                     f" WHERE m.org_id=? AND m.branch_id=? AND m.item_id IN ({ph}) AND m.movement_type IN"
                     " ('sale','sale_return') AND m.created_at >= ?" + PHARMACY_OWNED + " GROUP BY m.item_id",
-                    (ctx.org_id, ctx.branch_id, *ids, local_day_bounds(start)[0])):
-                sold[r["item_id"]] = -int(r["q"])
+                    (ctx.org_id, ctx.org_id, ctx.branch_id, *ids, since)), since, ids))
             for r in self.db.all(
                     "SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE org_id=? AND"
                     f" branch_id=? AND item_id IN ({ph}) AND period_end >= ? ORDER BY item_id, period_start",

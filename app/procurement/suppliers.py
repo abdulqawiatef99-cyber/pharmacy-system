@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 from datetime import date, timedelta
+from fractions import Fraction
+from math import floor
 
+from ..catalog import repack
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.permissions import Context
@@ -360,9 +363,11 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         " JOIN suppliers sp ON sp.id=p.supplier_id WHERE p.org_id=? AND p.branch_id=? AND p.status='approved'"
         " AND pl.item_id IN (SELECT value FROM json_each(?)) ORDER BY p.approved_at, p.rowid",
         (ctx.org_id, ctx.branch_id, json.dumps([r["id"] for r in rows])))}
+    more = repack.sold_before(db, ctx, since, item_ids=[r["id"] for r in rows])       # before a pack was corrected
     out = []
     for r in rows:
         d = dict(r)
+        d["sold_60d"] = max(0, floor(d["sold_60d"] + more.get((d["id"], ""), 0) + Fraction(1, 2)))
         d["reasons"] = [x for x, ok in (("marked", d["shortage_at"]), ("below_min", d["min_stock"] and d["stock"] <= d["min_stock"]),
                                         ("sold_out", d["stock"] <= 0 and d["sold_60d"] > 0)) if ok]
         target = d["max_stock"] or (d["min_stock"] * 2 if d["min_stock"] else d["sold_60d"] // 2)

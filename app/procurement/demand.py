@@ -29,6 +29,7 @@ from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
+from ..catalog import repack
 from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import local_month_sql, local_today, pharmacy_tz
@@ -91,8 +92,9 @@ def _archive_months(db: Database, ctx: Context, cut: str | None, lo: str | None 
         return {}                                          # another pharmacy's archive: nothing (#345)
     if not _archive_branch_ok(db, ctx):
         return {}                                          # E-Stock's history belongs to the branch it moved into
-    # What the read depends on is the items' ids and codes, not their prices: a price edit keeps the read.
-    sig = hash(tuple((r["id"], r["code"]) for r in db.all("SELECT id, code FROM items WHERE org_id=? ORDER BY id", (ctx.org_id,))))
+    # What the read depends on is the items' ids, codes and packs, not their prices: a price edit keeps the read.
+    sig = hash(tuple((r["id"], r["code"], r["pack_size"]) for r in db.all(
+        "SELECT id, code, pack_size FROM items WHERE org_id=? ORDER BY id", (ctx.org_id,))))
     key = (str(p), Path(p).stat().st_mtime, ctx.org_id, ctx.branch_id, cut, lo, sig)
     with _lock:
         if key in _cache:
@@ -173,7 +175,7 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         return {}
     sold = sold or SoldUnits(a)                            # given when only one item is in sight (_one_item_archive)
     emap = a.map("items")
-    _, by_code = _program_items(db, ctx.org_id)
+    pack, by_code = _program_items(db, ctx.org_id)
     codes: dict[str, str] = {}
     if a.has("Products"):
         for r in a.rows(f'SELECT {a.col("Products", "product_id")} pid, {a.col("Products", "product_code")} code'
@@ -185,6 +187,7 @@ def _read_archive(db: Database, ctx: Context, a, cut: str | None, lo: str | None
         pid = _id(pid)
         return emap.get(pid) or by_code.get(codes.get(pid, "\0"))
 
+    sold.cards_now(lambda pid: pack.get(item_of(pid), 1))      # a strip sold on a card that said «box of 1», corrected since
     at, of_lines, params = _old_lines(a, cut, lo)
     rows = a.rows(f'SELECT l.rowid line, {a.col("Sales_header", "sales_id", "h")} sid, {at} at,'
                   f' {", ".join(a.col(lt, c, "l") + " " + c for c in COLUMNS)}{of_lines}', params)
@@ -280,6 +283,9 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
         c = acc.setdefault(r["item_id"], {}).setdefault(r["mo"], [Fraction(0), 0])
         c[0] += int(r["units"])
         c[1] += int(r["events"])
+    for (iid, mo), more in repack.sold_before(db, ctx, since, until, item_ids=None if item_id is None else [item_id],
+                                              part=month_of, part_args=month_args, own_lots=PHARMACY_OWNED).items():
+        acc[iid][mo][0] += more                              # sold before its pack was corrected: in today's units
     first = arch.get("first")
     for r in db.all("SELECT item_id, period_start, period_end, qty_base FROM consumption_history WHERE "
                     + one.format("") + "org_id=? AND branch_id=?", (*only, ctx.org_id, ctx.branch_id)):
