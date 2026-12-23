@@ -1855,6 +1855,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(await run_in_threadpool(suggest_sections.suggest, db, ctx_of(req)))
 
     @handler
+    async def sections_apply(req):
+        """Every item the program is sure of, filed together: only what the screen showed (section id: count)."""
+        from ..catalog import suggest_sections
+        b = _shaped(await body(req), texts=("off",))
+        return J(await run_in_threadpool(suggest_sections.apply_sure, db, ctx_of(req), b.get("shown"), b.get("off") or []))
+
+    @handler
+    async def sections_undo(req):
+        from ..catalog import suggest_sections
+        b = _shaped(await body(req))
+        return J(await run_in_threadpool(suggest_sections.undo, db, ctx_of(req), b.get("run")))
+
+    @handler
     async def sections_by_form(req):
         from ..catalog import suggest_sections
         return J({"added": await run_in_threadpool(suggest_sections.add_form_sections, db, ctx_of(req))})
@@ -2137,6 +2150,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def categories_assign(req):
         ctx = ctx_of(req)
         b = _shaped(await body(req), texts=("item_ids",))
+        if b.get("sitting") is True:           # a press in the list of the doubtful: taken back with the sitting
+            from ..catalog import suggest_sections
+            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None)})
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -5951,6 +5967,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/supplier-returns/{id}", supplier_returns_api),
         Route("/supplier-return/{id}", supplier_return_page),
         Route("/api/categories/suggest", sections_suggest),
+        Route("/api/categories/suggest/apply", sections_apply, methods=["POST"]),
+        Route("/api/categories/suggest/undo", sections_undo, methods=["POST"]),
         Route("/api/categories/by-form", sections_by_form, methods=["POST"]),
         Route("/api/categories/shelf-guide", shelf_guide_view),
         Route("/api/contracts", contracts_api, methods=["GET", "POST"]),
