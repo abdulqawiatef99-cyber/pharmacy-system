@@ -42,11 +42,13 @@ def report(db: Database, ctx: Context, *, days: int = 90, today=None) -> dict:
         return _empty(days, today, db, ctx)
     # last REAL sale and purchase of the pharmacy's own lots: an invoice whose units all came back (voided or
     # returned) is not a time it sold, and a purchase reversed whole is not a purchase (smart_order's rule; review)
+    # `+m.branch_id`: by the kind of the movement, in the order they were written. By the branch's index the whole ledger was read
+    # item after item, twice: 3.7 s for three years on a quick machine, 22 s on the counter's (23/12/2026).
     _own = (" FROM stock_movements m LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
-            " WHERE m.org_id=? AND m.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'")
+            " WHERE m.org_id=? AND +m.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'")
     last_sale = {r["item_id"]: r["at"] for r in db.all(
         "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.qty_delta, m.movement_type, m.created_at" + _own +
-        " AND (m.movement_type='sale' OR (m.movement_type='sale_return' AND m.ref_type IN ('sale','sale_void'))))"
+        " AND m.movement_type IN ('sale','sale_return') AND (m.movement_type='sale' OR m.ref_type IN ('sale','sale_void')))"
         " SELECT item_id, max(at) at FROM (SELECT item_id, max(CASE WHEN movement_type='sale' THEN created_at END) at"
         " FROM w GROUP BY item_id, coalesce(ref_id,'') HAVING sum(qty_delta) < 0) GROUP BY item_id",
         (ctx.org_id, ctx.branch_id))}
