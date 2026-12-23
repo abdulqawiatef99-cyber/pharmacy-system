@@ -155,6 +155,11 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch, item_id))]
+        from ..reports import cost_per_lot
+        own = cost_per_lot.of_item(db, ctx, item_id)      # ADR-032: each lot's boxes at their own cost, once that is the way
+        if own is not None:
+            for b in out["batches"]:
+                b["boxes"] = own.get(b["batch_id"] or "", [])
         # what can be sold: not the hospital's lots, not expired ones (review M-009); and what is held in all,
         # expired lots included, so the card's balance agrees with the expiry report
         from ..sales.service import local_today
