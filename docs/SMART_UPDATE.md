@@ -114,7 +114,10 @@ then it is offered nothing. The first update from `main` records `ref = main`, s
    the journal state on the next start.
 8. **Report**: the next start (old or new code) audits every step from `update-log.jsonl` and shows
    the result in Arabic on the program page. The position read so far is kept in the database itself,
-   so a database put back by an undo re-imports the events it lost.
+   so a database put back by an undo re-imports the events it lost. What the update brought (the lines its
+   `docs/CHANGES_AR.md` has and the release before it does not) is shown once to the owner, a manager and whoever
+   installs updates, and the last ten stay on the program page with their dates (`app/core/whats_new.py`, read
+   from the same log and the release folders).
 
 Only one launcher runs steps 5–7 at a time (`stage0.lock`, held for the launcher's life); opening the
 icon twice only opens the browser.

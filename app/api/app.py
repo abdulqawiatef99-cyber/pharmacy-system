@@ -716,6 +716,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         req._body = b"".join(chunks)
         return req._body
 
+    def _no_number(name: str):
+        raise ValueError(name)                     # NaN and Infinity: Python reads them, no amount or count is one
+
     async def body(req: Request) -> dict:
         raw = await _read_body(req)
         if len(raw) > JSON_LIMITS.get(req.url.path, MAX_JSON):
@@ -723,7 +726,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not raw:
             return {}
         try:
-            data = json.loads(raw)
+            data = json.loads(raw, parse_constant=_no_number)
             if not isinstance(data, dict):
                 raise ValidationFailed(msg("api.body_invalid"))
             if req.url.path not in JSON_LIMITS:          # a table on its way to a file is cells, thousands of them
@@ -760,6 +763,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not isinstance(part, dict):
             raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
         return part
+
+    def _shaped(b: dict, *text: str, texts: tuple = (), parts: tuple = ()) -> dict:
+        """What the route reads as text is text, as a list of ids is texts, as lines is objects: anything else is refused
+        in words here, before a query or a `.strip()` meets it. What is not there is the route's own to judge."""
+        for name in (*text, *texts, *parts):
+            v = b.get(name)
+            if v is None or (isinstance(v, str) if name in text else
+                             isinstance(v, list) and all(isinstance(x, str if name in texts else dict) for x in v)):
+                continue
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+        return b
 
     def _decisions(b: dict) -> dict[int, str]:
         try:
@@ -1343,8 +1357,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         ctx.require("settings.manage")
         st = await run_in_threadpool(_update_status)
+        from ..core import whats_new
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
-        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
+        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id),
+                  "history": await run_in_threadpool(whats_new.updates, s.data_dir, upd_root)})
+
+    @handler
+    async def whats_new_card(req):
+        """«الجديد في التحديث»: GET = the lines this person has not read; POST = he closed the card."""
+        from ..core import whats_new
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "POST":
+            release = str((await body(req)).get("release") or "")
+            await run_in_threadpool(whats_new.close, db, ctx, s.data_dir, upd_root, release)
+        return J(await run_in_threadpool(whats_new.card, db, ctx, s.data_dir, upd_root))
 
     upd_refresh = {"running": False}
     upd_refresh_lock = threading.Lock()
@@ -1380,6 +1406,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         out = await run_in_threadpool(data_home.status, db, ctx)
         st = _cached_update_status()
+        known = False
         if st is None:
             days = 0                           # not known yet: never a false «old»
         else:
@@ -1391,6 +1418,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 s.data_dir, bool(st.get("available")), time.time(), known=known))
         out["outdated_days"] = days
         out["outdated"] = days >= data_home.OUTDATED_DAYS
+        # «تحديث» beside «المزيد», for whoever presses it: null = no check has reached the channel. Someone whose quick PIN
+        # sign-in does not carry that right is told to come back with his password; the session itself gains nothing.
+        cut = "settings.manage" in ctx.pin_cut
+        if cut or ctx.can("settings.manage"):
+            out.update(update=bool(st["available"]) if known else None, update_by_password=cut)
         return J(out)
 
     @handler
@@ -1617,7 +1649,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
                 raise ValidationFailed(msg("rounding.limit_invalid"))      # nothing saved
             if "step" in b:
-                rnd.set_step(db, ctx, b.get("step"))
+                rnd.set_step(db, ctx, b["step"] if len(str(b["step"])) <= 20 else -1)      # no step is that long: refused, never cut
             if "manual_limit" in b:
                 rnd.set_manual_limit(db, ctx, b.get("manual_limit"))
             return J({"step": rnd.step(db, ctx.org_id), "manual_limit": rnd.manual_limit(db, ctx.org_id)})
@@ -1629,7 +1661,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import ui_settings
         ctx = ctx_of(req)
         if req.method == "PUT":
-            return J(ui_settings.save(db, ctx, await body(req)))
+            b = _shaped(await body(req), "topbar", texts=("nav_main", "home"))
+            for name in ("shortcuts", "pos_keys"):
+                _shaped(_part(b, name), *_part(b, name))
+            return J(ui_settings.save(db, ctx, b))
         return J(ui_settings.get(db, ctx.org_id))
 
     @handler
@@ -1856,7 +1891,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J({"groups": alts.list_groups(db, ctx)})
         if req.method == "DELETE":
             return J({"groups": alts.delete_group(db, ctx, gid)})
-        return J({"groups": alts.save_group(db, ctx, await body(req), gid)})
+        return J({"groups": alts.save_group(db, ctx, _shaped(await body(req), "name", parts=("members",)), gid)})
 
     @handler
     async def pos_quick(req):
@@ -2061,7 +2096,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def categories_assign(req):
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), texts=("item_ids",))
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -2113,7 +2148,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from urllib.parse import quote
         from ..reports.export import xlsx
         ctx_of(req)                                   # signed in; the content is what the screen already shows
-        b = await body(req)
+        b = _shaped(await body(req), "filename", parts=("sheets",))
+        _check_shape({"filename": b.get("filename")})          # not looked at with the body: a table's cells are thousands
+        for sheet in b.get("sheets") or []:
+            if not isinstance(_shaped(sheet, parts=("columns",)).get("rows") or [], list):
+                raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "rows"})
         data = await run_in_threadpool(_sheet(xlsx), b)
         name = re.sub(r'[\\/:*?"<>|]', " ", str(b.get("filename") or "report"))[:80].strip() or "report"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -2438,7 +2477,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(cu.whatsapp_reminder(db, ctx, cid))
         if b.get("remove"):
             return J(cu.remove_refill(db, ctx, cid, str(b.get("item_id", ""))))
-        return J(cu.save_refill(db, ctx, cid, str(b.get("item_id", "")), b.get("qty_base"), b.get("every_days", 30)))
+        return J(cu.save_refill(db, ctx, cid, str(b.get("item_id", "")), _int(b.get("qty_base"), "الكمية"),
+                                _int(b.get("every_days", 30), "المدة")))
 
     @handler
     async def expenses_list(req):
@@ -2573,7 +2613,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import feedback as fb
         ctx = ctx_of(req)
         if req.method == "POST":
-            b = await body(req)
+            b = _shaped(await body(req), "kind", "text", "screen", "reply", "status")
             if b.get("id"):
                 fb.set_status(db, ctx, str(b["id"]), str(b.get("status", "")), b.get("reply"))
                 return J({"items": fb.listing(db, ctx)})
@@ -3189,10 +3229,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock})
         return J(rows)
 
+    ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
+                  "base_unit_name", "pack_unit_name", "sale_note")
+
     @handler
     async def items_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), texts=("barcodes",))
+        _shaped(_part(b, "item"), *ITEM_TEXTS)
         # 0059 (owner 06/12/2026 22:23, and the screen walk 22:39): the same rule on every screen a person uses to
         # create an item — the items screen, the new-item card and the card inside a purchase invoice. The only way
         # out is the person's own «الصنف بدون سعر» tick or a service; the E-Stock import and an item built from a
@@ -3234,7 +3278,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        changes = await body(req)
+        changes = _shaped(await body(req), *ITEM_TEXTS)
         stock_price = None
         if isinstance(changes, dict):
             changes = dict(changes)
@@ -3242,8 +3286,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review 06/12/2026 on v5: a missing answer is not «all». The owner's «all» stays the default of the
         # question the screen asks; a screen that never asked may not reprice the shelf unseen. update_item asks
         # for the answer itself, after the permission and the validation (review on v7).
-        saved = await run_in_threadpool(lambda: catalog.update_item(db, ctx, req.path_params["id"], changes,
-                                                                    stock_price, require_answer=True))
+        def save():
+            if "public_price" in changes and changes["public_price"] is None:
+                ctx.require("items.write")          # the box emptied on the item's screen: a price is changed, never erased
+                if catalog.get_item(db, ctx, req.path_params["id"]).get("public_price") is not None:
+                    raise ValidationFailed(msg("catalog.price_not_erased"), code="price_not_erased")
+            return catalog.update_item(db, ctx, req.path_params["id"], changes, stock_price, require_answer=True)
+        saved = await run_in_threadpool(save)
         if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
             n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
             saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
@@ -3263,8 +3312,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         allowed = {"name", "supplier_type", "base_discount_local_bp", "base_discount_imported_bp",
                    "payment_terms", "phone"}
-        _plain(b, "name", "phone", "payment_terms")
-        sid = catalog.create_supplier(db, ctx, **{k: v for k, v in b.items() if k in allowed})
+        _shaped(b, "name", "supplier_type", "payment_terms", "phone")
+        for name in ("base_discount_local_bp", "base_discount_imported_bp"):
+            if b.get(name) is not None:
+                b[name] = _int(b[name], name)
+        sid = catalog.create_supplier(db, ctx, **{"name": None, **{k: v for k, v in b.items() if k in allowed}})
         return J(catalog.get_supplier(db, ctx, sid), status_code=201)
 
     # ------------------------------------------------------------- purchases
@@ -3381,7 +3433,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         b = await body(req)
         return J(purch.create_item_from_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                             b.get("item") or {}, b.get("version"),
+                                             _shaped(_part(b, "item"), *ITEM_TEXTS), b.get("version"),
                                              force=bool(b.get("force"))))
 
     @handler
@@ -3609,8 +3661,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def safety_check(req):
         ctx = ctx_of(req)
-        b = await body(req)
-        lines = [l for l in (b.get("lines") or []) if isinstance(l, dict) and l.get("item_id")]
+        b = _shaped(await body(req), parts=("lines",))
+        lines = [l for l in (b.get("lines") or []) if l.get("item_id")]
         if not lines:
             raise ValidationFailed("أرسل الأصناف المراد فحصها")
         findings = safety.check(ctx, lines, context_type="check")
@@ -3619,9 +3671,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def safety_ingredients(req):
         ctx = ctx_of(req)
-        b = await body(req)
-        ings = [(str(i.get("name", "")), i.get("strength")) for i in (b.get("ingredients") or [])
-                if isinstance(i, dict)]
+        b = _shaped(await body(req), "source_id", parts=("ingredients",))
+        ings = [(str(i.get("name", "")), _shaped(i, "name", "strength").get("strength")) for i in (b.get("ingredients") or [])]
         safety.set_item_ingredients(ctx, req.path_params["id"], ings, b.get("source_id"))
         if b.get("verify"):
             safety.verify_item_ingredients(ctx, req.path_params["id"])
@@ -3702,7 +3753,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def recall_add(req):
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), "title", "notice_no", "notice_date", "url", "raw_text", parts=("items",))
+        for line in b.get("items") or []:
+            _shaped(line, "product_name", "action", texts=("batch_numbers",))
         nid = recalls.add_notice(ctx, title=str(b.get("title", "")), items=b.get("items") or [],
                                  notice_no=b.get("notice_no"), notice_date=b.get("notice_date"),
                                  url=b.get("url"), raw_text=b.get("raw_text"))
@@ -3737,7 +3790,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def counts_create(req):
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), "title", texts=("item_ids", "locations"))
         if b.get("daily"):                  # U3-5: today's mini-count, picked by the program
             sid = counting.create_daily(ctx, 10)
             return J({"id": sid}, status_code=201)
@@ -4176,7 +4229,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
-        sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id"))
+        sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id") or None)
         return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
@@ -4274,7 +4327,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def channels_save(req):
         ctx = ctx_of(req)
-        return J({"channels": pay_channels.save(db, ctx, await body(req), req.path_params.get("id"))})
+        b = _shaped(await body(req), "name", "kind", "account_id")
+        return J({"channels": pay_channels.save(db, ctx, b, req.path_params.get("id"))})
 
     @handler
     async def sales_check(req):
@@ -4551,7 +4605,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def cash_close(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), "to_account")
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
                 "handover": b["handover"] if isinstance(b.get("handover"), bool) else None,
@@ -4656,7 +4710,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def reconcile_record_view(req):
-        b = await body(req)
+        b = _shaped(await body(req), "adj_type")
         ctx = ctx_of(req)
         party, pid = str(b.get("party", "")), str(b.get("party_id", ""))
         if b.get("check"):
@@ -4715,7 +4769,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Record the claim as issued (or correct an issued one with `regen` + the reason in `note`)."""
         from ..reports import hikma_claim as hk
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), "branch", "from", "to", "note", "regen", "expected")
+        if max(b.get("from") or "", b.get("to") or "")[:4] > "2200":              # as a report's address with such a day
+            raise ValidationFailed(msg("api.address_unreadable"), code="address_unreadable")
         return J(await run_in_threadpool(hk.issue, db, ctx, str(b.get("branch") or ""), str(b.get("from") or ""),
                                          str(b.get("to") or ""), str(b.get("note") or ""), b.get("regen") or None,
                                          str(b.get("expected") or "")))
@@ -5468,7 +5524,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import device_settings as dvs
         ctx = ctx_of(req)
         ctx.require("settings.manage")
-        b = await body(req)
+        b = _shaped(await body(req), texts=("groups",))
         sid, dirs = str(b.get("source") or ""), _dev_dirs()
         # the folder scan touches D: and the off-site folder (a sleeping drive): off the event loop
         return J(await run_in_threadpool(lambda: dvs.restore(db, ctx, dvs._find(sid, s.data_dir, s.backup_path, dirs), b.get("groups"))))
@@ -5484,7 +5540,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def print_labels_api(req):
         from ..printing import service as ps
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), parts=("items",))
         wanted = []
         for x in (b.get("items") or [])[:200]:
             if isinstance(x, dict) and x.get("id"):
@@ -5629,6 +5685,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
         Route("/api/system/device-alert", device_alert),
+        Route("/api/system/whats-new", whats_new_card, methods=["GET", "POST"]),
         Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
