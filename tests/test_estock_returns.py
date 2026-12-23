@@ -54,7 +54,7 @@ class TestReturn(_Base):
         m = self.db.one("SELECT m.qty_delta, m.unit_cost, m.movement_type, b.batch_no, b.expiry_date FROM stock_movements m"
                         " JOIN batches b ON b.id=m.batch_id WHERE m.ref_type='estock_sale_return'")
         self.assertEqual((m["qty_delta"], m["unit_cost"], m["movement_type"], m["batch_no"], m["expiry_date"]),
-                         (7, "10.000000", "sale_return", "1-12", "2027-01-01"))
+                         (7, "10.000000", "sale_return", "1-12", "2027-01-31"))    # 01/2027 on the box, as the move stores it
         self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='estock.sale_return'")["n"], 1)
 
     def test_same_key_writes_nothing_twice(self):

@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 from ...catalog.normalize import normalize_text
 from ..model import (ExtractedInvoice, ExtractedLine, normalize_percent_column, parse_date,
-                     parse_decimal, parse_expiry, parse_int, parse_percent, parse_qty_bonus)
+                     parse_decimal, parse_file_expiry, parse_int, parse_percent, parse_qty_bonus)
 
 # field -> synonyms (already normalized: lowercase, Arabic letters unified)
 HEADERS: dict[str, list[str]] = {
@@ -221,7 +221,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
             elif f == "discount_pct":
                 val = disc
             elif f == "expiry_date":
-                val, prec = parse_expiry(raw)
+                val, prec = parse_file_expiry(raw)
                 line.expiry_precision = prec
             else:
                 val = parse_decimal(raw)

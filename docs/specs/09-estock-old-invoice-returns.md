@@ -48,7 +48,7 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    - if the refund is larger than what is left of all parts, the return is refused.
    - The account part needs the invoice's customer mapped to a program customer (`map_customers`).
 6. **Stock back** into the item's batch for that E-Stock batch: batch number `store-counter` (as the import),
-   expiry = the line's `exp_date`, cost per base unit = `buy_price / pack` (6 decimals, as the import). Service
+   expiry = the line's `exp_date` (its first of a month is the month's end, as the move stores it), cost per base unit = `buy_price / pack` (6 decimals, as the import). Service
    items take no stock.
 7. **Permissions**: `sales.return`; the E-Stock cashier is never the current user, so `sales.return_others`;
    older than the return window (`return_window_days`): `sales.return_late`; an item of a no-return category

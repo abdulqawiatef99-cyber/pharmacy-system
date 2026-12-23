@@ -22,6 +22,7 @@ from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
+from ..purchasing.model import printed_month
 from . import cash
 from .service import return_window_days
 from ..core.clock import local_today
@@ -417,8 +418,7 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             l = inv["lines"][str(k)]
             if l["is_service"]:
                 continue
-            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], l["batch_no"], l["expiry"],
-                                                "day" if l["expiry"] else None)
+            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], l["batch_no"], *printed_month(l["expiry"], "day"))
             inventory.post_movement(db, ctx, item_id=l["item_id"], qty_delta=q, movement_type="sale_return",
                                     batch_id=bid, unit_cost=l["unit_cost"], ref_type=REF, ref_id=sales_id,
                                     ref_line_id=str(k), note=f"مرتجع فاتورة إي ستوك {sales_id}: {reason.strip()}")

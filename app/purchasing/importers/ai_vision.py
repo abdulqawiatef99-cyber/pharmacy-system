@@ -19,7 +19,7 @@ import io
 import json
 import re
 from ...core.errors import DomainError, ValidationFailed
-from ..model import (ExtractedInvoice, ExtractedLine, parse_date, parse_decimal, parse_expiry,
+from ..model import (ExtractedInvoice, ExtractedLine, parse_date, parse_decimal, parse_file_expiry,
                      parse_int, parse_percent, parse_qty_bonus)
 
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -177,7 +177,7 @@ def from_json(obj: dict, model: str | None) -> ExtractedInvoice:
         line.tax_amount = parse_decimal(raw.get("tax_amount"))
         line.line_total = parse_decimal(raw.get("line_total"))
         line.batch_no = str(raw["batch_no"]).strip() if raw.get("batch_no") else None
-        line.expiry_date, line.expiry_precision = parse_expiry(raw.get("expiry"))
+        line.expiry_date, line.expiry_precision = parse_file_expiry(raw.get("expiry"))
         conf_key = {"expiry_date": "expiry"}
         for f in ("raw_name", "raw_code", "raw_barcode", "qty", "bonus_qty", "public_price",
                   "discount_pct", "unit_net_price", "tax_amount", "line_total", "batch_no",

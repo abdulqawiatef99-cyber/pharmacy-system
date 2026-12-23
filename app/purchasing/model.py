@@ -227,6 +227,20 @@ def parse_expiry(v, compact: bool = False) -> tuple[str | None, str | None]:
     return None, None
 
 
+def printed_month(iso: str | None, precision: str | None) -> tuple[str | None, str | None]:
+    """A date a FILE gave (the old program's, a supplier's, an Excel cell that shows «Jan-27»): boxes print a month, and a file
+    keeps that month as its first day. 2027-01-01 there is a box good until 31/01/2027, as when a person types 01/2027.
+    A full date a person typed from the box is not asked here: some boxes do print a day."""
+    if iso and precision == "day" and iso.endswith("-01"):
+        return _month_end(int(iso[:4]), int(iso[5:7])), "month"
+    return iso, precision
+
+
+def parse_file_expiry(v) -> tuple[str | None, str | None]:
+    """parse_expiry() for a value read from a file."""
+    return printed_month(*parse_expiry(v))
+
+
 def parse_date(v) -> str | None:
     if v is None or v == "":
         return None
