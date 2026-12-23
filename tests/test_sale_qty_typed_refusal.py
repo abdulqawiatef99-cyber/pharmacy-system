@@ -136,7 +136,8 @@ class TestAnOlderTextDoesNotCoverAQuantityThatMoved(PlanCase):
 
         out = run_node(self, REDRAWN, "owner", OWNER_PW, str(flags), behind=another_screen_changes_the_line)
         self.assertEqual(out["before"], "1")
-        self.assertEqual(out["refused"]["field"], "7", out)                 # refused, and left in the field
+        # refused: the field goes back to what the invoice holds (23/12/2026: left at 7, F9 sold 1 under a written 7)
+        self.assertEqual(out["refused"]["field"], "1", out)
         self.assertEqual(out["refused"]["drawn_from"], "1", out)            # the line is still at 1
         self.assertIn("الكمية المتاحة", out["refused"]["toast"], out)       # the server refused it, the stock is 5
         self.assertEqual(out["after"]["drawn_from"], "3", out)              # the reload drew the saved 3
