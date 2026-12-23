@@ -60,9 +60,12 @@ def old_invoices(own_store="الصيدليه"):
 class OldReturnCase(test_estock_db_import.Base):
     STORE = {}
 
+    def tables(self):
+        return old_invoices(*self.STORE)
+
     def setUp(self):
         super().setUp()
-        self.assertTrue(self.run_import(tables=old_invoices(*self.STORE), **({"stores": list(self.STORE)} if self.STORE else {}))["ok"])
+        self.assertTrue(self.run_import(tables=self.tables(), **({"stores": list(self.STORE)} if self.STORE else {}))["ok"])
         self.cust = hk.settings(self.db, self.ctx.org_id)["shibin"]["customer_id"]
         self.day = date.fromisoformat(today())
 
@@ -186,6 +189,23 @@ class TestAPharmacyNamedAfterAHospital(OldReturnCase):
         self.give_back("200", {"20": 3})
         self.assertEqual(self.lots("200"), {"pharmacy"})
         self.assertEqual(self.claim()["previous_returns"]["by_owner"], {"pharmacy": 3000, "hospital": 0})
+
+
+class TestStockMovedWithoutLotNumbers(OldReturnCase):
+    def tables(self):
+        t = super().tables()
+        for row in t["Product_Amount"]:
+            row["counter_id"] = ""
+        return t
+
+    def test_the_store_is_known_from_the_move_itself(self):
+        """Codex on 939: lots with no number carry no store number, and that is no proof that the goods were the hospital's.
+        The move wrote on every row of stock it took the store it came from."""
+        self.assertEqual({r["batch_no"] for r in self.db.all("SELECT batch_no FROM batches")}, {""})
+        hospital_store.set_enabled(self.db, self.ctx, True)
+        for sale, line, due, owner in (("200", "20", 2568, "pharmacy"), ("201", "22", 2568 + 500, "hospital")):
+            self.give_back(sale, {line: 3})
+            self.assertEqual((self.claim()["previous_returns"]["due"], self.lots(sale)), (due, {owner}))
 
 
 class TestARecordedClaim(OldReturnCase):

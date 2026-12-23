@@ -230,17 +230,19 @@ def _loose_returns(con, loose: list[tuple[str, dict]], sales_id: str, day: str, 
 
 def _owner(db: Database, org_id: str, customer_id: str | None, store_id: str) -> str:
     """Whose goods an old invoice sold. The hospital's own only when both are known: its customer is a branch of the hospital
-    this pharmacy bills, and the move took no stock of the pharmacy's from its store. The move gave its lots the store's
-    number, «<store>-<counter>»; the store it left out was the hospital's."""
+    this pharmacy bills, and its store is not one of those the move took as the pharmacy's. The move wrote on every row of
+    stock it took the store the row came from (not the number of its lot: a lot may have none); the store left out was the
+    hospital's."""
+    from ..dataimport.estock_db import SOURCE
     from ..reports import hikma_claim
-    if not customer_id or customer_id not in {v["customer_id"] for v in hikma_claim.settings(db, org_id).values()}:
+    if not store_id or not customer_id or not hikma_claim.bills(db, org_id) or \
+            customer_id not in {v["customer_id"] for v in hikma_claim.settings(db, org_id).values()}:
         return "pharmacy"
-    if not hikma_claim.bills(db, org_id):
-        return "pharmacy"
-    ours = db.one("SELECT 1 FROM stock_movements m JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id WHERE m.org_id=?"
-                  " AND m.ref_type='import_run' AND substr(b.batch_no,1,?)=? AND coalesce(b.owner,'pharmacy')='pharmacy' LIMIT 1",
-                  (org_id, len(store_id) + 1, f"{store_id}-"))
-    return "pharmacy" if ours or not store_id else "hospital"
+    ours = {r["store"] for r in db.all(
+        "SELECT DISTINCT json_extract(w.raw, '$.store_id') store FROM import_runs r JOIN import_rows w ON w.run_id=r.id"
+        " WHERE r.org_id=? AND r.kind='opening_stock' AND r.source_system=? AND r.status='applied'"
+        " AND json_extract(r.options, '$.step')='stock'", (org_id, SOURCE)) if r["store"]}
+    return "hospital" if ours and store_id not in ours else "pharmacy"
 
 
 def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
