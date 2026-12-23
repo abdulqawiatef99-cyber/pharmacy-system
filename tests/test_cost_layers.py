@@ -64,6 +64,9 @@ class Case(DBTestCase):
         self.p.add_line(self.ctx, i, {"item_id": item, "qty": boxes, "bonus_qty": bonus, "public_price": price,
                                       "discount_bp": (price - net) * 10000 // price, "unit_net_price": net, "line_total": boxes * net, "batch_no": lot,
                                       "expiry_date": month_year(expiry)}, v())
+        for x in self.p.get(self.ctx, i)["issues"]:                    # a price or a quantity that asks for a written reason
+            if x["level"] == "error":
+                self.p.acknowledge(self.ctx, i, x["code"], "سعر تجربة", x["line_id"], v())
         self.p.approve(self.ctx, i, v())
         return i
 
@@ -204,6 +207,301 @@ class TestThreeEqualBoxes(Case):
         self.assertEqual(self.costs(sale), [(6, "60.000000"), (1, "70.000000")])
         self.assertEqual(self.profit()["cost"], 43000)
         self.sound()
+
+
+class TestTheSwitch(Case):
+    def day(self, y, m, d):
+        return patch("app.core.clock.local_today", return_value=date(y, m, d))
+
+    def test_from_the_first_of_a_month(self):
+        x = self.item()
+        self.buy(x, 1, 8000)
+        self.buy(x, 1, 9000)
+        with self.day(2031, 1, 15):
+            self.assertEqual(layers.status(self.db, self.ctx.org_id)["state"], "off")
+            self.assertEqual(layers.choose(self.db, self.ctx, True), {"state": "kept", "from": "2031-02-01", "until": None})
+            self.assertEqual(self.left(x), [(1, "80.000000"), (1, "90.000000")])       # filled from the ledger that day
+            sale = self.sell(x, 1)                                                     # kept from here on, and not read yet
+            self.assertEqual(self.costs(sale), [(1, "85.000000")])
+            self.assertEqual(self.left(x), [(1, "90.000000")])
+            self.assertEqual(self.shelf_cost(x), "85.000000")
+            self.sound()
+        with self.day(2031, 1, 31):
+            self.assertFalse(layers.on(self.db, self.ctx.org_id))
+        with self.day(2031, 2, 1):
+            self.assertTrue(layers.on(self.db, self.ctx.org_id))
+            sale = self.sell(x, 1)
+            self.assertEqual(self.costs(sale), [(1, "90.000000")])
+            begun = json.loads(self.db.one("SELECT after_json FROM audit_log WHERE action='settings.cost_per_lot_begun'")["after_json"])
+            self.assertEqual((begun["average"], begun["layers"]), ("85.00", "90.00"))     # the shelf's step that day, told apart
+            self.assertEqual(layers.choose(self.db, self.ctx, False), {"state": "on", "from": "2031-02-01", "until": "2031-03-01"})
+            self.assertTrue(layers.on(self.db, self.ctx.org_id))                         # one month is never costed two ways
+        with self.day(2031, 3, 1):
+            self.assertEqual(layers.status(self.db, self.ctx.org_id)["state"], "off")
+            self.buy(x, 1, 6000)
+            n = self.db.one("SELECT count(*) n FROM cost_layers")["n"]
+            self.assertEqual(n, 2)                                                      # off again: nothing is written
+            self.assertEqual(layers.choose(self.db, self.ctx, True)["from"], "2031-04-01")
+            self.assertEqual(self.left(x), [(1, "60.000000")])                         # and made again from the ledger
+            self.sound()
+
+    def test_dropped_before_it_begins(self):
+        with self.day(2031, 1, 15):
+            layers.choose(self.db, self.ctx, True)
+            self.assertEqual(layers.choose(self.db, self.ctx, False)["state"], "off")
+        with self.day(2031, 2, 2):
+            x = self.item()
+            self.buy(x, 1, 8000)
+            self.assertEqual(self.db.one("SELECT count(*) n FROM cost_layers")["n"], 0)
+
+    def test_closing_can_be_taken_back(self):
+        with self.day(2031, 1, 15):
+            layers.choose(self.db, self.ctx, True)
+        with self.day(2031, 2, 10):
+            self.assertEqual(layers.choose(self.db, self.ctx, False)["until"], "2031-03-01")
+            self.assertIsNone(layers.choose(self.db, self.ctx, True)["until"])
+        with self.day(2031, 3, 5):
+            self.assertTrue(layers.on(self.db, self.ctx.org_id))
+
+    def test_a_december_choice_begins_in_january(self):
+        with self.day(2026, 12, 23):
+            self.assertEqual(layers.choose(self.db, self.ctx, True)["from"], "2027-01-01")
+
+    def test_who_is_not_the_owner_is_refused(self):
+        from app.core import people
+        people.add_user(self.db, self.ctx, username="boss", full_name="مدير", password="Boss-Pass-2026", role_code="manager")
+        with self.assertRaises(DomainError):
+            layers.choose(self.db, self.login("boss", "Boss-Pass-2026"), True)
+        self.assertEqual(layers.status(self.db, self.ctx.org_id)["state"], "off")
+
+    def test_a_sale_of_before_comes_back_at_what_it_was_charged(self):
+        """The profit gives back the 85.00 it was charged; the box goes back to its own layer of 80.00."""
+        x = self.item()
+        self.buy(x, 1, 8000)
+        self.buy(x, 1, 9000)
+        sale = self.sell(x, 1)
+        self.assertEqual(self.costs(sale), [(1, "85.000000")])
+        self.open_now()
+        self.assertEqual(self.left(x), [(1, "90.000000")])
+        self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 1}, refund_method="cash", reason="رجع علبة")
+        self.assertEqual(self.left(x), [(1, "80.000000"), (1, "90.000000")])
+        self.assertEqual((self.profit()["cost"], self.profit()["gross_profit"]), (0, 0))
+        self.sound()
+
+    def test_another_pharmacy_keeps_its_own_way(self):
+        self.open_now()
+        _, other = self.second_tenant()
+        self.assertFalse(layers.on(self.db, other.org_id))
+        y = cat.create_item(self.db, other, {"name_en": "Otherin", "pack_size": 1, "public_price": 5000})
+        with self.db.transaction():
+            inv.post_movement(self.db, other, item_id=y, qty_delta=3, movement_type="opening", unit_cost=D("10"))
+        self.assertEqual(self.db.one("SELECT count(*) n FROM cost_layers WHERE org_id=?", (other.org_id,))["n"], 0)
+
+
+class TestWhatLeavesAndComesBack(Case):
+    def setUp(self):
+        super().setUp()
+        self.open_now()
+        self.x = self.item()
+
+    def test_a_cancelled_purchase_takes_its_own_boxes(self):
+        first = self.buy(self.x, 3, 8000)
+        second = self.buy(self.x, 3, 9000)
+        self.sell(self.x, 2)                                         # two of the first
+        with self.assertRaises(DomainError):                         # partly sold: refused, as today, and nothing moved
+            self.p.cancel(self.ctx, first, "الفاتورة غلط", None)
+        self.assertEqual(self.left(self.x), [(1, "80.000000"), (3, "90.000000")])
+        self.p.cancel(self.ctx, second, "الفاتورة غلط", None)
+        self.assertEqual(self.left(self.x), [(1, "80.000000")])
+        self.assertEqual(self.shelf_cost(self.x), "80.000000")       # and not a figure no purchase ever had
+        self.sound()
+
+    def test_a_cancel_never_leaves_a_cost_nobody_paid(self):
+        """Ten at 30.00, ten at 10.00, nine sold, the second invoice cancelled: the arithmetic of the average said 120.00."""
+        self.buy(self.x, 10, 3000)
+        second = self.buy(self.x, 10, 1000, lot="L2")
+        self.sell(self.x, 9)
+        self.p.cancel(self.ctx, second, "الفاتورة غلط", None)
+        self.assertEqual((self.left(self.x), self.shelf_cost(self.x)), ([(1, "30.000000")], "30.000000"))
+        self.assertEqual(self.profit()["cost"], 27000)
+        self.sound()
+
+    def test_a_supplier_takes_back_the_box_he_sold(self):
+        self.buy(self.x, 2, 8000)
+        self.buy(self.x, 2, 9000, supplier=self.sup2)
+        returns.create(self.db, self.ctx, self.sup2, [{"item_id": self.x, "batch_id": self.lot(self.x), "qty_base": 1,
+                                                      "reason": "damaged"}])
+        self.assertEqual(self.left(self.x), [(2, "80.000000"), (1, "90.000000")])
+        out = self.db.one("SELECT unit_cost FROM stock_movements WHERE movement_type='supplier_return'")
+        self.assertEqual(out["unit_cost"], "90.000000")
+        self.assertEqual(adjust.loss_report(self.db, self.ctx, today(), today())["returned_to_suppliers"], -9000)
+        self.sound()
+
+    def test_less_on_the_shelf_and_more(self):
+        self.buy(self.x, 1, 8000)
+        self.buy(self.x, 2, 9000)
+        b = self.lot(self.x)
+        self.assertEqual(adjust.adjust(self.db, self.ctx, self.x, qty_delta=-2, batch_id=b, reason="lost")["value"], -17000)
+        # one removal from two layers is told as their sum, not as twice a rounded mean
+        self.assertEqual(adjust.loss_report(self.db, self.ctx, today(), today())["total"], -17000)
+        self.assertEqual(adjust.adjust(self.db, self.ctx, self.x, qty_delta=1, batch_id=b, reason="found")["value"], 9000)
+        self.assertEqual(self.left(self.x), [(1, "90.000000"), (1, "90.000000")])
+        self.assertEqual(self.db.one("SELECT basis FROM cost_layers ORDER BY id DESC LIMIT 1")["basis"], "estimate")
+        self.sound()
+
+    def test_a_half_piaster_is_rounded_once(self):
+        """Three units worth 2.5 piasters from two layers: 3 in the audit and 3 in the report. Three times the mean the ledger
+        can hold (six decimals) is 2.4999, and said 2."""
+        with self.db.transaction():
+            b = inv.get_or_create_batch(self.db, self.ctx, self.x, "L1", FAR.isoformat())
+            for q, c in ((1, "0.005"), (2, "0.01")):
+                inv.post_movement(self.db, self.ctx, item_id=self.x, qty_delta=q, batch_id=b, movement_type="purchase", unit_cost=D(c))
+        self.assertEqual(adjust.adjust(self.db, self.ctx, self.x, qty_delta=-3, batch_id=b, reason="damaged")["value"], -3)
+        self.assertEqual(adjust.loss_report(self.db, self.ctx, today(), today())["total"], -3)
+        self.sound()
+
+    def test_a_count_with_less(self):
+        self.buy(self.x, 1, 8000)
+        self.buy(self.x, 2, 9000)
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="جرد تجربة", scope="items", item_ids=[self.x])
+        c.record(self.ctx, sid, item_id=self.x, qty=1, batch_id=self.lot(self.x))
+        c.approve(self.ctx, sid, shortage_reason="lost")
+        self.assertEqual(self.left(self.x), [(1, "90.000000")])
+        self.assertEqual(adjust.loss_report(self.db, self.ctx, today(), today())["total"], -17000)
+        self.assertIn("170.00", self.db.one("SELECT title FROM notifications WHERE kind='stock_loss' ORDER BY rowid DESC")["title"])
+        self.sound()
+
+    def test_stock_with_no_cost_leaves_at_the_average_and_is_marked(self):
+        with self.db.transaction():
+            b = inv.get_or_create_batch(self.db, self.ctx, self.x, "N1", (date.today() + timedelta(days=100)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=self.x, qty_delta=2, batch_id=b, movement_type="opening")
+        lone = self.sell(self.x, 1)
+        self.assertEqual(self.costs(lone), [(1, None)])              # no average yet: not known, as today
+        self.buy(self.x, 1, 8000)
+        self.buy(self.x, 1, 9000)
+        sale = self.sell(self.x, 1)                                  # the lot with no cost expires first
+        self.assertEqual(self.costs(sale), [(1, "85.000000")])
+        t = self.db.one("SELECT t.estimated, l.unit_cost FROM cost_takes t JOIN cost_layers l ON l.id=t.layer_id ORDER BY t.id DESC")
+        self.assertEqual((t["estimated"], t["unit_cost"]), (1, None))
+        self.sound()
+
+    def test_the_hospitals_goods_stay_out(self):
+        with self.db.transaction():
+            b = inv.get_or_create_batch(self.db, self.ctx, self.x, "HK-1", FAR.isoformat(), owner="hospital")
+            inv.post_movement(self.db, self.ctx, item_id=self.x, qty_delta=4, batch_id=b, movement_type="opening", unit_cost=D("5"))
+        self.buy(self.x, 1, 8000)
+        self.assertEqual((self.left(self.x), self.shelf_cost(self.x)), ([(1, "80.000000")], "80.000000"))
+        self.sound()
+
+    def test_a_corrected_pack_keeps_what_the_boxes_cost(self):
+        y = self.item("Packin", pack=6)
+        self.buy(y, 1, 6000)                                         # 10.00 a unit
+        self.buy(y, 1, 7200)                                         # 12.00
+        self.sell(y, 1)                                              # five and six are left
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=y, qty_delta=1, batch_id=self.lot(y), movement_type="adjustment",
+                              unit_cost=D("11"), ref_type="manual_adjust", reason="found")
+        worth = lambda: sum(q * D(c) for q, c in self.left(y))       # noqa: E731
+        self.assertEqual((self.left(y), worth()), ([(5, "10.000000"), (6, "12.000000"), (1, "12.000000")], D(134)))
+        repack.correct_pack(self.db, self.ctx, y, 3, "العلبة 3 شرايط")
+        # 12 old units are 6 new ones: two whole of the first layer, one made of the ends of two, then the rest
+        self.assertEqual(self.left(y), [(2, "20.000000"), (1, "22.000000"), (2, "24.000000"), (1, "24.000000")])
+        self.assertEqual(worth(), D(134))
+        self.assertEqual(self.shelf_cost(y), "22.333333")
+        self.sound()
+        repack.correct_pack(self.db, self.ctx, y, 6, "رجعت 6")
+        self.assertEqual(worth(), D(134))
+        self.assertEqual(sum(q for q, _ in self.left(y)), 12)
+        self.sound()
+
+
+class TestTheGuardAndTheOwnersLine(Case):
+    def setUp(self):
+        super().setUp()
+        self.open_now()
+        self.x = self.item()
+
+    def test_a_discount_is_held_to_the_box_that_leaves(self):
+        """80.00 leaves first: 15% off is fine. The 95.00 box behind it is not sold at 85.00, whatever the average says."""
+        self.buy(self.x, 1, 8000)
+        self.buy(self.x, 1, 9500)
+        self.sell(self.x, 1, discount_bp=1500)
+        sid = self.s.create(self.ctx)
+        with self.assertRaises(DomainError) as e:
+            self.s.add_line(self.ctx, sid, self.x, units=1, discount_bp=1500)
+        self.assertEqual(e.exception.code, "below_cost")
+        self.s.add_line(self.ctx, sid, self.x, units=1, discount_bp=400)
+        self.sound()
+
+    def test_the_cheap_box_goes_at_the_other_counter(self):
+        """15% off was fine while the 80.00 box stood first. It is sold elsewhere before this invoice is paid, and the box that
+        would leave now cost 95.00: refused at the payment, and nothing is written."""
+        self.buy(self.x, 1, 8000)
+        self.buy(self.x, 1, 9500)
+        sid = self.s.create(self.ctx)
+        total = self.s.add_line(self.ctx, sid, self.x, units=1, discount_bp=1500)["total"]
+        self.sell(self.x, 1)
+        with self.assertRaises(DomainError) as e:
+            self.finish(sid, total)
+        self.assertEqual(e.exception.code, "below_cost_refused")
+        self.assertEqual(self.left(self.x), [(1, "95.000000")])
+        self.sound()
+
+    def test_the_owner_sees_what_the_line_will_be_written_at(self):
+        self.buy(self.x, 2, 8000)
+        self.buy(self.x, 2, 9000)
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, self.x, units=1)
+        d = self.s.add_line(self.ctx, sid, self.x, units=2, discount_bp=100)     # a second line takes what the first leaves
+        self.assertEqual([(l["cost"], l["cost_unit"]) for l in sorted(d["lines"], key=lambda l: l["line_no"])],
+                         [(8000, 8000), (17000, None)])
+        sale = self.finish(sid, d["total"])
+        self.assertEqual(self.costs(sale), [(1, "80.000000"), (1, "80.000000"), (1, "90.000000")])
+        self.sound()
+
+    def test_a_box_sold_in_strips(self):
+        y = self.item("Stripin", price=9000, pack=3)
+        self.buy(y, 1, 6000, price=9000)
+        self.buy(y, 1, 7000, price=9000)
+        sale = self.sell(y, 4)
+        self.assertEqual(self.costs(sale), [(3, "20.000000"), (1, "23.333333")])
+        self.assertEqual(sale["total"], 9000 + 3000)                              # the price never follows the layers
+        self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 2}, refund_method="cash", reason="رجع شريطين")
+        self.assertEqual(self.left(y), [(1, "20.000000"), (3, "23.333333")])
+        self.sound()
+
+
+class TestTheShelfSaysOneFigure(Case):
+    def test_expired_lots_at_their_own_cost(self):
+        self.open_now()
+        x = self.item()
+        gone = (date.today() - timedelta(days=40)).isoformat()
+        with self.db.transaction():
+            old = inv.get_or_create_batch(self.db, self.ctx, x, "OLD", gone)
+            for q, c in ((2, "30"), (1, "45.5")):
+                inv.post_movement(self.db, self.ctx, item_id=x, qty_delta=q, batch_id=old, movement_type="purchase", unit_cost=D(c))
+        self.buy(x, 5, 8000)
+        self.assertEqual(expiry_report.expiry_overview(self.db, self.ctx)["expired"]["value_cost"], 10550)
+        self.assertEqual(expiry_report.expiry_list(self.db, self.ctx, "expired")["rows"][0]["value_cost"], 10550)
+        self.assertEqual(reports.stock_report(self.db, self.ctx)["value_cost"], 10550 + 40000)
+        expired_bulk.set_enabled(self.db, self.ctx, True)
+        lines = [{"batch_id": old, "qty": 3}]
+        seen = expired_bulk.preview(self.db, self.ctx, lines, "علب منتهية")
+        self.assertEqual(seen["value_cost"], 10550)
+        done = expired_bulk.execute(self.db, self.ctx, lines, "علب منتهية", value_cost=10550)
+        self.assertEqual(done["value_cost"], 10550)
+        self.assertEqual(self.left(x), [(5, "80.000000")])
+        self.sound()
+
+
+class TestOneWriter(unittest.TestCase):
+    def test_only_the_layers_module_writes_the_two_tables(self):
+        gap = r"""(?:\s|["'])+"""
+        write = re.compile(rf"\b(?:INSERT{gap}INTO|UPDATE|DELETE{gap}FROM|REPLACE{gap}INTO){gap}(?:cost_layers|cost_takes)\b", re.I)
+        found = [str(f.relative_to(ROOT)) for f in [*(ROOT / "app").rglob("*.py"), ROOT / "manage.py", ROOT / "launcher.py"]
+                 if write.search(f.read_text(encoding="utf-8"))]
+        self.assertEqual(found, ["app/inventory/layers.py"])
 
 
 if __name__ == "__main__":
