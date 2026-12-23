@@ -76,6 +76,10 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    first claim is recorded: the hospital's store is open, or a branch's customer was chosen by hand, or a claim is on record;
    the old program's codes alone (50, 10) do not say it. The hospital's goods go back into a lot of the hospital's, never onto
    the pharmacy's shelf or its average cost, and the return's record says whose they were (`owner`).
+11. **The reports of the day** (`day_returns`): the return counts on the day it was made, as any return of an earlier invoice, by
+   the way its money went back and with the cost its goods had: the day's review, the sale screen, the sales report, the
+   profit, the returns report, the staff's report, the check before the close and the owner's summary of the shift. The
+   reports that go by invoice do not carry it, for its invoice is not among theirs.
 
 ## Not here
 Supplier returns against an old E-Stock purchase (same pattern over `Purchase_details`), screens, receipts.

@@ -94,3 +94,16 @@ class TestExpensesAPI(APICase):
         self.assertEqual(r.status_code, 201, r.text)
         d = today()
         self.assertEqual(self.c.get("/api/reports/profit", params={"from": d, "to": d}).json()["expenses_total"], 1000)
+
+    def test_an_answer_that_is_not_yes_or_no_decides_nothing(self):
+        """#268: the word "false" approved the expense."""
+        fin.ensure_defaults(self.db)
+        self.http_login()
+        people.add_user(self.db, self.ctx, username="asst", full_name="A", password=PW, role_code="assistant")
+        e = fin.record(self.db, self.login("asst", PW), category_id=fin.categories(self.db, self.ctx)[0]["id"], amount=1000, paid_from="outside")
+        for wrong in ("false", "true", 1, None):
+            r = self.c.post(f"/api/expenses/{e['id']}/decide", json={"approve": wrong, "reason": "تجربة"}, headers=H)
+            self.assertEqual((r.status_code, r.json()["error"]["code"]), (422, "wrong_shape"), wrong)
+        self.assertEqual(fin.get(self.db, self.ctx, e["id"])["status"], "pending")
+        r = self.c.post(f"/api/expenses/{e['id']}/decide", json={"approve": False, "reason": "تجربة"}, headers=H)
+        self.assertEqual((r.status_code, r.json()["status"]), (200, "rejected"))
