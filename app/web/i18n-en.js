@@ -4574,6 +4574,7 @@ window.I18N_EN = {
   // track 6 (06/12): the sale-done panel and the finish press
   "صنف لم يُضف للفاتورة": "an item did not reach the invoice",
   "لم يتم البيع — 0. راجع الفاتورة واضغط تاني": "The sale was not completed — 0. Check the invoice and press again",
+  "آخر تعديل لم يُحفظ": "The last change was not saved",
   "تم البيع، لكن الشاشة لم تتحدث — افتح شاشة البيع من جديد": "The sale was saved, but the screen did not refresh — open the sale screen again",
   "· دفع 0 ج": " · Paid 0 EGP",
   "· الباقي 0 ج": " · Change 0 EGP",

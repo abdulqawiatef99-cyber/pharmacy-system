@@ -10794,13 +10794,19 @@ function discAsk(v, mode = "pct") {
 }
 
 async function patchLine(lineId, body) {
+  const draw = () => { if ($("#posCart")) renderSale(); };                       // he may have gone to another screen meanwhile
+  POS.refused = null;
   POS.saving = (async () => {            // complete() waits for it (a discount typed, then F9); false = not saved
     try {
       const sid = SALE.id, update = await api(`/api/sales/${sid}/lines/${lineId}`, { method: "PATCH", body });
       if (SALE?.id !== sid || update.version < SALE.version) return true;       // a newer change already shown
-      SALE = update; renderSale(); return true;
+      SALE = update; draw(); return true;
     }
-    catch (er) { toast(er.message, true); renderCart(); return false; }     // the controls show what is saved
+    catch (er) {                         // the controls show what is saved: a refused quantity does not stay in its box as if it were sold
+      toast(POS.refused = er.message, true);
+      if ("qty_base" in body) $("#posCart")?.querySelectorAll(`[data-qty="${CSS.escape(lineId)}"], [data-qline="${CSS.escape(lineId)}"] input`).forEach((inp) => { inp.value = inp.defaultValue; });
+      draw(); return false;
+    }
   })();
   return POS.saving;
 }
@@ -11034,8 +11040,9 @@ function bindCartRows(fresh) {
       if (POS.redrawing || !inp.isConnected) return;
       const q = typedLineQty(inp.value);
       if (q == null) {                       // never saved: the field goes back to the number the line holds
+        POS.saving = Promise.resolve(false);                  // an invalid quantity stops F9 too, as the box and strip pair does
         inp.value = String(l.qty_base);
-        toast("الكمية غير صحيحة: اكتب عدد صحيح", true); renderCart(); return;
+        toast(POS.refused = "الكمية غير صحيحة: اكتب عدد صحيح", true); renderCart(); return;
       }
       if (q === l.qty_base) return;
       if (q === 0) return dropLine(l);
@@ -11567,7 +11574,7 @@ async function complete(findings = null) {
     // lands as the newest text whatever another screen did meanwhile (review 21/12: 5 boxes typed here beat the other
     // screen's 3 and the sale completed at 10 units, silently). The invoice is read first, and when it has moved on
     // the typed text is not saved: the screen shows the invoice as it is now and the cashier presses again.
-    if (active && (active.closest?.("[data-qline]") || isDiscField(active))) {
+    if (active && (active.closest?.("[data-qline], [data-qty]") || isDiscField(active))) {
       let now = null;
       try { now = await api(`/api/sales/${sid}`); } catch { now = null; }
       if (now && SALE?.id === sid && now.version !== SALE.version) {
@@ -11577,7 +11584,7 @@ async function complete(findings = null) {
         return;
       }
     }
-    if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline]") || isDiscField(active)) active.blur();
+    if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline], [data-qty]") || isDiscField(active)) active.blur();
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
     const added = await Promise.all(pendingPosAdds(sid));
@@ -11628,7 +11635,12 @@ async function finishSale(findings, sid) {
   app.inert = true;
   const saved = await POS.saving;
   if (SALE?.id !== sid || !$("#posDone")) return;
-  if (saved === false) { POS.saving = null; return; }   // a field not saved: no sale at the old total (Codex #400)
+  if (saved === false) {                                // a field not saved: no sale at the old total (Codex #400), and the press says so
+    const why = String(POS.refused || "آخر تعديل لم يُحفظ").replace(/[\s.،,]+$/u, "");
+    POS.saving = POS.refused = null;
+    toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
+    return;
+  }
   // The customer box is a search field: a name typed there and not chosen from the list changes nothing. The
   // invoice (its credit, its contract discount) would go to the customer chosen before while the screen shows
   // another name, so the sale waits until the box and the invoice say the same customer.
