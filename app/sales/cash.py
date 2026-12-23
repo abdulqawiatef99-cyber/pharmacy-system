@@ -320,9 +320,9 @@ DENOMINATIONS = [20000, 10000, 5000, 2000, 1000, 500, 100, 50, 25]
 # cash a customer hands over already have. No drawer holds more, so a bigger number is a typing accident (a
 # barcode read into the amount box opened a shift with 6,221,234,567,890.00 EGP) and is refused.
 DRAWER_MAX = 100_000_000
-# Owner 27/11: a close that is out by less than a quarter of a pound passes by itself, for no coin makes such an amount (a strip or
-# a return leaves odd piasters in what the drawer should hold). No reason is asked, nobody is alerted and no list calls it a
-# shortage; it is recorded to the piaster, on the shift's paper, and added up in the closings of the month.
+# Owner 27/11: a difference under a quarter of a pound at the close is passed over (#299). No coin makes such an amount: a strip or a
+# return leaves odd piasters in what the drawer should hold. So no reason is asked, nobody is alerted and no list calls it a
+# shortage; it is still recorded to the piaster, written on the shift's paper, and added up in the closings of the month.
 SMALL_DIFFERENCE = 25
 
 
