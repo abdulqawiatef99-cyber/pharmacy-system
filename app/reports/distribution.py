@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 
 from ..core.permissions import Context
 from ..db import Database
@@ -131,6 +132,15 @@ def _packs(units: int, pack_size) -> Decimal:
     return Decimal(units) / (size if size > 0 else Decimal(1))
 
 
+def _written(units) -> int | float:
+    """A sum of units as it is written: a whole one as it is; with a part of a unit in it (a sachet sold out of a box the card calls
+    one unit now) to two decimals, as the packs are."""
+    exact = Fraction(units)
+    if exact.denominator == 1:
+        return int(exact)
+    return float((Decimal(exact.numerator) / exact.denominator).quantize(Decimal("0.01"), ROUND_HALF_UP))
+
+
 def _shares(rows: list[dict], total: int) -> None:
     """Give each row its share of the whole in basis points, rounded so the rows add up to exactly 10000. Rounding
     each row on its own leaves 99.99% on the screen when three forms split the money evenly (review v2), so the
@@ -174,8 +184,9 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
     items = [i for i in items if not i["is_service"] and (seen_hidden or not i["hidden"])]
     sold = _sold_per_item(db, ctx, lo, hi)
     for i in items:
-        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is, when they are whole
-            sold[i["id"]]["qty"] = units_sold(sold[i["id"]]["sold"], i["pack_size"])[0]
+        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is, exactly: a part of one too
+            n, counted_in = units_sold(sold[i["id"]]["sold"], i["pack_size"])
+            sold[i["id"]]["qty"] = Fraction(n * (i["pack_size"] or 1), counted_in)
     # an item that is inactive but still on the shelf, or sold in the window with nothing left, stays in: it is in
     # the sales report, and leaving it out here would make the two disagree (review P2-6)
     items = [i for i in items
@@ -221,7 +232,7 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
             "code": it["code"], "name": it["name_ar"] or it["name_en"] or "", "name_en": it["name_en"] or "",
             "form": it["dosage_form"] or None, "units": qty, "packs": _packs(qty, it["pack_size"]),
             "price": it["public_price"],
-            "sold_qty": s["qty"], "sold_value": s["revenue"], "dead": dead, "missing": missing,
+            "sold_qty": _written(s["qty"]), "sold_value": s["revenue"], "dead": dead, "missing": missing,
             "near_lots": int(st.get("near_lots") or 0), "expired_lots": int(st.get("expired_lots") or 0),
             "nearest_expiry": st.get("nearest"),
             "cost": cost_piasters(c * 100) if c else None, "stock_value": cost_piasters(exact),
@@ -233,7 +244,7 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
         out_rows.append({
             "form": form, "items": g["items"], "units": g["units"],
             "packs": float(g["packs"].quantize(Decimal("0.01"), ROUND_HALF_UP)),
-            "sold_qty": g["sold_qty"], "sold_value": g["sold_value"],
+            "sold_qty": _written(g["sold_qty"]), "sold_value": g["sold_value"],
             "dead_items": g["dead_items"], "near_lots": g["near_lots"],
             "expired_lots": g["expired_lots"], "missing_items": g["missing_items"],
             "no_cost_items": g["no_cost_items"],
@@ -250,6 +261,7 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
         for k in totals:
             totals[k] += g[k]
     totals["packs"] = float(Decimal(str(totals["packs"])).quantize(Decimal("0.01"), ROUND_HALF_UP))
+    totals["sold_qty"] = _written(sum((g["sold_qty"] for g in groups.values()), Fraction(0)))
     totals["sold_bp"] = 10000 if total_sold else 0
     totals["label"] = TOTAL_AR
     rows.sort(key=lambda r: (r["name"], r["code"] or ""))
@@ -360,10 +372,13 @@ def workbook(db: Database, ctx: Context, lang: str = "ar", *, today: date | None
     d = _collect(db, ctx, today, months, days)
     org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))
 
+    def kind(c, rows):                  # a count with a part of a unit in it keeps its decimals (a whole cell would cut them off)
+        return "num" if c[1] == "int" and any(isinstance(r.get(c[2]), float) for r in rows) else c[1]
+
     def sheet(cols, rows, name, total=None):
         day_format = {"format": "dd mmm yyyy"} if lang == "en" else {}
         return {"name": name, "rtl": lang != "en",
-                "columns": [{"label": c[0], "type": c[1], **(day_format if c[1] == "date" else {})}
+                "columns": [{"label": c[0], "type": kind(c, rows), **(day_format if c[1] == "date" else {})}
                             for c in cols],
                 "rows": [[_value(r, c[2], lang) for c in cols] for r in rows],
                 **({"total": [_value(total, c[2], lang) for c in cols]} if total else {})}

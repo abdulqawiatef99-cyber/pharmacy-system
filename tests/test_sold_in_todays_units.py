@@ -3,11 +3,15 @@
 Ten boxes sold while the card said «box of 1» are 240 sachets once it says 24. The best sellers and the distribution
 table added the ten to the sachets sold after it and read «16 sachets»: a quantity that never was, until the last of the
 old sales left the period. Each sale keeps the pack it was sold in (`sale_allocations.pack_size`). Invented figures."""
+import io
 from datetime import date, timedelta
 from decimal import Decimal
 
+from openpyxl import load_workbook
+
 from app.catalog import repack, service as cat
 from app.inventory import service as inv
+from app.reports import distribution
 from app.sales.service import local_day_bounds
 from tests.test_owner_plan_priority_1_2 import PlanCase
 
@@ -31,6 +35,12 @@ class TestAPackCorrectedAfterItsSales(PlanCase):
     def table(self):
         t = self.call("GET", "/api/reports/distribution")["totals"]
         return t["sold_qty"], t["sold_value"]
+
+    def in_the_file(self, name):
+        """(the sold quantity of the item's own row) in the distribution's Excel file."""
+        rows = list(load_workbook(io.BytesIO(distribution.workbook(self.db, self.ctx)))["الأصناف"].iter_rows(values_only=True))
+        head = next(r for r in rows if "الصنف" in r)
+        return next(r[head.index("مبيعات ٩٠ يوم — الكمية")] for r in rows if name in r)
 
     def test_boxes_before_it_and_sachets_after_it(self):
         item = self.item(1, 30)
@@ -58,15 +68,16 @@ class TestAPackCorrectedAfterItsSales(PlanCase):
         return next((x["qty"], x["pack_size"], x["base_unit_name"]) for x in r["top_items"] if x["item_id"] == item)
 
     def test_corrected_downwards(self):
-        """Codex on 955 and 956: a sachet of a box of 24, once the card says «box of 1», is no whole box. It stays one unit of a box
-        of 24, and 36 of them a box and 12 units, never two boxes; with a box sold after it, 60. No quantity is ever rounded."""
-        for name, sachets, boxes_after, want in (("Alfazone", 1, 0, (1, 24, None)), ("Betacort", 36, 0, (36, 24, None)),
-                                                 ("Gammavit", 36, 1, (60, 24, None)), ("Deltaram", 48, 1, (3, 1, "علبة"))):
+        """Codex on 955 and 956: a sachet of a box of 24, once the card says «box of 1», is no whole box. The best sellers keep it one
+        unit of a box of 24, and 36 of them a box and 12 units, never two boxes; with a box sold after it, 60. The distribution
+        table counts everything in the units of the shelf beside it, so there they are 0.04, 1.5 and 2.5 boxes, in its file too."""
+        for name, sachets, boxes_after, want, boxes in (("Alfazone", 1, 0, (1, 24, None), 0.04), ("Betacort", 36, 0, (36, 24, None), 1.5),
+                                                        ("Gammavit", 36, 1, (60, 24, None), 2.5), ("Deltaram", 48, 1, (3, 1, "علبة"), 3)):
             with self.subTest(sachets=sachets, boxes_after=boxes_after):
-                before = self.table()[0]
                 item = self.item(24, 24 * 5 + sachets, name=name)
                 self.sell(item, units=sachets)
                 repack.correct_pack(self.db, self.ctx, item, 1, "بيتباع بالعلبة", base_unit_name="علبة")
                 if boxes_after:
                     self.sell(item, packs=boxes_after)
-                self.assertEqual((self.row(item), self.table()[0] - before), (want, want[0]))
+                self.assertEqual((self.row(item), self.in_the_file(f"{name} Sachet 24")), (want, boxes))
+        self.assertEqual(self.table()[0], 7.04)                       # 1/24 + 1.5 + 2.5 + 3, added up before it is written
