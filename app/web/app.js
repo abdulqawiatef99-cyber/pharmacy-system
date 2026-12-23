@@ -8430,8 +8430,9 @@ async function viewHospitalStore() {
 // the claim counts base units: a quantity is said in the boxes and strips it was sold in, on the screen and in both files
 const claimQty = (R, l) => fmtStock(l.qty, R.boxes?.[l.item_id] || {});
 function hikmaHospitalSheets(R) {
-  // a discount an item was sold at stands between its price and its total, in a column drawn only when there is one
-  const lineOff = (l, box) => (box.discounted && box.price != null ? Math.min(0, l.value - Math.round((l.qty * box.price) / box.pack_size)) : 0);
+  // a discount an item was sold at stands between its price and its total, in a column drawn only when there is one: as its invoices
+  // recorded it, for each of them priced its own loose strips (four of a box of three at 10.00, two by two, are 13.32 and not 13.33)
+  const lineOff = (l, box) => (box.discounted ? Math.min(0, l.value - l.gross) : 0);
   const goods = (name, part) => {
     const rows = part.lines.map((l) => { const box = R.boxes?.[l.item_id] || {}; return [l.name, claimQty(R, l), box.price ?? "", lineOff(l, box) || "", l.value]; });
     const off = rows.some((r) => r[3]), cut = (r) => (off ? r : r.filter((_, i) => i !== 3));
