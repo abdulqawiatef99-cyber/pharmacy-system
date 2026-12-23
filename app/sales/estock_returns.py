@@ -258,8 +258,8 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         back_lines = _rows(con, "Back_Sales_details", {"sales_id": sales_id})
         back_heads = _rows(con, "Back_sales_header", {"sales_id": sales_id})
         units = SoldUnits(_Arch(con), only={l.get("product_id") for l in lines})
-    units.cards_now(program_packs(db, ctx.org_id, items))      # a strip of a card that knew only the box is a strip, not ten
     # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
+    units.cards_now(program_packs(db, ctx.org_id, items))      # a strip of a card that knew only the box is a strip, not ten
     old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
     keys = [_ident(l.get("details_id")) or str(n) for n, l in enumerate(lines, start=1)]
