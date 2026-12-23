@@ -211,14 +211,6 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .scan-box h3 { margin: 0; font-size: 1rem; }
 .scan-box video { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; display: block; margin-top: 8px; }
 .scan-hint { margin: 8px 0 0; font-weight: 600; }
-/* the phone on the pharmacy's network: the steps at the PC, and the square code */
-.lan-steps { margin: 0; padding-inline-start: 1.6em; }
-.lan-steps > li { margin-block: 14px; }
-.lan-steps > li::marker { font-weight: 700; color: var(--brand); }
-.lan-steps p { margin-block: 6px; }
-.lan-codes { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-block: 8px; }
-.lan-codes figure { margin: 0; text-align: center; }
-.qr { display: block; inline-size: 260px; max-inline-size: 100%; block-size: auto; border: 1px solid var(--line); border-radius: 8px; }
 /* the count screen's own list of items: it scrolls inside a bounded box (the sticky header stays put) instead of
    growing the page with every item, so 379 items or 30,000 leave the page the same length; the variance box still
    sits below it on the page, as it did before */
@@ -505,6 +497,14 @@ th.big { font-size: 1.5rem; }
 .fb { font-size: .875rem; }
 textarea { width: 100%; padding: 8px 12px; border: 1px solid #c9c5bc; border-radius: 10px; font: inherit; background: var(--panel); color: var(--ink); }
 .lan-url { font-size: 1.6rem; font-weight: 700; color: var(--brand); text-align: center; background: var(--brand-soft); border-radius: 12px; padding: 10px; }
+/* the phone on the pharmacy's network: the steps at the PC, and the square code */
+.lan-steps { margin: 0; padding-inline-start: 1.6em; }
+.lan-steps > li { margin-block: 14px; }
+.lan-steps > li::marker { font-weight: 700; color: var(--brand); }
+.lan-steps p { margin-block: 6px; }
+.lan-codes { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-block: 8px; }
+.lan-codes figure { margin: 0; text-align: center; }
+.qr { display: block; inline-size: 260px; max-inline-size: 100%; block-size: auto; border: 1px solid var(--line); border-radius: 8px; }
 
 /* invoice lines: entry number + the line just added (lines may be sorted A→Z) */
 .cart .lno { display: inline-block; min-width: 1.8em; color: var(--muted); font-size: .8em; }
