@@ -2978,6 +2978,9 @@ function sizeInvoiceLayout() {
     const inFlow = dock && !dock.hidden && getComputedStyle(dock).position !== "fixed";
     app.style.setProperty("--invoice-alerts", `${alerts.reduce((sum, el) => sum + el.offsetHeight, 0) + (inFlow ? dock.offsetHeight : 0)}px`);
   };
+  // what is seen of the page while the phone's keyboard is open: the answers of a search end there
+  const seen = () => app.style.setProperty("--seen", `${Math.round(visualViewport.height)}px`);
+  if (window.visualViewport) { visualViewport.addEventListener("resize", seen); seen(); }
   invoiceChromeObserver = new ResizeObserver(fit);
   [header, ...alerts, $("#estockDock")].filter(Boolean).forEach((el) => invoiceChromeObserver.observe(el));
   fit();
@@ -3448,6 +3451,8 @@ function bindQuickAdd() {
     resetResults();
     timer = setTimeout(() => runSearch(false), 250);
   });
+  // a phone: the box he types a name in goes up under the bar, and its answers open right under it, over the keyboard
+  q.addEventListener("focus", () => { if (matchMedia("(max-width: 700px)").matches) picker.scrollIntoView({ block: "start" }); });
   picker.addEventListener("purchase-scan", ({ detail }) => {
     q.focus();
     q.value = detail;
