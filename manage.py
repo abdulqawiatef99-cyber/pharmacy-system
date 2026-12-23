@@ -356,6 +356,9 @@ def cmd_verify(a, s):
     else:
         db = _db(s)
         problems = backup.integrity_problems(db)
+        from app.inventory import layers              # ADR-032: nothing to compare until the owner opens the switch
+        for org in db.all("SELECT id FROM organizations"):
+            problems = problems + layers.problems(db, org["id"])
         anchor = backup.audit_anchor_mismatch(db, s.backup_path)
         if anchor:
             problems = problems + [backup.audit_anchor_message(anchor)]

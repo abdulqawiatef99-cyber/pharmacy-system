@@ -26,7 +26,7 @@ from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
-from . import adjust
+from . import adjust, layers
 
 KEY = "expired_bulk_zero"
 PERMISSION = "inventory.expired_bulk_zero"
@@ -83,16 +83,22 @@ def _expired_rows(db: Database, ctx: Context, today, batch_ids: list[str] | None
     return [dict(r) for r in db.all(sql + exp._ORDER["expired"], params)]
 
 
-def _lot_cost(costs: dict, item_id: str, qty: int) -> int | None:
-    """The value of `qty` units at the item's average cost, in whole piasters, half up: exactly what
-    `adjust.take` returns for the same removal, so the preview and the posted adjustment always agree."""
+def _lot_cost(costs, item_id: str, batch_id: str, qty: int) -> int | None:
+    """The value of the lot's `qty` units, in whole piasters, half up: exactly what `adjust.take` returns for the same
+    removal, so the preview and the posted adjustment always agree. At the item's average cost, or at the lot's own
+    layers once the cost is each box's own (ADR-032)."""
+    if isinstance(costs, layers.Shelf):
+        worth = costs.worth(item_id, batch_id, qty)
+        return int((worth * 100).to_integral_value(ROUND_HALF_UP)) if worth is not None else None
     c = costs.get(item_id)
     if c is None:
         return None
     return int((c * qty * 100).to_integral_value(ROUND_HALF_UP))
 
 
-def _costs(db: Database, ctx: Context) -> dict:
+def _costs(db: Database, ctx: Context):
+    if layers.on(db, ctx.org_id):
+        return layers.Shelf(db, ctx.org_id, ctx.branch_id)
     return {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(
         "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND avg_cost IS NOT NULL",
         (ctx.org_id, ctx.branch_id))}
@@ -112,7 +118,7 @@ def candidates(db: Database, ctx: Context) -> dict:
                "pack_size": r["pack_size"], "base_unit_name": r["base_unit_name"], "batch_no": r["batch_no"],
                "expiry_date": r["expiry_date"], "qty": r["qty"]}
         if with_cost:
-            lot["value_cost"] = _lot_cost(costs, r["item_id"], r["qty"])
+            lot["value_cost"] = _lot_cost(costs, r["item_id"], r["batch_id"], r["qty"])
         lots.append(lot)
     return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "with_cost": with_cost,
             "lots": lots, "max_lots": MAX_LOTS}
@@ -184,7 +190,7 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
 def _summary(rows: list[dict], costs: dict, with_cost: bool) -> dict:
     s = {"lots": len(rows), "items": len({r["item_id"] for r in rows}), "units": sum(r["qty"] for r in rows)}
     if with_cost:
-        values = [_lot_cost(costs, r["item_id"], r["qty"]) for r in rows]
+        values = [_lot_cost(costs, r["item_id"], r["batch_id"], r["qty"]) for r in rows]
         s["value_cost"] = sum(v for v in values if v is not None)
         s["no_cost_lots"] = sum(1 for v in values if v is None)
     return s

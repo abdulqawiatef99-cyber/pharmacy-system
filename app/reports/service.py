@@ -260,7 +260,9 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
         # the price of the lot when it has its own (an older pack bought before a price rise is still sold at
         # its printed price): the item's current price for every pack overstated the stock against the sale
         # screen and the expiry list above (#324 R4)
-        for r in db.all("SELECT coalesce(c.name, 'بدون قسم') category, i.id item_id, sb.qty, ic.avg_cost,"
+        from ..inventory import layers
+        shelf = layers.Shelf(db, ctx.org_id, ctx.branch_id) if layers.on(db, ctx.org_id) else None     # ADR-032
+        for r in db.all("SELECT coalesce(c.name, 'بدون قسم') category, i.id item_id, sb.batch_key, sb.qty, ic.avg_cost,"
                         " coalesce(b.public_price, i.public_price, 0) price, i.pack_size"
                         " FROM stock_balances sb JOIN items i ON i.id=sb.item_id LEFT JOIN categories c ON c.id=i.category_id"
                         " LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
@@ -273,10 +275,11 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
             # app/inventory/service.py stores exactly that as the average cost, so a 0.00 reads here like no
             # cost at all - a 70.00 item would otherwise show 70.00 of expected profit
             cost = None if r["avg_cost"] is None else Decimal(r["avg_cost"])
-            if not cost:
+            worth = shelf.worth(r["item_id"], r["batch_key"], r["qty"]) if shelf else cost and r["qty"] * cost
+            if not worth:
                 no_cost[r["item_id"]] = no_cost.get(r["item_id"], 0) + r["qty"]
             else:
-                g[0] += r["qty"] * cost * 100
+                g[0] += worth * 100
             # an item's balances over several batches are one quantity, as a sale prices them (line_gross):
             # one unit here and two there of a pack of 3 is a whole pack, not three loose units
             k = (r["item_id"], r["price"], r["pack_size"])

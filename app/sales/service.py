@@ -25,7 +25,7 @@ from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id
-from ..inventory import service as inventory
+from ..inventory import layers, service as inventory
 from ..safety.engine import Finding, SafetyEngine
 from . import cash, registers
 
@@ -488,6 +488,11 @@ def qty_words(qty: int, item: dict) -> str:
     pack = "علبة" if pack == "pack" else pack
     whole, rest = divmod(qty, ps)
     return " + ".join(x for x in (f"{whole} {pack}" if whole else "", f"{rest} {unit}" if rest else "") if x)
+
+
+def _piasters(worth: Decimal | None) -> Decimal | None:
+    """Pounds as piasters, still exact."""
+    return None if worth is None else worth * 100
 
 
 def cost_piasters(cost: Decimal) -> int:
@@ -1270,6 +1275,7 @@ class Sales:
             hospital = store_of(s) == "hospital"
             if hospital:
                 from ..inventory.hospital_store import lot_cost as hospital_lot_cost
+            per_lot = not hospital and layers.on(self.db, ctx.org_id)      # each box at its own cost (ADR-032), once opened
             for l in preview["lines"]:
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
                 if item["hidden"]:
@@ -1280,17 +1286,24 @@ class Sales:
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
                 cost_row = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=?"
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
+                left_at = []                     # [(units, EGP a unit)] of the whole line
                 for a in plan:
+                    moved = None
                     if not item["is_service"]:
-                        inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=-a["qty"],
-                                                batch_id=a["batch_id"], movement_type="sale",
-                                                unit_cost=None, ref_type="sale", ref_id=sid,
-                                                ref_line_id=l["id"], branch_id=s["branch_id"])
-                    self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, batch_id, qty_base,"
-                                    " unit_price, unit_cost, pack_price, pack_size) VALUES (?,?,?,?,?,?,?,?)",
-                                    (new_id(), l["id"], a["batch_id"], a["qty"], a["unit_price"],
-                                     (hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
-                                     or (cost_row["avg_cost"] if cost_row else None), a["pack_price"], a["pack_size"]))
+                        moved = inventory.post_movement(self.db, ctx, item_id=l["item_id"], qty_delta=-a["qty"],
+                                                        batch_id=a["batch_id"], movement_type="sale",
+                                                        unit_cost=None, ref_type="sale", ref_id=sid,
+                                                        ref_line_id=l["id"], branch_id=s["branch_id"])
+                    own = ((hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
+                           or (cost_row["avg_cost"] if cost_row else None))
+                    # one row for each cost the units left at: the reports, the claim and the return read these rows
+                    parts = (layers.left_at(self.db, moved) if per_lot and moved else None) or [(a["qty"], own)]
+                    for qty, unit_cost in parts:
+                        self.db.execute("INSERT INTO sale_allocations (id, sale_line_id, batch_id, qty_base,"
+                                        " unit_price, unit_cost, pack_price, pack_size) VALUES (?,?,?,?,?,?,?,?)",
+                                        (new_id(), l["id"], a["batch_id"], qty, a["unit_price"], unit_cost,
+                                         a["pack_price"], a["pack_size"]))
+                    left_at += parts
                 gross = line_gross((a["qty"], a) for a in plan)
                 disc = discount_of(gross, l["discount_bp"])
                 fixed_part = min(l["discount_amount"], gross - disc)     # stored as applied: line_fixed adds up
@@ -1303,6 +1316,7 @@ class Sales:
                 subtotal += gross
                 discount += disc
                 line_cost = (self._hospital_cost(ctx, plan) if hospital else
+                             _piasters(layers.worth(left_at)) if per_lot else
                              Decimal(cost_row["avg_cost"]) * l["qty_base"] * 100      # avg_cost is EGP per base unit
                              if cost_row and cost_row["avg_cost"] is not None else None)
                 if disc and line_cost is not None:
@@ -1702,12 +1716,17 @@ class Sales:
         out = {}
         cut = [l for l in draft["lines"] if l["discount"] > 0]
         costs = self._avg_costs(ctx, draft["branch_id"], cut) if cut and store_of(draft) != "hospital" else {}
+        own = self._own_costs(ctx, draft, draft["lines"]) if cut else None
         for l in cut:
             # update 3 (review P1): a contract's discount counts too, so it is refused when the customer or the item
             # is added, not only at payment where nothing the cashier types could clear it
             disc = l["discount"]
             if store_of(draft) == "hospital":       # the hospital's lots at their own cost (Codex on #620)
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
+                if cost is None:
+                    continue
+            elif own is not None:                   # the boxes this line would take, each at its own cost (ADR-032)
+                cost = _piasters(layers.worth(own[l["id"]]))
                 if cost is None:
                     continue
             else:
@@ -1726,6 +1745,26 @@ class Sales:
             " (SELECT value FROM json_each(?))",
             (ctx.org_id, branch_id, json.dumps([l["item_id"] for l in lines])))}
 
+    def _own_costs(self, ctx: Context, s: dict, lines: list) -> dict[str, list] | None:
+        """{line: [(units, EGP a unit)]} this open invoice would take from the lots' own layers; None while the cost is
+        the average (ADR-032). The lines are walked in the order they were entered, as `_plan` hands the lots out: a second
+        line of the same item takes what the first one leaves."""
+        if store_of(s) == "hospital" or not layers.on(self.db, ctx.org_id):
+            return None
+        ahead: dict[tuple, int] = {}
+        wants, of = [], []
+        for l in sorted(lines, key=lambda l: l["line_no"]):
+            for a in l.get("allocations") or []:
+                lot = (l["item_id"], a.get("batch_id") or "")
+                wants.append((*lot, ahead.get(lot, 0), a["qty"]))
+                of.append(l["id"])
+                ahead[lot] = ahead.get(lot, 0) + a["qty"]
+        out: dict[str, list] = {l["id"]: [] for l in lines}
+        for line_id, rows in zip(of, layers.quote(self.db, ctx.org_id, s["branch_id"], wants,
+                                                  self._avg_costs(ctx, s["branch_id"], lines))):
+            out[line_id] += rows
+        return out
+
     def _owner_line_costs(self, ctx: Context, s: dict, lines: list) -> None:
         """What each line costs and leaves, for the owner's own sale invoice (owner 20/12/2026).
 
@@ -1734,10 +1773,15 @@ class Sales:
         invoice. None where the cost is not known — the screen says «من غير تكلفة» rather than a made-up figure."""
         hospital = store_of(s) == "hospital"
         costs = {} if hospital else self._avg_costs(ctx, s["branch_id"], lines)
+        own = self._own_costs(ctx, s, lines)
         for l in lines:
             if hospital:
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
                 l["cost"], l["cost_unit"] = (cost_piasters(cost) if cost is not None else None), None
+            elif own is not None:                # one cost for a unit is said only when every unit has the same one
+                cost, each = _piasters(layers.worth(own[l["id"]])), {c for _, c in own[l["id"]]}
+                l["cost"] = cost_piasters(cost) if cost is not None else None
+                l["cost_unit"] = cost_piasters(Decimal(each.pop()) * 100) if cost is not None and len(each) == 1 else None
             else:
                 c = costs.get(l["item_id"])
                 unit = Decimal(c) * 100 if c is not None else None
