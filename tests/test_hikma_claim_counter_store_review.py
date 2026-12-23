@@ -3,6 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from app.catalog import service as cat
+from app.core.accounts import iso, parse_iso
 from app.inventory import service as inv
 from app.reports import hikma_claim as hk
 from tests.helpers import today
@@ -55,6 +56,26 @@ class Probes(CounterStoreCase):
         with self.db.transaction():
             self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (today() + "T10:00:00.000Z", d["id"]))
         self.s.void(self.ctx, d["id"], reason="إلغاء تجربة")
+        self._at(d["id"], jan)
+        r2 = hk.claim(self.db, self.ctx, "shibin", (jan + timedelta(days=1)).isoformat(), today())
+        self.assertEqual((r2["counter_store"]["back"], r2["due"]), (3200, 3200))
+
+    def test_a_cancel_right_after_the_claim_is_after_it(self):
+        """The two moments are compared as text. The claim wrote its own to the millisecond («…42.323Z») and a cancel is
+        written to the microsecond («…42.323903Z»), so one made in the same millisecond read as made before the claim, and
+        what the claim had taken off was not put back. A test above met it once in about fifty runs."""
+        self.turn_on()
+        d = self.sell(2, cash=4000)
+        jan = TODAY - timedelta(days=40)
+        self._at(d["id"], jan)
+        r1 = hk.claim(self.db, self.ctx, "shibin", jan.isoformat(), jan.isoformat())
+        saved = hk.issue(self.db, self.ctx, "shibin", jan.isoformat(), jan.isoformat(), expected=r1["fingerprint"])["saved"]
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (today() + "T10:00:00.000Z", d["id"]))
+        self.s.void(self.ctx, d["id"], reason="إلغاء تجربة")
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET voided_at=? WHERE id=?",
+                            (iso(parse_iso(saved["created_at"]) + timedelta(microseconds=1)), d["id"]))
         self._at(d["id"], jan)
         r2 = hk.claim(self.db, self.ctx, "shibin", (jan + timedelta(days=1)).isoformat(), today())
         self.assertEqual((r2["counter_store"]["back"], r2["due"]), (3200, 3200))
