@@ -667,7 +667,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 }
 .invoice-side-scroll { overflow: auto; overscroll-behavior: contain; min-block-size: 0; padding: 10px; }
 .invoice-actions { flex: none; padding: 8px 10px; border-block-start: 1px solid var(--line); }
-.invoice-lines { overflow: auto; overscroll-behavior: contain; scroll-padding-block-start: 2rem; }
+.invoice-lines { overflow: auto; overscroll-behavior: contain; scroll-padding-block-start: 2rem;
+  isolation: isolate; overflow-anchor: none; }      /* typing beside a long invoice does not paint its lines again; its place moves only when it is moved */
 .invoice-lines th { z-index: 1; }
 
 .pos-work { display: flex; flex-direction: column; gap: 6px; max-block-size: max(360px, var(--invoice-space)); }
