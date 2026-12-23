@@ -65,11 +65,13 @@ class TestTheDayItCameBack(_Base):
     def test_the_returns_report_says_which_old_invoice(self):
         self.back()
         r = owner.returns_report(self.db, self.ctx, today(), today())
+        age = (date.fromisoformat(today()) - date(2026, 10, 1)).days              # the old invoice's own day
+        late = age > r["window_days"]
         self.assertEqual((r["totals"]["n"], r["totals"]["by_method"], r["totals"]["late_n"], r["totals"]["other_n"]),
-                         (1, {"credit": 3000, "cash": 500}, 0, 0))
+                         (1, {"credit": 3000, "cash": 500}, int(late), 0))
         row = r["rows"][0]
-        self.assertEqual((row["old_invoice"], row["sale_id"], row["customer"], row["reason"], row["total"], row["age_days"]),
-                         ("1", None, "أحمد تجربة", "مرتجع عميل", 3500, None))
+        self.assertEqual((row["old_invoice"], row["sale_id"], row["customer"], row["reason"], row["total"], row["age_days"], row["late"]),
+                         ("1", None, "أحمد تجربة", "مرتجع عميل", 3500, age, late))
         self.assertEqual([i["qty"] for i in row["items"]], [7])
         self.assertTrue(row["by_name"])
         self.assertIn("نقدي", row["method_label"])

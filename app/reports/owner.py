@@ -218,9 +218,9 @@ def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> 
 
 
 # ------------------------------------------------------------------ returns
-def _old_returns(db: Database, ctx: Context, lo: str, hi: str, by_method: dict) -> list[dict]:
-    """The rows of the returns made of the old program's invoices, their money added to `by_method`. Who sold them and on what
-    day is in the archive alone, so they are never marked as late or as another person's."""
+def _old_returns(db: Database, ctx: Context, lo: str, hi: str, window: int, by_method: dict) -> list[dict]:
+    """The rows of the returns made of the old program's invoices, their money added to `by_method`. Nobody of this program sold
+    them, so none is marked as another person's; a return written before its age was kept is not marked as late."""
     rows = []
     for x in day_returns(db, ctx.org_id, ctx.branch_id, lo, hi):
         for way, amount in x["by_method"].items():
@@ -231,9 +231,9 @@ def _old_returns(db: Database, ctx: Context, lo: str, hi: str, by_method: dict) 
         rows.append({"id": x["return_id"], "at": x["at"], "total": x["refund"], "reason": x["reason"], "created_by": x["user_id"],
                      "by_name": x["by_name"], "sale_id": None, "sale_no": None, "old_invoice": x["sales_id"], "completed_at": None,
                      "sold_by": None, "sold_by_name": None, "customer": who["name"] if who else None, "items": items,
-                     "method_label": "، ".join(METHODS[way] for way in x["by_method"]), "age_days": None, "late": False,
+                     "method_label": "، ".join(METHODS[way] for way in x["by_method"]), "age_days": x["age_days"],
                      "refund_payments": [{"method": way, "amount": v, "channel": None} for way, v in x["by_method"].items()],
-                     "other_seller": False})
+                     "late": (x["age_days"] or 0) > window, "other_seller": False})
     return rows
 
 
@@ -285,7 +285,7 @@ def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         d["late"] = d["age_days"] is not None and d["age_days"] > window
         d["other_seller"] = d["created_by"] != d["sold_by"]
         rows.append(d)
-    rows += _old_returns(db, ctx, lo, hi, by_method)
+    rows += _old_returns(db, ctx, lo, hi, window, by_method)
     rows.sort(key=lambda r: r["at"], reverse=True)
     sold = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                   " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, lo, hi))["t"]

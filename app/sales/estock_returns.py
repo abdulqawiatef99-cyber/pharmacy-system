@@ -353,7 +353,7 @@ def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> 
         if (rec.get("branch_id") or next((m["branch_id"] for m in goods), branch_id)) != branch_id:
             continue
         out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "at": r["at"], "user_id": r["user_id"],
-                    "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"),
+                    "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"), "age_days": rec.get("age_days"),
                     "refund": rec["refund"], "by_method": {way: rec["parts"][part] for part, way in WAYS if rec["parts"].get(part)},
                     "goods": goods, "unknown": sum(m["unit_cost"] is None for m in goods),
                     "cost": sum((Decimal(m["unit_cost"]) * m["qty_delta"] for m in goods if m["unit_cost"] is not None), Decimal(0))})
@@ -527,5 +527,6 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
         out = {"return_id": rid, "refund": refund, "parts": parts, "lines": {str(k): q for k, q in lines.items()}}
         audit.record(db, ctx, ACTION, "estock_sale", sales_id,
                      after={**out, SCALE: 1, "key": key, "reason": reason.strip(), "line_refunds": line_refunds,
-                            "customer_id": inv["customer_id"], "owner": inv["owner"], "branch_id": ctx.branch_id})
+                            "customer_id": inv["customer_id"], "owner": inv["owner"], "branch_id": ctx.branch_id,
+                            "age_days": age if age < 10 ** 6 else None})
     return out
