@@ -8095,7 +8095,7 @@ async function viewExchange() {
     const add = $("#exAdd"), res = $("#exRes");
     let found = [], asked = "";
     const mark = (step) => {
-      const rows = [...res.children], on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
+      const rows = [...res.children].filter((r) => $("[data-xadd]", r)), on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
       rows.forEach((r) => r.classList.toggle("on", r === on));
       on?.scrollIntoView({ block: "nearest" });
     };
@@ -8116,7 +8116,8 @@ async function viewExchange() {
       if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); mark(e.key === "ArrowDown" ? 1 : -1); }
       else if (found.length && e.key === "Enter" && add.q.value.trim() === asked) {
         e.preventDefault();
-        if (!e.repeat) putSafe(found[[...res.children].findIndex((r) => r.classList.contains("on"))], e.shiftKey);
+        const on = $(".res.on [data-xadd]", res);
+        if (on && !e.repeat) putSafe(found[+on.dataset.xadd], e.shiftKey);
       }
     });
     add.addEventListener("submit", async (e) => {
@@ -8124,16 +8125,16 @@ async function viewExchange() {
       const q = add.q.value.trim();
       if (!q) return;
       try {
-        const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.items || r;
+        const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : r.items;      // gone: the item he named, with nothing left to sell
         if (add.q.value.trim() !== q) return;
         if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
-        if (items.length === 1) { await put(items[0], false); return; }
+        if (items.length === 1 && !r.gone) { await put(items[0], false); return; }
         [found, asked] = [items, q];
         res.innerHTML = items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
-          ${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
-          ${it.pack_size > 1 && !it.is_service ? `<button type="button" class="btn small secondary" data-xadd="${i}" data-strip="1">${esc(unitName(it))}</button>` : ""}</div>`).join("");
+          ${it === r.gone ? `<span class="badge b-err">✕ نفد</span></div>` : `${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
+          ${it.pack_size > 1 && !it.is_service ? `<button type="button" class="btn small secondary" data-xadd="${i}" data-strip="1">${esc(unitName(it))}</button>` : ""}</div>`}`).join("");
         res.querySelectorAll("[data-xadd]").forEach((b) => b.addEventListener("click", () => withBusy(b, () => putSafe(found[+b.dataset.xadd], !!b.dataset.strip))));
-        mark(1);
+        if (!r.gone) mark(1);                                  // with the named one gone he chooses by the arrow, never by Enter alone
       } catch (err) { toast(err.message, true); }
     });
     $("#exGo").addEventListener("click", async (ev) => {
@@ -10194,7 +10195,8 @@ function linePrice(l) {
 const draftHere = (tabs) => {
   let last = null;
   try { last = localStorage.getItem(`posLast:${ME.user.id}`); } catch { /* not kept here */ }
-  return tabs.find((d) => d.id === last) || tabs.filter((d) => !d.elsewhere).at(-1);
+  const here = tabs.filter((d) => !d.elsewhere);
+  return here.find((d) => d.id === last) || here.at(-1);
 };
 const keepDraftHere = () => { try { localStorage.setItem(`posLast:${ME.user.id}`, SALE.id); } catch { /* not kept here */ } };
 async function openDraft(id) {
