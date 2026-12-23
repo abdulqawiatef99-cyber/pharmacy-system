@@ -452,6 +452,12 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             take = max(0, min(rest, left[part]))
             parts[part] = take
             rest -= take
+        most = max(line_refunds, key=lambda k: line_refunds[k])
+        if 0 < rest <= min(len(inv["lines"]), line_refunds[most]):
+            # each line is rounded to the piaster and the old invoice was once, as were its own returns: two boxes at 10.005 were
+            # paid 20.01, not 20.02. The piaster comes off the refund; it had refused the customer all of it
+            line_refunds[most] -= rest
+            refund, rest = refund - rest, 0
         if rest > 0:
             raise Conflict(msg("estock.refund_exceeds_received"), code="refund_exceeds_received",
                            details={"refund": refund, "left": left})

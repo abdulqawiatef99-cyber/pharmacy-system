@@ -5,6 +5,7 @@ with 10% off was given back for 100.00, ten more than was paid; and both boxes t
 import random
 from decimal import Decimal
 
+from app.core.errors import Conflict
 from app.sales import estock_returns as er
 from app.sales.cash import CashDrawer
 from tests.test_estock_db_import import Base, product
@@ -65,6 +66,15 @@ class TestAnInvoicesOwnDiscount(Base):
         self.move((self.off("10.0000", "180.0000"), ("100.0000", "100.0000")), docs=((1, 30, 1, "90.0000"),))
         self.assertEqual([(l["returned_units"], l["net"]) for l in er.invoice_lines(self.db, self.ctx, "1")], [(1, 9000), (0, 9000)])
         self.assertEqual(self.take(1, 2), 9000)
+
+    def test_a_piaster_of_rounding_refuses_nobody(self):
+        """Two boxes at 10.005 were paid 20.01; each alone rounds to 10.01. A refund of a pound too much is still refused."""
+        self.move(({"total_after_disc": "20.0100", "total_bill_net": "20.0100", "bill_cash": "20.0100"}, ("10.0050", "10.0050")),
+                  ({"total_after_disc": "19.0000", "total_bill_net": "19.0000", "bill_cash": "19.0000"}, ("10.0000", "10.0000")))
+        self.assertEqual((self.take(1, 1), self.take(1, 2)), (1001, 1000))
+        with self.assertRaises(Conflict) as e:
+            self.take(2, 1, 2)
+        self.assertEqual(e.exception.code, "refund_exceeds_received")
 
     def test_random_invoices_come_back_to_the_piaster(self):
         """Returned line by line in any order, the refunds add up to what was paid for the goods, and never pass it on the way."""
