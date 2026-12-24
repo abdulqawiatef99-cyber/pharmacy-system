@@ -13,6 +13,7 @@ from app.inventory import service as inv
 from app.procurement import returns
 from app.purchasing.service import lot_receipts
 from tests.test_cost_layers import Case
+from tests.test_expired_returns import Expired
 
 
 class BackCase(Case):
@@ -90,6 +91,16 @@ class TestTheBoxCameBack(BackCase):
         self.assertEqual(self.receipts(it), [(old, 2, 2), (new, 2, 2)])
         self.sell(it, 1)
         self.assertEqual(self.receipts(it), [(old, 2, 1), (new, 2, 2)])
+
+
+class TestTheExpired(Expired, BackCase):
+    def test_an_expired_lot_stands_whole_under_its_invoice(self):
+        """The box a customer gave back was offered apart, as goods with no invoice, which their supplier does not take."""
+        it = self.item()
+        i = self.buy(it, 7, 8000)
+        self.undo(self.sell(it, 2), 2)
+        self.expire(it)
+        self.assertEqual([(w["qty"], w["invoice_id"], w["supplier_id"]) for w in self.board()["waiting"]], [(7, i, self.sup)])
 
 
 class TestTwoDeliveriesInOneLot(BackCase):
