@@ -55,7 +55,8 @@ const { chromium } = require('playwright');
   await open(390, 844); out[390] = { ...(await rows()), strip: await strip() };
   await p.locator('#prBody > tr').nth(2).scrollIntoViewIfNeeded();
   const [q, s, a] = [await box('#prBody > tr >> nth=2 >> .prQty'), await box('#prBody > tr >> nth=2 >> .spIn'), await box('#prBody > tr >> nth=2 >> .prAdd')];
-  out.apart = q.x >= s.x + s.width && s.x >= a.x + a.width && Math.abs(q.y - a.y) < 6;                          // three boxes on one line, none over another
+  out.apart = q.x >= s.x + s.width && Math.abs(q.y - s.y) < 6 && a.y + a.height <= q.y + 1;                       // the quantity beside the supplier, the button over them, none over another
+  await p.setViewportSize({ width: 360, height: 800 }); await p.waitForTimeout(150); out.cut = await p.evaluate(() => [...document.querySelectorAll('#prBody .spIn')].filter((x) => x.scrollWidth > x.clientWidth + 1).length);
   console.log(JSON.stringify(out));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -107,6 +108,7 @@ class TestTheOrderIsAList(APICase):
         self.assertLessEqual(out["all"]["low"], 60)
         self.assertGreater(out["opened"], 0)
         self.assertEqual((out["390"]["strip"], out["390"]["wide"], out["apart"]), ([True] * 3, 0, True), out)
+        self.assertEqual(out["cut"], 0)                                                                   # a supplier's name is read whole on the smallest phone
         self.assertLessEqual(out["390"]["tallest"], 300)                                                # it was 467
 
 
