@@ -11391,7 +11391,7 @@ function drawPos(tabs) {
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
     if (!live && res.length === 1 && refuseSuspended(res[0])) return false;
-    if (!live && res.length === 1 && !res[0].guess && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
+    if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null);
