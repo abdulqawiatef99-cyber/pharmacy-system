@@ -573,7 +573,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..core import phone_link
     phone = phone_link.PhoneLink()                # the square code that opens the program on a phone
     accounts.sync_system_roles(db)
-    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -583,6 +582,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..catalog import card as item_card
     item_card.ensure_default_categories(db)
     from ..sales import channels as pay_channels
+    from ..sales.named import Typed
     pay_channels.ensure_defaults(db)
     from ..finance import expenses as fin
     fin.ensure_defaults(db)
@@ -3436,18 +3436,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock, gone = 0, None
+        if stock_first:
+            typed = Typed(query.get("q", ""), res["hint"])
+            named = {r["id"]: 1 if query.get("scan") == "1" else typed.rank(r) for r in rows}      # a code off a barcode is that item, whatever its name
+            for r in rows:
+                r["guess"] = not named[r["id"]]            # Enter never takes it by itself
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
-            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # What he typed names an item that has nothing left to sell, better than any that has: «cetirizine» with only
             # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
             # named is sent beside the answers, and the screen marks none of them for Enter.
-            typed = normalize_text(query.get("q", ""))
-            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
-            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
+            if query.get("meta") == "1" and len(typed.code) >= 3:
                 # alone too, where the finished ones are left out: its last price and «ناقص» without another press
-                gone = next((r for r in rows if named(r) and (only_stock or r["expired_qty"] or any(map(has, rows)))), None)
+                most, some = max((named[r["id"]] for r in rows if has(r)), default=0), any(map(has, rows))
+                gone = max((r for r in rows if named[r["id"]] > most and (only_stock or r["expired_qty"] or some)),
+                           key=lambda r: named[r["id"]], default=None)
                 rows = [r for r in rows if r is not gone]
-            rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
+            rows = sorted(rows, key=lambda r: (not has(r), -named[r["id"]]))       # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
