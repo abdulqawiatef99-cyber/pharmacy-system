@@ -19,11 +19,11 @@ from itertools import islice
 from operator import itemgetter
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 from ..db import Database
-from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name
+from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name, skeleton
 
 AUTO_FUZZY_MIN = 0.97
 SUGGEST_MIN = 0.55
@@ -380,16 +380,31 @@ def name_similarity(q: ParsedName, p: ParsedName) -> float:
 _ARABIC_LETTER = re.compile(r"[\u0600-\u06ff]")
 
 
-def same_script_similarity(db: Database, org_id: str, raw_name: str, item_id: str) -> float:
-    """How close `raw_name` is, as written, to the item's name in the same script (0 when the item has no
-    name in that script). The consonant skeleton lets an Arabic and an English spelling meet; for text that
-    may be keyboard gibberish that is exactly the wrong test (search: a query typed on the other layout)."""
+def name_words(p: ParsedName) -> list[str]:
+    """The words of a parsed name without its bare numbers («b12» is a word, the 5 of «vexal 5» is not)."""
+    return [t for t in p.core_tokens if any(ch.isalpha() for ch in t)]
+
+
+def _letters(p: ParsedName) -> ParsedName:
+    words = name_words(p)
+    return p if len(words) == len(p.core_tokens) else replace(
+        p, core=" ".join(sorted(words)), core_tokens=words, skeleton=skeleton(" ".join(words)))
+
+
+def letters_similarity(db: Database, org_id: str, raw_name: str, item_id: str, same_script: bool = False) -> float:
+    """How close the letters of `raw_name` are to the item's name, its bare numbers left out on both sides: a 5 is the
+    same key on both keyboards and stands in hundreds of names, so by itself it names nothing («vexal 5,5» was answered
+    with «لومكس 5»). `same_script`: as written, and only with the item's name in the same script (0 when it has none).
+    The consonant skeleton lets an Arabic and an English spelling meet; for text that may be keyboard gibberish that is
+    exactly the wrong test (search: a query typed on the other layout)."""
     it = _index(db, org_id).items.get(item_id)
     if it is None:
         return 0.0
-    q = parse_name(raw_name)
+    q = _letters(parse_name(raw_name))
+    if not same_script:
+        return max(name_similarity(q, _letters(p)) for p in it.parsed)
     arabic = bool(_ARABIC_LETTER.search(q.core))
-    return max((spelling_similarity(q, p) for p in it.parsed if bool(_ARABIC_LETTER.search(p.core)) == arabic),
+    return max((spelling_similarity(q, _letters(p)) for p in it.parsed if bool(_ARABIC_LETTER.search(p.core)) == arabic),
                default=0.0)
 
 

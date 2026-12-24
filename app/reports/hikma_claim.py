@@ -364,10 +364,44 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
                 if not owned:
                     continue
                 # gross: before the line's discount, as the sale priced it (two strips of a box of three at 10.00 are 6.66, never 6.67)
+                sold: dict = {}                                       # units by the pack the card had when they were sold
+                for q, a in owned:
+                    sold[a["pack_size"]] = sold.get(a["pack_size"], 0) + q
                 out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
-                            "qty": sum(q for q, _ in owned), "value": v, "gross": priced(owned), "cost": cost,
+                            "sold": sold, "prices": {a["pack_price"] for _, a in owned}, "discounted": bool(l["discount_bp"] or line_fixed(l)),
+                            "value": v, "gross": priced(owned), "cost": cost,
                             "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
     return out
+
+
+def _of_item(rows: dict, key, x: dict) -> None:
+    """Add one line of an invoice to its item's row of the claim."""
+    g = rows.setdefault(key, {**x, "sold": {}, "prices": set(), "discounted": False, "value": 0, "gross": 0, "cost": Decimal(0),
+                              "no_cost": False})
+    for pack, q in x["sold"].items():
+        g["sold"][pack] = g["sold"].get(pack, 0) + q
+    g["prices"] |= x["prices"]
+    for k in ("value", "gross", "cost"):
+        g[k] += x[k]
+    for k in ("discounted", "no_cost"):
+        g[k] = g[k] or x[k]
+
+
+def _count(db: Database, org: str, rows: list[dict]) -> None:
+    """How many of each item, in the units of the pack its card has today, as every report of what was sold counts
+    (`units_sold`): three boxes sold while the card said «box of 1» are three boxes once it says 24, and not three sachets.
+    An item's rows, in either store, are counted in one unit, whose box `pack_size` says; `price` is the price of that box when
+    all of the row was sold at one."""
+    from .service import units_sold
+    ids = json.dumps(sorted({r["item_id"] for r in rows}))
+    pack = {i["id"]: i["pack_size"] or 1 for i in db.all(
+        "SELECT id, pack_size FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (org, ids))}
+    for r in rows:
+        pack[r["item_id"]] = math.lcm(pack.get(r["item_id"], 1), units_sold(r["sold"], pack.get(r["item_id"], 1))[1])
+    for r in rows:
+        r["qty"], r["pack_size"] = units_sold(r.pop("sold"), pack[r["item_id"]])
+        prices = r.pop("prices")
+        r["price"] = prices.pop() if len(prices) == 1 else None
 
 
 def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple[int, Decimal, list[dict]]:
@@ -379,13 +413,7 @@ def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple
             continue
         value += x["value"]
         cost += x["cost"]
-        g = lines.setdefault(x["item_id"], {"item_id": x["item_id"], "name": x["name"], "code": x["code"], "qty": 0,
-                                            "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
-        g["qty"] += x["qty"]
-        g["value"] += x["value"]
-        g["gross"] += x["gross"]
-        g["cost"] += x["cost"]
-        g["no_cost"] = g["no_cost"] or x["no_cost"]
+        _of_item(lines, x["item_id"], x)
     return value, cost, list(lines.values())
 
 
@@ -1012,12 +1040,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
 
     rows: dict[tuple, dict] = {}
     for x in _lines(db, org, sales, hi, unpaid):
-        g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
-        g["qty"] += x["qty"]
-        g["value"] += x["value"]
-        g["gross"] += x["gross"]
-        g["cost"] += x["cost"]
-        g["no_cost"] = g["no_cost"] or x["no_cost"]
+        _of_item(rows, (x["owner"], x["item_id"]), x)
     # The period's invoices as the screen lists them, each with how it was paid and what was paid at the counter, so
     # the claim can be checked against the hospital's own paper invoice by invoice. `paid_cache` holds the period's
     # invoices only at this point (the reversal below reads earlier ones). `paid_at_counter` is the money of the
@@ -1305,6 +1328,7 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         due = due - counter_due + counter_back
     for line, line_cost in zip(c_lines, _split_cost([l["cost"] for l in c_lines], _p(c_cost))):
         line["cost"] = line_cost
+    _count(db, org, [*out["pharmacy"]["lines"], *out["hospital"]["lines"], *c_lines])
     counter_store = {"applied": on, "value": c_value, "cost": _p(c_cost), "due": counter_due,
                      "back": counter_back if on else 0, "from": counter_from, "to": counter_to,
                      "settled": settled_now if on else [],
