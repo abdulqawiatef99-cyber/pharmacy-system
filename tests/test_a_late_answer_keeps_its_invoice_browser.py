@@ -87,6 +87,11 @@ const { chromium } = require('playwright');
   const gone = await next(); await p.focus('#posQ'); await keys('6220000000013'); await enter(); await p.waitForSelector('#posCart [data-rm]');
   make = 400; await p.keyboard.press('Control+Delete'); await keys('6220000000044'); await enter(); await p.waitForFunction((g) => !document.querySelector(`[data-tab="${g}"]`), gone); await p.waitForTimeout(900); make = 0;
   out.closed = { wait, gone, open: await open(), tab: await p.locator(`[data-tab="${wait}"].waits`).count() };
+  // he pressed a tab and went to another screen before it opened: back on the sale, a scan waits for nothing
+  await next(); slowA = true; await p.click(`[data-tab="${a}"]`); await p.evaluate(() => { location.hash = '#/home'; }); await p.waitForFunction(() => !document.querySelector('#posQ')); await p.waitForTimeout(700); slowA = false;
+  await p.evaluate(() => { location.hash = '#/pos'; }); await p.waitForSelector('#posQ'); await p.waitForTimeout(300); const back = await open(); await p.focus('#posQ'); await keys('6220000000013'); await enter(); await p.waitForTimeout(900);
+  out.back = { sale: back, names: await p.evaluate(() => [...document.querySelectorAll('#posCart .name-line b')].map((x) => x.textContent.trim().split(' ')[0].toUpperCase())) };
+  await next();
   // the new invoice never opened: what was scanned for it is on no other, and he is told
   await p.route('**/api/sales', async (r) => { if (r.request().method() !== 'POST') return r.continue(); await new Promise((ok) => setTimeout(ok, 400)); await r.fulfill({ status: 409, json: { error: { code: 'x', message: 'تعذّر' } } }); });
   const stay = await open(); await insert(); await keys('6220000000013'); await enter(); await p.waitForTimeout(700); out.failed = { sale: stay, open: await open(), said: await said() };
@@ -146,10 +151,12 @@ class TestALateAnswerKeepsItsInvoice(APICase):
         with self.subTest("the refusal is said"):
             self.assertIn("لم يُضف إلى الفاتورة السابقة", out["near"]["a finished one scanned, then Insert"]["said"])
             self.assertIn("FINIDREX", out["near"]["a finished one scanned, then Insert"]["said"])
+        with self.subTest("back from another screen"):
+            self.assertIn("ZENTROVEX", out["back"]["names"])
         with self.subTest("closed"):
             now = out["closed"]
             self.assertEqual((self.on(now["wait"])[0], self.on(now["open"])[0], now["tab"]), ([z], ["Corvanol x1"], 1))
             self.assertNotIn(now["open"], (now["wait"], now["gone"]))
         with self.subTest("it never opened"):
-            self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], ["Corvanol x1"]))      # what it held, and nothing more
+            self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], []))
             self.assertIn("لم تُفتح الفاتورة", out["failed"]["said"])
