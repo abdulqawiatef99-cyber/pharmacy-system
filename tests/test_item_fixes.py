@@ -321,6 +321,14 @@ class TestAllTheSpaces(Pharmacy):
             fx.undo_spaces(self.db, self.ctx, done["run"])
         self.assertEqual({r["action"] for r in self.db.all("SELECT action FROM audit_log WHERE entity_id IS NULL AND action LIKE 'item.%'")}, {"item.names_spaced"})
 
+    def test_who_may_not_see_a_hidden_item_does_not_take_its_name_back(self):
+        seen, unseen = self.item(name_ar="زانسين 500مجم 30قرص"), self.item(name_ar="زانخفي 500مجم 30قرص", hidden=True)
+        name = lambda i: self.db.one("SELECT name_ar FROM items WHERE id=?", (i,))["name_ar"]      # noqa: E731
+        run = fx.tidy_spaces(self.db, self.ctx, 2)["run"]
+        weak = replace(self.ctx, permissions=self.ctx.permissions - {"items.hidden"})
+        self.assertEqual(fx.undo_spaces(self.db, weak, run), {"back": 1, "kept": 0})                 # and he is not told that there is another
+        self.assertEqual((name(seen), name(unseen)), ("زانسين 500مجم 30قرص", "زانخفي 500 مجم 30 قرص"))
+
 
 def matching_ids(case, q):
     return matching.search(case.db, case.ctx.org_id, q) if hasattr(matching, "search") else case.db.all("SELECT id FROM items WHERE name_ar_norm LIKE ?", (f"%{normalize_text(q)}%",))
