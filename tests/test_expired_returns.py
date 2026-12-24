@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from app.catalog import service as cat
 from app.core import accounts
@@ -18,6 +19,7 @@ from tests.test_cost_layers import Case
 from tests.test_procurement_estock_quotes import archive
 
 TODAY = local_today()
+HERE = {"name": "صيدلية <تجربة>", "lines": ["شارع <التجربة>", ""]}
 
 
 class Expired(Case):
@@ -25,6 +27,8 @@ class Expired(Case):
 
     def setUp(self):
         super().setUp()
+        rules = patch.dict(er.RULES, starts="2020-01-01")          # the decision in force, whatever today is
+        rules.start(), self.addCleanup(rules.stop)
         self.archive_file = Path(self.db.path).parent / NAME
         if self.ON:
             er.set_enabled(self.db, self.ctx, True)
@@ -82,6 +86,14 @@ class TestTheList(Expired):
             self.buy(it, 1, 8000)
             self.expire(it, days=days)
         self.assertEqual([(w["name_en"], w["days_left"]) for w in self.board()["waiting"]], [("Zan D", 1), ("Zan B", 13), ("Zan C", -1), ("Zan A", -25)])
+
+    def test_what_is_older_than_the_decision_has_no_day_and_stands_last(self):
+        for name, days in (("Zan Old", 3), ("Zan New", 2), ("Zan Older", 9)):
+            it = self.item(name)
+            self.buy(it, 1, 8000)
+            self.expire(it, days=days)
+        with patch.dict(er.RULES, starts=(TODAY + timedelta(days=13)).isoformat()):
+            self.assertEqual([(w["name_en"], w["before_decision"]) for w in self.board()["waiting"]], [("Zan New", False), ("Zan Old", True), ("Zan Older", True)])
 
     def test_what_is_good_what_is_the_hospitals_and_what_has_no_stock_is_not_there(self):
         good, sold, theirs = self.item("Zan Good"), self.item("Zan Sold"), self.item("Zan Theirs")
@@ -239,19 +251,38 @@ class TestTheRequest(Expired):
         self.assertIsNone(self.db.one("SELECT 1 FROM supplier_returns"))
         self.assertIsNone(self.db.one("SELECT 1 FROM expired_register WHERE taken_base IS NOT NULL"))
 
+    def test_a_letter_for_the_supplier_who_is_late(self):
+        q = self.ask(requested_on=(TODAY - timedelta(days=16)).isoformat())
+        paper = er.paper(self.db, self.ctx, q["id"])
+        self.assertEqual(paper["days_left"], -1)
+        page = expired_papers.reminder_page(HERE, paper, TODAY.isoformat())
+        for words in ("صيدلية &lt;تجربة&gt;", "تذكير بالطلب رقم 1", "مورد تجربة أ", "715 لسنة 2026", "Zan One", "Zan Two", "T1"):
+            self.assertIn(words, page)
+
+    def test_what_was_written_off_since_is_said_on_its_row(self):
+        self.assertEqual([r["short"] for r in self.board()["register"]], [False, False])
+        q = self.ask(self.rows[self.it])
+        for item, batch in ((self.it, None), (self.two, None)):
+            batch = self.db.one("SELECT id FROM batches WHERE item_id=?", (item,))["id"]
+            with self.db.transaction():
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=-1, batch_id=batch, movement_type="damage")
+        self.assertEqual(([r["short"] for r in self.board()["register"]], [r["short"] for r in self.board()["requests"][0]["rows"]]), ([True], [True]))
+        self.refused(None, self.take, q, {self.it: 6})
+        self.assertFalse(self.board()["requests"][0]["closed"])
+
     def test_the_papers(self):
         with self.db.transaction():
             self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (self.it,))
         q = self.ask()
-        page = expired_papers.request_page("صيدلية <تجربة>", er.paper(self.db, self.ctx, q["id"]))
-        for words in ("صيدلية &lt;تجربة&gt;", "طلب استلام أدوية منتهية الصلاحية رقم 1", "مورد تجربة أ", "715 لسنة 2026", "Zan One", "T1", "T2", "هيئة الدواء المصرية", "2 وحدة"):
+        page = expired_papers.request_page(HERE, er.paper(self.db, self.ctx, q["id"]))
+        for words in ("صيدلية &lt;تجربة&gt;", "شارع &lt;التجربة&gt;</p>", "طلب استلام أدوية منتهية الصلاحية رقم 1", "مورد تجربة أ", "715 لسنة 2026", "Zan One", "T1", "T2", "هيئة الدواء المصرية", "2 وحدة"):
             self.assertIn(words, page)
         self.assertEqual(page.count('class="doc'), 2, "the notice stands on a sheet of its own")
         self.take(q, {self.it: 6, self.two: 2})
         day = TODAY.isoformat()
         rows = er.register(self.db, self.ctx, day, day)
         self.assertEqual([(r["name_en"], r["request_no"], r["receipt_no"], r["day"]) for r in rows], [(n, 1, "R-9", day) for n in ("Zan Two", "Zan One")])
-        self.assertIn("سجل الأدوية منتهية الصلاحية", expired_papers.register_page("صيدلية", rows, day, day))
+        self.assertIn("سجل الأدوية منتهية الصلاحية", expired_papers.register_page(HERE, rows, day, day))
         self.assertEqual(er.register(self.db, self.ctx, "2020-01-01", "2020-01-31"), [])
 
 

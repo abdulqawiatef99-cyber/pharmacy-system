@@ -131,8 +131,16 @@ def _archive(db: Database, ctx: Context, wanted: dict[str, set[str]]) -> dict[tu
 
 # ------------------------------------------------------------------------------------------------------------ the screen
 def _day_state(expiry: str, today: date) -> dict:
+    """The last day to ask the supplier. A lot whose day passes before the decision starts has none: it says nothing of those."""
     due = date.fromisoformat(expiry) + timedelta(days=RULES["request_days"])
-    return {"due": due.isoformat(), "days_left": (due - today).days, "before_decision": expiry < RULES["starts"]}
+    return {"due": due.isoformat(), "days_left": (due - today).days, "before_decision": due.isoformat() < RULES["starts"]}
+
+
+def _turn(w: dict) -> tuple:
+    """Those that can still be asked for in time first, the nearest day on top; then the late; then what is older than the
+    decision. In the last two the newest is on top."""
+    old, late = w["before_decision"], w["days_left"] < 0
+    return old, late, -w["days_left"] if old or late else w["days_left"], w["name_en"] or w["name_ar"] or "", w["batch_id"]
 
 
 def _names(db: Database, ctx: Context) -> dict[str, str]:
@@ -187,13 +195,14 @@ def board(db: Database, ctx: Context) -> dict:
         w.update({"invoice_no": None, "invoice_date": None, **invoices.get(w["invoice_id"], {})})
         w["supplier"] = names.get(w["supplier_id"])
         w["offers"] = [{**o, "supplier": names.get(o["supplier_id"])} for o in old.get((w["item_id"], w["expiry_date"][:7]), ())] if not w["line_id"] else []
-    # those that still can be asked for in time first, the nearest day on top; then the ones whose day passed, the last to pass on top
-    waiting.sort(key=lambda w: (w["days_left"] < 0, abs(w["days_left"]), w["name_en"] or w["name_ar"] or "", w["batch_id"]))
+    waiting.sort(key=_turn)
     end = exp.horizon_end(today, 1)
     cond, args = exp._where("near", today, end, None)
     coming = [dict(r) for r in db.all(exp._COLS + exp._FROM + cond + exp._ORDER["near"], (*exp._base(ctx), *args))]
     rows = _rows(db, ctx, " AND r.request_id IS NULL")
     asked = _requests(db, ctx, today)
+    for r in (*rows, *(x for q in asked if not q["closed"] for x in q["rows"])):      # somebody wrote them off, or counted fewer, since
+        r["short"] = r["balance"] < sum(kept.get(r["batch_id"], {}).values())
     return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "rules": RULES, "waiting": waiting, "register": rows, "requests": asked,
             "coming": [{k: r[k] for k in ("item_id", "name_en", "name_ar", "pack_size", "base_unit_name", "expiry_date", "qty")} for r in coming],
             "share": _share(db, ctx, today, {x["supplier_id"] for x in (*waiting, *rows, *asked) if x["supplier_id"]}, names),

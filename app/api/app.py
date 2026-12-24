@@ -2089,23 +2089,26 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(await run_in_threadpool(er.cancel, db, ctx, rid))
         if action == "received":
             return J(await run_in_threadpool(er.received, db, ctx, rid, b.get("received_on"), b.get("receipt_no"), b.get("lines")))
-        raise NotFound("عملية غير معروفة")
+        raise NotFound(msg("backup.bad_action"))
 
     @handler
     async def expired_request_page(req):
-        """A4: the request to the supplier, and the notice to the Authority's branch on a sheet of its own."""
+        """A4: the request to the supplier, and the notice to the Authority's branch on a sheet of its own; or the letter to a supplier
+        whose days have passed (?late=1)."""
+        from ..core.clock import local_today
         from ..procurement import expired_papers, expired_returns as er
         ctx = ctx_of(req)
-        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
-        return Response(expired_papers.request_page(org, er.paper(db, ctx, req.path_params["id"])), media_type="text/html; charset=utf-8")
+        org, q = expired_papers.pharmacy(db, ctx.org_id), er.paper(db, ctx, req.path_params["id"])
+        late = req.query_params.get("late") == "1" and q["days_left"] < 0 and not q["closed"]
+        page = expired_papers.reminder_page(org, q, local_today().isoformat()) if late else expired_papers.request_page(org, q)
+        return Response(page, media_type="text/html; charset=utf-8")
 
     @handler
     async def expired_register_page(req):
         from ..procurement import expired_papers, expired_returns as er
         ctx, qp = ctx_of(req), req.query_params
-        org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
         a, b = qp.get("from", ""), qp.get("to", "")
-        return Response(expired_papers.register_page(org, er.register(db, ctx, a, b), a, b), media_type="text/html; charset=utf-8")
+        return Response(expired_papers.register_page(expired_papers.pharmacy(db, ctx.org_id), er.register(db, ctx, a, b), a, b), media_type="text/html; charset=utf-8")
 
     @handler
     async def batch_expiry_correct(req):

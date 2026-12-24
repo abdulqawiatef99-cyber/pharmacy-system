@@ -2,6 +2,7 @@
 Authority's branch behind it, and the register. The program prints them; the owner hands them over himself."""
 from __future__ import annotations
 
+from calendar import monthrange
 from html import escape as e
 
 from ..printing.settings import fmt_month
@@ -17,28 +18,47 @@ def _day(iso: str | None) -> str:
     return f'<bdi dir="ltr">{iso[8:10]}/{iso[5:7]}/{iso[:4]}</bdi>' if iso else "—"
 
 
-def _month(iso: str | None) -> str:
-    return f'<bdi dir="ltr">{e(fmt_month(iso))}</bdi>'
+def _expiry(iso: str) -> str:
+    """12/2026 when it is a month's last day, which is how a box that shows a month only is kept; or the day the box shows."""
+    y, m, d = (int(x) for x in iso.split("-"))
+    return f'<bdi dir="ltr">{e(fmt_month(iso))}</bdi>' if d == monthrange(y, m)[1] else _day(iso)
 
 
 def _name(r: dict) -> str:
     return f"<bdi>{e(r['name_en'] or r['name_ar'] or '')}</bdi>"
 
 
-def _head(org: str, title: str) -> str:
-    return f"<header><h1>{e(org)}</h1><h2>{e(title)}</h2></header>"
+def _head(org: dict, title: str) -> str:
+    """The pharmacy's name, with the lines its own receipt carries under it (its address and its telephone)."""
+    lines = "".join(f'<p class="at">{e(x)}</p>' for x in org["lines"] if x and x.strip())
+    return f"<header><h1>{e(org['name'])}</h1>{lines}<h2>{e(title)}</h2></header>"
+
+
+def pharmacy(db, org_id: str) -> dict:
+    from ..printing import settings
+    return {"name": db.one("SELECT name FROM organizations WHERE id=?", (org_id,))["name"], "lines": settings.get(db, org_id)["lines"]}
 
 
 def _items(rows: list[dict], *, supplier: str | None = None) -> str:
     body = "".join(
-        f"<tr><td>{n}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_month(r['expiry_date'])}</td>"
-        f"<td>{e(qty_words(r['qty_base'], r))}</td><td><bdi>{e(r['invoice_no'] or '—')}</bdi></td><td class='n'>{_day(r['invoice_date'])}</td></tr>"
+        f"<tr><td>{n}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_expiry(r['expiry_date'])}</td>"
+        f"<td class='n'>{e(qty_words(r['qty_base'], r))}</td><td><bdi>{e(r['invoice_no'] or '—')}</bdi></td><td class='n'>{_day(r['invoice_date'])}</td></tr>"
         for n, r in enumerate(rows, 1))
     return ("<table><thead><tr><th>م</th><th>الصنف</th><th>رقم التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>رقم فاتورة الشراء</th><th>تاريخها</th></tr></thead>"
             f"<tbody>{body}</tbody></table>")
 
 
-def request_page(org: str, q: dict) -> str:
+def reminder_page(org: dict, q: dict, today: str) -> str:
+    """The letter to a supplier whose fifteen days have passed and who took nothing yet."""
+    title = f"تذكير بالطلب رقم {q['request_no']}: استلام أدوية منتهية الصلاحية"
+    body = (f'<main class="doc">{_head(org, title)}<p>السادة: <b>{e(q["supplier"])}</b></p><p>التاريخ: {_day(today)}</p>'
+            f'<p>طلبنا منكم بتاريخ {_day(q["requested_on"])} استلام الأدوية الآتية المورَّدة منكم بعد انتهاء صلاحيتها، وانتهى موعد استلامها في {_day(q["due"])}'
+            f' وفق قرار رئيس هيئة الدواء المصرية رقم {RULES["decision"]}، ولم تُستلم حتى تاريخه. نرجو استلامها وتسليمنا إيصالًا مؤرخًا بالأصناف والكميات.</p>'
+            f'{_items(q["rows"])}<div class="sign"><p>ختم الصيدلية وتوقيعها: ................</p><p>استلم التذكير (الاسم والتوقيع والتاريخ): ................</p></div></main>')
+    return PAGE.format(title=e(title), body=body)
+
+
+def request_page(org: dict, q: dict) -> str:
     """The request to the supplier, and on a sheet of its own the notice to the Authority's branch."""
     items, title = _items(q["rows"]), f"طلب استلام أدوية منتهية الصلاحية رقم {q['request_no']}"
     ask = (f'<main class="doc">{_head(org, title)}<p>السادة: <b>{e(q["supplier"])}</b></p><p>تاريخ الطلب: {_day(q["requested_on"])}</p>'
@@ -49,13 +69,14 @@ def request_page(org: str, q: dict) -> str:
     tell = (f'<main class="doc sheet">{_head(org, "إخطار بأدوية منتهية الصلاحية")}<p>السادة: <b>هيئة الدواء المصرية، فرع ................</b></p>'
             f'<p>التاريخ: {_day(q["requested_on"])}</p><p>نحيطكم علمًا بأن الصيدلية عزلت الأدوية الآتية بعد انتهاء صلاحيتها، وقيّدتها في سجل الأدوية المنتهية،'
             f' وطلبت من المورد «{e(q["supplier"])}» استلامها بالطلب رقم {q["request_no"]} بتاريخ {_day(q["requested_on"])}، وفق القرار رقم {RULES["decision"]}.</p>{items}'
+            '<p>رقم ترخيص الصيدلية: ................</p>'
             '<div class="sign"><p>ختم الصيدلية وتوقيعها: ................</p><p>وارد الفرع (الرقم والتاريخ): ................</p></div></main>')
     return PAGE.format(title=e(title), body=ask + tell)
 
 
-def register_page(org: str, rows: list[dict], date_from: str, date_to: str) -> str:
+def register_page(org: dict, rows: list[dict], date_from: str, date_to: str) -> str:
     body = "".join(
-        f"<tr><td>{n}</td><td class='n'>{_day(r['day'])}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_month(r['expiry_date'])}</td>"
+        f"<tr><td>{n}</td><td class='n'>{_day(r['day'])}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_expiry(r['expiry_date'])}</td>"
         f"<td>{e(qty_words(r['qty_base'], r))}</td><td>{e(r['supplier'] or 'غير معروف')}</td><td><bdi>{e(r['invoice_no'] or '—')}</bdi></td>"
         f"<td>{r['request_no'] or '—'}{' في ' + _day(r['requested_on']) if r['request_no'] else ''}</td>"
         f"<td><bdi>{e(r['receipt_no'] or '—')}</bdi>{' في ' + _day(r['received_on']) if r['receipt_no'] else ''}</td><td>{e(r['by_name'] or '')}</td></tr>"
