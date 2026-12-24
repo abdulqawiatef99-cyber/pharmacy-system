@@ -14592,12 +14592,14 @@ async function viewSupplier(id) {
 // A proposal is only shown: the return sends a value only when the person typed it, and the server prices the
 // others at this supplier's own purchase price. A failed ask clears the old figure instead of keeping it.
 const SR = { gen: 0, busy: false };
+// The page asks these two by itself, so neither ever opens the approval box: whoever has no right to the price met the owner's PIN box
+// at every item, with the cursor in it, and the number of boxes he typed went in as the PIN (24/12/2026).
 async function srPropose(l, supplier) {
   if (l.typed) return;                                       // a typed value is the person's, never replaced
   const gen = SR.gen, ask = (l.ask = (l.ask || 0) + 1);
   let v = null;
   try {
-    v = (await api(`/api/supplier-returns/suggest?item=${l.item.id}&batch=${l.batch_id || ""}&supplier=${encodeURIComponent(supplier || "")}`)).unit_value;
+    v = (await api(`/api/supplier-returns/suggest?item=${l.item.id}&batch=${l.batch_id || ""}&supplier=${encodeURIComponent(supplier || "")}`, { quiet403: true })).unit_value;
   } catch { /* unknown here: the server prices it */ }
   if (gen === SR.gen && ask === l.ask && !l.typed) l.unit_value = v;   // typed meanwhile: the person's value stays
 }
@@ -14614,7 +14616,7 @@ async function srCap(l) {
   l.cap = null; l.capSup = null;                               // nothing of the old supplier or batch is read meanwhile
   let cap = null;
   try {
-    cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(batch)}`);
+    cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(batch)}`, { quiet403: true });
   } catch { cap = null; }
   if (gen !== SR.gen || ask !== l.capAsk || $("#srSup")?.value !== sup || (l.batch_id || "") !== batch) return;
   l.cap = cap; l.capSup = cap ? sup : null;
@@ -14815,6 +14817,7 @@ async function viewSupplierReturns(arg) {
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
       const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
       if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
+      SR.busy = true;                                              // one press is one return, however long its answer takes
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,
@@ -14824,8 +14827,13 @@ async function viewSupplierReturns(arg) {
             ...(l.zero_reason && !l.box_value ? { zero_reason: l.zero_reason } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
-        location.hash = "#/supplier-returns";
+        // the empty form, with this return first in the list under it. The address is this screen's own, so going to it drew nothing: the
+        // lines stayed with the button under the cursor, and Enter four seconds later wrote the same return again (24/12/2026)
+        if (location.hash !== "#/supplier-returns") { location.hash = "#/supplier-returns"; return; }
+        await viewSupplierReturns();
+        $("#srNew input")?.focus();                                 // the next return begins with its supplier
       } catch (err) {
+        SR.busy = false;
         const at = lines[err.details?.line];                        // by its place: one item and lot may stand on two lines
         if (at && err.code === "zero_reason_required") {           // bought, and typed 0: why does it go back for nothing
           const why = (prompt(err.message) || "").trim();
