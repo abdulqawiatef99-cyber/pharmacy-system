@@ -117,6 +117,23 @@ function frameOf(source, part) {
   return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
+// The same picture with its light and its dark turned over. Some boxes print their code white on black, or white on blue: the
+// reader inside an Android phone knows none of them, and the bundled one knows the square ones but not the lines.
+function turnedOver(frame) {
+  if (!frame || !frame.data) return frame;                         // nothing to turn: a stand-in of a test
+  const data = frame.data.slice(), dots = new Uint32Array(data.buffer, 0, data.length >> 2);
+  for (let i = 0; i < dots.length; i += 1) dots[i] ^= 0x00ffffff;  // red, green and blue; the fourth byte is not a colour
+  return typeof ImageData !== "undefined" ? new ImageData(data, frame.width, frame.height)
+    : { data, width: frame.width, height: frame.height };
+}
+// What is believed of a picture turned over: the codes that check themselves. A cut piece of any print reads as an ITF or a
+// Codabar now and then, and a picture turned over is one more chance for it.
+const ON_DARK = ["ean_13", "upc_a", "code_128", "qr_code", "data_matrix", "aztec"];
+
+// What a code says, the same from both readers: the separator of a GS1 code is one character (the bundled reader writes it
+// «<GS>» in a code that does not say it is GS1), and the mark some readers put before the first field is not part of it.
+const said = (text) => String(text ?? "").replaceAll("<GS>", "\x1d").replace(/^\x1d+/, "");
+
 // where a code stands in the picture and how long it is (null when the decoder does not say), and how far from the middle:
 // a code of no known place counts as the middle
 const placed = (points, frame) => {
@@ -127,7 +144,7 @@ const placed = (points, frame) => {
     off: Math.hypot(x - frame.width / 2, y - frame.height / 2) };
 };
 const results = (list, frame) => (list || []).filter((r) => r.isValid !== false)
-  .map((r) => ({ raw: r.text, format: FROM_ZXING[r.format] || r.format, ...placed(r.position && Object.values(r.position), frame) }));
+  .map((r) => ({ raw: said(r.text), format: FROM_ZXING[r.format] || r.format, ...placed(r.position && Object.values(r.position), frame) }));
 const plain = (codes) => codes.map(({ raw, format }) => ({ raw, format }));
 
 // The reader for one format list: a native detector or the bundled module, created once and reused for every
@@ -152,29 +169,33 @@ async function reader(formats = FORMATS) {
   return readerCache;
 }
 
-// Reads every code in one frame. Never guesses: a frame with no readable code answers with an empty list.
-const detectFrame = async (source, formats = FORMATS) => plain(await readFrame(source, formats));
-// the same, with the distance of each code from the middle, the nearest first
-async function readFrame(source, formats, part) {
+// Reads every code in one frame, and one with nothing in it once more turned over. Never guesses: a frame with no readable
+// code answers with an empty list.
+const detectFrame = async (source, formats = FORMATS) => {
+  const codes = await readFrame(source, formats);
+  return plain(codes.length ? codes : await readFrame(source, formats, undefined, true));
+};
+// the same for one way of reading, with the distance of each code from the middle, the nearest first. onDark: the picture turned over
+async function readFrame(source, formats, part, onDark = false) {
   const r = await reader(formats);
   let codes;
   if (r.engine === "native") {
     try {
-      const frame = frameOf(source, part);
-      codes = ((await r.det.detect(frame)) || []).map((c) => ({ raw: c.rawValue, format: c.format, ...placed(c.cornerPoints, frame) }));
+      const frame = onDark ? turnedOver(frameOf(source, part)) : frameOf(source, part);
+      codes = ((await r.det.detect(frame)) || []).map((c) => ({ raw: said(c.rawValue), format: c.format, ...placed(c.cornerPoints, frame) }));
     } catch (err) {
       lastError = err;                                   // trap 3: the native read failed; the bundled one takes over
       chosen = Promise.resolve({ engine: "bundled", formats: [...formats] });
       readerCache = null;
-      return readFrame(source, formats, part);
+      return readFrame(source, formats, part, onDark);
     }
   } else {
-    const input = frameOf(source, part);
+    const input = onDark ? turnedOver(frameOf(source, part)) : frameOf(source, part);
     if (!input) return [];
     codes = results(await r.mod.readBarcodes(input, {
       formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 }), input);
   }
-  return codes.sort((a, b) => a.off - b.off);
+  return (onDark ? codes.filter((c) => ON_DARK.includes(c.format)) : codes).sort((a, b) => a.off - b.off);
 }
 
 // A still picture (a file, a Blob, the bytes of a PNG): for a one-off read and for the tests. The bundled reader
@@ -184,7 +205,7 @@ async function detectImage(source, formats = FORMATS) {
   if (r.engine === "native") {
     const bitmap = typeof Blob !== "undefined" && source instanceof Blob ? await createImageBitmap(source) : source;
     const codes = await r.det.detect(bitmap);
-    return (codes || []).map((c) => ({ raw: c.rawValue, format: c.format }));
+    return (codes || []).map((c) => ({ raw: said(c.rawValue), format: c.format }));
   }
   return plain(results(await r.mod.readBarcodes(source, {
     formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 })));
@@ -231,10 +252,13 @@ function plausible(raw, format = "") {
 //   behind, when the hand shakes) waits too: it is taken when the one before it has been away that long and it is the one
 //   in the middle. The time limit starts again at each code.
 //   held: the code read just before this reading began: the same box, still before the camera, is not a new one.
+//   A code printed white on a dark box: of three pictures with nothing in them the third is read turned over, and a code found that
+//   way goes on being read that way. Never while a box he has just sold may still be in his hand (againMs): it is read as it was, for a
+//   picture spent on the other way is a moment without it, and a box missed for long enough is sold twice.
 //   part: () => {x, y, w, h}, what the person sees of the picture.
 async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, formats = FORMATS, everyMs = 150,
   many = false, againMs = 1200, held = null, part } = {}) {
-  let stopped = false, timer = null, deadline = null;
+  let stopped = false, timer = null, deadline = null, onDark = false, empty = 0;
   const seen = new Map(), beside = new Set();            // the boxes handed over, and when each was seen last; those that only stood beside one
   if (held) seen.set(boxOf(held), Date.now());
   const stop = () => {
@@ -253,11 +277,12 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
   const tick = async () => {
     if (stopped) return;
     try {
-      const codes = await readFrame(video, formats, part && part());
+      const codes = await readFrame(video, formats, part && part(), onDark);
       if (stopped) return;
-      if (codes.length) {
+      const now = Date.now(), here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
+      if (!codes.length) { if (!(many && [...seen.keys()].some(here))) { empty += 1; onDark = empty % 3 === 2; } } else {
+        empty = 0;
         const mine = boxOf(codes[0].raw), code = ofOneBox(codes.filter((c) => boxOf(c.raw) === mine));      // the box nearest the middle
-        const now = Date.now(), here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
         const again = many && (here(mine) || (beside.has(mine) && [...seen.keys()].some(here)));
         for (const box of new Set(codes.map((c) => boxOf(c.raw)))) {
           if (here(box) || (box === mine && !again)) { seen.set(box, now); beside.delete(box); } else { seen.delete(box); beside.add(box); }
