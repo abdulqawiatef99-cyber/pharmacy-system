@@ -1724,6 +1724,8 @@ window.I18N_EN = {
 "✕ نفد": "✕ Out of stock",
 "نفد": "Out of stock",
 "⚠ في النواقص": "⚠ On the shortage list",
+"✓ اتسجّل في النواقص": "✓ Written on the shortage list",
+"آخر صلاحية": "Last expiry",
 "الاسم أو الموبايل أو الكود": "Name, mobile or code",
 "مسلسل 0": "Serial 0",
 "0 صنف رصيده صفر مش ظاهر —": "0 items with no stock not shown —",
