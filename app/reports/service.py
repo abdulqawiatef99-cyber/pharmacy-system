@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 from math import lcm
@@ -16,7 +16,7 @@ from ..db import Database
 from ..sales.estock_returns import day_returns
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
-from ..core.clock import pharmacy_tz
+from ..core.clock import pharmacy_tz, same_time_on
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -341,7 +341,9 @@ def home(db: Database, ctx: Context) -> dict:
         # what the drawer actually took: the invoice plus its cash rounding, the way the day review already ties
         # (track 10, money 5: the first screen read up to 0.50 a sale high against the cash in the drawer)
         out["sales"]["taken"] = out["sales"]["total"] + out["sales"]["rounding"]
+        # to the same hour: an open day beside a whole one read «▼ 58%» at six in the evening, when it was 36 (the owner's day, 23/12/2026)
         y_lo, y_hi = local_day_bounds(today - timedelta(days=7))
+        y_hi = min(y_hi, same_time_on(today - timedelta(days=7)))
         out["sales_week_ago"] = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                                        " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, y_lo, y_hi))["t"]
     from ..sales import cash
@@ -359,9 +361,9 @@ def home(db: Database, ctx: Context) -> dict:
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
                          f" AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
         if expired:
-            out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports"})
+            out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports", "at": "expiry"})
         if n - expired > 0:
-            out["alerts"].append({"level": "warning", "text": f"{n - expired} تشغيلة تنتهي صلاحيتها خلال 30 يومًا", "link": "#/reports"})
+            out["alerts"].append({"level": "warning", "text": f"{n - expired} تشغيلة تنتهي صلاحيتها خلال 30 يومًا", "link": "#/reports", "at": "expiry"})
         short = db.one("SELECT count(*) c FROM items WHERE org_id=? AND shortage_at IS NOT NULL", (ctx.org_id,))["c"]
         if short:
             out["alerts"].append({"level": "warning", "text": f"{short} صنف مسجل ناقصًا", "link": "#/shortages"})
@@ -373,6 +375,13 @@ def home(db: Database, ctx: Context) -> dict:
         if ctx.can("sales.create") else {"n": 0}
     if d["n"]:
         out["alerts"].append({"level": "info", "text": f"{d['n']} توصيلة مفتوحة — {d['c'] / 100:,.2f} ج مع مندوب التوصيل", "link": "#/pos"})
+    if ctx.can("purchases.approve") and ctx.can("purchases.read"):
+        # what somebody else typed, or what was left since yesterday: its boxes stand on the shelf and cannot be sold
+        p = db.one("SELECT count(*) n FROM purchase_invoices p WHERE p.org_id=? AND p.branch_id=? AND p.status='draft' AND (coalesce(p.created_by,'')<>? OR p.created_at<?)"
+                   " AND EXISTS (SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=p.id AND +l.org_id=p.org_id)",
+                   (ctx.org_id, ctx.branch_id, ctx.user_id, lo))["n"]
+        if p:
+            out["alerts"].append({"level": "warning", "text": f"{p} فاتورة شراء لم تُعتمد بعد: أصنافها لا تُباع", "link": "#/purchases"})
     if ctx.can("expenses.approve"):
         e = db.one("SELECT count(*) n FROM expenses WHERE org_id=? AND status='pending'", (ctx.org_id,))["n"]
         if e:

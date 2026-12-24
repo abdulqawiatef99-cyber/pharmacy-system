@@ -665,7 +665,7 @@ window.I18N_EN = {
 "افتح «البرنامج والنسخ الاحتياطي»": "Open «Program and backup»",
 "لا توجد بعد": "none yet",
 "⚠ النسخة الاحتياطية متأخرة": "⚠ The backup is late",
-"% عن اليوم نفسه من الأسبوع الماضي": "% vs the same day last week",
+"% عن نفس الوقت من الأسبوع الماضي": "% vs the same time last week",
 "% عن نفس اليوم الأسبوع اللي فات": "% vs the same day last week",
 "+ صنف جديد": "+ New item",
 "+ طريقة دفع": "+ Payment method",
