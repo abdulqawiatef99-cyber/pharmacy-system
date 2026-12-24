@@ -1624,11 +1624,11 @@ const routes = [
   [/^#\/attendance$/, viewAttendance],
   [/^#\/feedback$/, viewFeedback],
   [/^#\/reports$/, viewReports],
-  [/^#\/owner-reports$/, viewOwnerReports],
+  [/^#\/owner-reports(?:\/([a-z-]+))?$/, viewOwnerReports],
   [/^#\/stock-check$/, viewStockCheck],
   [/^#\/profit$/, viewProfit],
   [/^#\/cost-per-lot$/, viewCostPerLot],
-  [/^#\/day-review$/, viewDayReview],
+  [/^#\/day-review(?:\/(\d{4}-\d\d-\d\d))?$/, viewDayReview],
   [/^#\/hikma-claim$/, viewHikmaClaim],
   [/^#\/hospital-store$/, viewHospitalStore],
   [/^#\/expired-zero$/, viewExpiredZero],
@@ -2113,7 +2113,7 @@ const homeTasksHtml = () => {
 const HELP = {
   "pack-review": ["راجع العبوات المنقولة اللي اسمها فيه عدد والبرنامج مسجلها علبة واحدة.", ["راجع العلبة نفسها، واكتب عدد الوحدات اللي بتتباع وسبب اختيارك."]],
   "customer-name-review": ["راجع أسماء نفس الحساب في إي ستوك وتاريخ البيع.", ["اختار الاسم اللي هيظهر في البرنامج واضغط اعتمد الاسم."]],
-  home: ["الصفحة الرئيسية: ملخص اليوم وما يحتاج إلى انتباهك.", ["اضغط على أي تنبيه لفتح الشاشة الخاصة به.", "يسجّل الموظف حضوره وانصرافه من هنا."]],
+  home: ["الصفحة الرئيسية: ملخص اليوم وما يحتاج إلى انتباهك.", ["اضغط على أي تنبيه لفتح الشاشة الخاصة به.", "على شاشة الكمبيوتر الربح وفلوس الخزينة لا يظهران إلا بعد الضغط على «اضغط»، حتى لا يراهما الواقف بجانبك.", "يسجّل الموظف حضوره وانصرافه من هنا."]],
   pos: ["امسح الباركود أو اكتب أول حروف الصنف، ثم اختر طريقة الدفع وأتمم البيع.", ["Enter يضيف علبة، وShift+Enter يضيف وحدة. F1 البحث، و↑ ↓ تختار صنف من الفاتورة: F2 رصيده في الفروع، F3 كارته، F6 كميته، Delete يشيله. F10 يروح للدفع والمرة التانية يحفظ (وF9 يحفظ على طول)، F4 الإيصال، F11 (أو F8) يفتح الدرج بسبب لمن له صلاحية الخزينة، F7 مرتجع واستبدال، Insert فاتورة جديدة، Ctrl+Tab الفاتورة اللي بعدها، Ctrl+Delete إلغاء الفاتورة.", "الدرج يُفتح تلقائيًا مع أي مبلغ نقدي حتى بدون إيصال (مع الطابعة المباشرة فقط). \"اطبع إيصال آخر فاتورة\" يعيد الطباعة بدون فتح الدرج.", "أسرع بيع: امسح الأصناف، ثم Enter على البحث الفاضي ينقلك لخانة «العميل دفع»، وEnter تاني يتمم البيع بالمبلغ بالضبط (أو اكتب المبلغ اللي دفعه الأول). المسح من أي خانة في الشاشة بيضيف الصنف ومبيكتبش في الخانة.", "البيع السريع صف واحد تحت الفاتورة: بيصغر بعد أول صنف، وزر «افتح ▾» يفتحه. وزر «⬆ فوق الفاتورة» ينقله فوقها على الجهاز ده.", "إذا كان الصنف ناقصًا اضغط \"↔ مثيل / بديل\".", "مسح الصنف نفسه مرة أخرى يزيد كميته في السطر نفسه.", "تحذيرات الأصناف يجب تأكيدها قبل البيع، ويُسجَّل التأكيد باسمك."]],
   sales: ["فواتير البيع: ابحث وصفِّ واطبع، واضغط على أي فاتورة لعرض أصنافها.", ["يمكن اختيار أكثر من نوع فاتورة معًا.", "الرقم القصير يُبحث به كرقم فاتورة، والأطول كرقم هاتف أيضًا.", "اختر فواتير بعلامة ✓ ثم \"🖨 المحدد\" لطباعتها وحدها.", "«إلغاء الفاتورة» يلغي البيعة كأنها ماحصلتش: الأصناف ترجع والنقدي يطلع من الخزينة. في نفس اليوم بس ولو مفيش مرتجع؛ بعد كده استخدم المرتجع."]],
   purchases: ["فواتير الشراء: ارفع ملف الفاتورة أو أدخلها يدويًا، وراجعها ثم اعتمدها.", ["لا يتغير المخزون إلا بعد الاعتماد.", "الخانات المنقطة تحتاج إلى مراجعة قبل الاعتماد."]],
@@ -9880,7 +9880,7 @@ async function viewItemHealth() {
 }
 
 // ------------------------------------------------------------------ day review (U2-8)
-async function viewDayReview() {
+async function viewDayReview(day) {
   app.innerHTML = `<section class="panel"><div class="row between"><h1>مراجعة اليوم</h1>
     <label class="f">اليوم ${dmyField('id="drDay"')}</label></div><div id="drOut" class="muted">…</div></section>`;
   const load = async () => {
@@ -9901,6 +9901,7 @@ async function viewDayReview() {
       ${r.drawer.shifts.map((x) => `<p class="muted small">${esc(x.register_name)} — شيفت اتقفل ${esc(stamp(x.closed_at))} — ${esc(x.closed_by || "")}: متوقع ${money(x.expected_cash)}، معدود ${money(x.counted_cash)}، فرق ${money(x.difference)}</p>`).join("")}`;
   };
   $("#drDay").addEventListener("change", () => load().catch((er) => toast(er.message, true)));
+  if (day) setDmy($("#drDay"), day);
   load().catch((er) => { $("#drOut").textContent = er.message; });
 }
 
@@ -16097,8 +16098,33 @@ function backupCard(b) {
   const head = b.green ? "✓ نسخة احتياطية سليمة خارج الجهاز" : "⚠ النسخة الاحتياطية ناقصة";
   const when = b.green ? stamp(b.offsite_at || b.last_backup_at) : (b.last_backup_at ? stamp(b.last_backup_at) : "—");
   const said = b.green ? "" : `${esc(lines.join(" · ") || "افتح «البرنامج والنسخ الاحتياطي»")} · `;
-  return `<div class="${cls}" id="bkCard">${head}<b>${esc(when)}</b><span>${said}<a href="#/system">افتح «البرنامج والنسخ الاحتياطي»</a></span></div>`;
+  return `<div class="${cls}" id="bkCard">${head}<b class="words">${esc(when)}</b><span>${said}<a href="#/system">افتح «البرنامج والنسخ الاحتياطي»</a></span></div>`;
 }
+// The owner's first screen (app/reports/first_screen.py): today until now, the drawer and with whom it is, yesterday; then what waits for his
+// word, what is good to know, and the doors under them. A figure's box opens the page that counts it. At the counter a customer or an assistant
+// can see the glass, so the profit and what the drawer holds wait for a press there; on a phone they are written.
+const peek = (text) => (PHONE.matches ? `<bdi>${esc(text)}</bdi>` : `<button type="button" class="peek" data-peek="${esc(text)}">اضغط</button>`);
+function firstCards(h, diff) {
+  const f = h.first, last = f.yesterday.day, name = new Intl.DateTimeFormat(LOC(), { timeZone: "UTC", weekday: "long" }).format(new Date(`${last}T12:00:00Z`));
+  const sold = (d) => `<span>${d.n} فاتورة</span>${d.profit == null ? "" : `<span><span>مجمل الربح</span> ${peek(money(d.profit))}</span>${d.no_cost ? `<span class="t-low">⚠ ${d.no_cost} سطر بيع بدون تكلفة</span>` : ""}`}`;
+  const odd = f.yesterday.closings.filter((c) => !drawerFits(c.difference));
+  const left = f.drawers.filter((d) => isoDay(new Date(d.opened_at)) <= last), many = f.drawers.length > 1;      // said beside the others that were closed: a drawer nobody counted
+  const closed = odd.length ? odd.map((c) => `<span class="${c.difference < 0 ? "t-bad" : "t-low"}">${c.difference < 0 ? "✕ عجز" : "⚠ زيادة"} <bdi>${money(Math.abs(c.difference))}</bdi> · <bdi>${esc(c.by || c.register)}</bdi></span>`).join("")
+    : f.yesterday.closings.length && !left.length ? `<span class="t-good">✓ الخزينة مطابقة</span>` : "";
+  const open = left.map((d) => `<span class="t-low"><span>⚠ الشيفت لم يُغلق بعد</span>${many || f.yesterday.closings.length ? ` · <bdi>${esc(d.register)}</bdi>` : ""}</span>`).join("");
+  const since = (d) => (isoDay(new Date(d.opened_at)) === f.today.day ? hhmm(d.opened_at) : stamp(d.opened_at));
+  const who = (d) => `<span><bdi>${esc(d.who || "")}</bdi>${d.who ? " · " : ""}<span>من</span> <bdi>${esc(since(d))}</bdi></span>`;
+  return `<section class="totals glance" aria-label="اليوم والخزينة وأمس">
+    <div><a href="#/day-review">اليوم لحد <bdi>${esc(hhmm(new Date().toISOString()))}</bdi></a><b>${money(f.today.net)}</b>${sold(f.today)}
+      ${diff == null ? "" : `<span>${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن نفس الوقت من الأسبوع الماضي</span>`}</div>
+    <div><a href="#/shift">الخزينة الآن</a>${f.drawers.length ? `<b>${peek(money(f.drawers.reduce((t, d) => t + d.cash, 0)))}</b>
+      ${f.drawers.map((d) => (many ? `<span>${esc(d.register)}: ${peek(money(d.cash))}</span>` : "") + who(d)).join("")}` : `<b class="words">الشيفت مغلق</b>`}
+      ${f.courier.n ? `<span class="t-low">مع المندوب <bdi>${money(f.courier.amount)}</bdi></span>` : ""}</div>
+    <div><a href="#/day-review/${last}">أمس (<span>${esc(name)}</span>)</a><b>${money(f.yesterday.net)}</b>${sold(f.yesterday)}${closed}${open}</div>
+    ${backupCard(h.backup)}</section>`;
+}
+const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
+  cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
@@ -16107,30 +16133,43 @@ async function viewHome() {
     catch (err) { toast(err.message, true); }
   }), 0);
   const can = (p) => ME.permissions.includes(p);
-  const diff = h.sales && h.sales_week_ago ? Math.round((h.sales.total - h.sales_week_ago) / h.sales_week_ago * 100) : null;
+  const [now, then] = h.first ? [h.first.today.net, h.first.week_ago] : [h.sales?.total, h.sales_week_ago];        // the figure on the screen beside its own like of last week
+  const diff = h.sales && then > 0 ? Math.round((now - then) / then * 100) : null;
   setTimeout(() => $("#homeResOk")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
     try { await api("/api/backup/restore-result", { method: "POST", body: { dismiss: "result" } }); viewHome(); }
     catch (err) { e.target.disabled = false; toast(err.message, true); }
   }), 0);
-  app.innerHTML = `<section class="panel"><h1>السلام عليكم يا ${esc(ME.user.full_name)}</h1>
-    <div class="quick">
+  const quick = `<div class="quick ${h.first ? "mt" : ""}">
       ${(ME.ui?.home || []).filter(canScreen).map((k, i) => `<a class="btn ${i === 0 ? "big" : "secondary"}" href="#/${k}">${esc(SCREENS[k][0])}</a>`).join("")}
       ${ME.role !== "owner" ? `<button class="btn ${att.open ? "danger" : ""}" id="attBtn">${att.open ? "سجّل انصراف" : "سجّل حضور"}</button>
-        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>${homeTasksHtml()}</section>
+        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>`;
+  const near = h.first && !PHONE.matches;           // at the counter the sale and its sisters stand right under the figures; a phone has them in its bar
+  const doors = `<section class="panel ${h.first ? "mt" : ""}"><h1>السلام عليكم يا ${esc(ME.user.full_name)}</h1>${near ? "" : quick}${homeTasksHtml()}</section>`;
+  // what waits for a decision, the money first; what is only good to know stands in one line under it (whoever has no figures here reads all in one list)
+  const waits = h.first ? h.alerts.filter((a) => !a.know) : h.alerts, know = h.first ? h.alerts.filter((a) => a.know) : [], told = h.first?.money || [];
+  const line = (level, html) => `<li><span class="badge ${lvl[level][0]}">${lvl[level][1]}</span><div>${html}</div></li>`;
+  const open = (a) => (a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>افتح</a>` : "");
+  const attention = `<section class="panel mt"><h2>يحتاج إلى انتباهك${waits.length + told.length && h.first ? ` (${waits.length + told.length})` : ""}</h2>
+    <ul class="notes">${told.map((n) => line(n.level, `${esc(n.text)} <span class="muted">· ${n.who ? `<bdi>${esc(n.who)}</bdi> · ` : ""}<bdi>${esc(stamp(n.at))}</bdi>${n.more ? ` · <a href="#/notifications">${n.more} من النوع نفسه</a>` : ""}</span> <a href="${noticePlace(n)}">افتح</a>`)).join("")}
+      ${waits.map((a) => line(a.level, `${esc(a.text)}${a.amount ? `<span>: <bdi>${money(a.amount)}</bdi> ج · أقدمها <bdi>${esc(dmy(a.oldest))}</bdi></span>` : ""} ${open(a)}`)).join("")}
+      ${waits.length + told.length ? "" : `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
+    ${know.length || h.first?.prices ? `<p class="mt know"><b>للعلم:</b> ${[h.first.prices ? `<a href="#/owner-reports/prices">${h.first.prices} صنف تغيّر سعره اليوم</a>` : "",
+      ...know.map((a) => (a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>${esc(a.text)}</a>` : esc(a.text)))].filter(Boolean).join(" · ")}</p>` : ""}
+    ${h.notifications_unread ? `<p class="mt"><a href="#/notifications">🔔 ${h.notifications_unread} إشعار جديد</a></p>` : ""}</section>`;
+  app.innerHTML = `${h.first ? firstCards(h, h.sales?.n ? diff : null) + (near ? quick : "") : `${doors}
   <div class="totals">
     ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن نفس الوقت من الأسبوع الماضي` : ""}</span></div>` : ""}
     <div>فواتيرك اليوم<b>${h.mine.n}</b><span>${money(h.mine.t)} ج</span></div>
     <div class="${h.shift_open ? "t-ok" : "t-warn"}">${h.shift_open ? "✓ الشيفت مفتوح" : "⚠ الشيفت مغلق"}<b>${h.shift_open ? "شغّال" : "افتحه"}</b></div>
     ${backupCard(h.backup)}
-  </div>
+  </div>`}
   ${h.restore_result ? `<section class="panel mt"><p class="badge b-ok">✓ تم استرجاع نسخة احتياطية وفتح البيانات: ${esc(rowCounts(h.restore_result.counts))}${h.restore_result.last_sale_at ? ` — آخر بيع ${esc(dayDmy(h.restore_result.last_sale_at))}` : ""}</p>
     <p class="muted">النسخة: ${esc(h.restore_result.file || "")} — ${esc(stamp(h.restore_result.at))}${h.restore_result.pre_restore ? `. بياناتك اللي قبلها محفوظة في ${esc(String(h.restore_result.pre_restore).split(/[\\/]/).pop())}` : ""}</p>
     <p class="row"><a class="btn small secondary" href="#/system">البرنامج والنسخ الاحتياطي</a><button class="btn small secondary" id="homeResOk" type="button">تمام</button></p></section>` : ""}
-  <section class="panel mt"><h2>يحتاج إلى انتباهك</h2>
-    <ul class="notes">${h.alerts.map((a) => `<li><span class="badge ${lvl[a.level][0]}">${lvl[a.level][1]}</span><div>${esc(a.text)} ${a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>افتح</a>` : ""}</div></li>`).join("")
-      || `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
-    ${h.notifications_unread ? `<p class="mt"><a href="#/notifications">🔔 ${h.notifications_unread} إشعار جديد</a></p>` : ""}</section>`;
+  ${attention}
+  ${h.first ? doors : ""}`;
+  app.querySelectorAll("[data-peek]").forEach((b) => b.addEventListener("click", () => { b.outerHTML = `<bdi>${esc(b.dataset.peek)}</bdi>`; }));
 }
 
 // ------------------------------------------------------------------ reports
@@ -16441,15 +16480,15 @@ async function viewStockCheck() {
   $("#scPrint").onclick = () => window.print();
   await load();
 }
-async function viewOwnerReports() {
+async function viewOwnerReports(wanted) {          // #/owner-reports/prices: this report, of today (a line of the first screen)
   const list = OWNER_REPORTS.filter((x) => ME.permissions.includes(x.perm));
   if (!list.length) { app.innerHTML = `<section class="panel"><p>هذه التقارير للمالك والمدير.</p></section>`; return; }
-  let cur = (() => { try { return localStorage.getItem("ownerRep"); } catch { return null; } })();
+  let cur = wanted || (() => { try { return localStorage.getItem("ownerRep"); } catch { return null; } })();
   if (!list.some((x) => x.key === cur)) cur = list[0].key;
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">التقارير</a><h1>تقارير المالك</h1></div>${reportTools("own")}</div>
     ${ME.permissions.includes("costs.read") ? `<p class="noprint"><a href="#/cost-per-lot">التكلفة: كل علبة بخصمها</a></p>` : ""}
     <nav class="seg2 wrap noprint" aria-label="التقرير">${list.map((x) => `<button type="button" data-or="${x.key}" class="${x.key === cur ? "on" : ""}">${x.title}</button>`).join("")}</nav>
-    ${rangeBar("orRange")}</section><section class="panel" id="orBox"></section>`;
+    ${rangeBar("orRange", wanted ? "today" : "month")}</section><section class="panel" id="orBox"></section>`;
   let R = null, F = null, T = null;
   const load = async () => {
     if (!F) return;
