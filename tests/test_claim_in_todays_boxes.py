@@ -128,19 +128,36 @@ class TestThePriceOfTheBox(TheClaim):
         self.on_account(item, 1)                                                      # and one that is on it, at another price
         self.assertEqual(self.said(item), (7, 3, "شريط", None, 21200))
 
+    def test_a_strip_that_came_back_takes_its_own_price_with_it(self):
+        """One line of an invoice from two lots, the second one printed at another price (the independent review of 997)."""
+        item = self.item(3, 9000, "Probe Strips", "شريط", stock=1)
+        dearer = self.stock(item, 6, "7", batch="M-dearer")
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET public_price=9600, expiry_date=date(expiry_date,'+90 days') WHERE id=?", (dearer,))
+        sale = self.on_account(item, 2)
+        self.assertEqual(sorted(a["pack_price"] for a in sale["lines"][0]["allocations"]), [9000, 9600])
+        self.assertEqual(self.said(item), (2, 3, "شريط", None, 6200))
+        self.call("POST", f"/api/sales/{sale['id']}/return", json={"lines": {sale["lines"][0]["id"]: 1}, "refund_method": "credit", "reason": "اختبار"})
+        self.assertEqual(self.said(item), (1, 3, "شريط", 9000, 3000))
+
 
 @needs_browser
 class TestWhatIsWritten(TheClaim):
-    def test_the_screen_and_both_files_say_three_boxes(self):
-        item = self.item()
+    def test_the_screen_and_both_files_say_three_boxes_and_twelve_units(self):
+        item, part = self.item(), self.item(24, name="Probe Half", unit="كيس")
         self.on_account(item, 3)
+        self.on_account(part, 12)
+        self.sell(part, units=12)                                                     # to somebody else: no open box is left on the shelf
         repack.correct_pack(self.db, self.ctx, item, 24, "العلبة 24 كيس", base_unit_name="كيس")
+        repack.correct_pack(self.db, self.ctx, part, 1, "العلبة قطعة واحدة", base_unit_name="علبة")
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         self.assertNotIn("error", out)
-        self.assertEqual(out["screen"], [["Probe Sachets", "3 علبة", "720.00"]])
+        self.assertEqual(sorted(out["screen"]), [["Probe Half", "12 وحدة", "120.00"], ["Probe Sachets", "3 علبة", "720.00"]])
 
-        def row(name, sheet):
+        def row(name, sheet, of):
             rows = load_workbook(io.BytesIO(base64.b64decode(out[name])))[sheet].iter_rows(values_only=True)
-            return next([c for c in r if c is not None] for r in rows if r[0] == "Probe Sachets")
-        self.assertEqual(row("hospital", "أدوية من الصيدلية"), ["Probe Sachets", "3 علبة", 240, 720])
-        self.assertEqual(row("internal", "مخزن الصيدلية")[:3], ["Probe Sachets", "3 علبة", 720])
+            return next([c for c in r if c is not None] for r in rows if r[0] == of)
+        self.assertEqual(row("hospital", "أدوية من الصيدلية", "Probe Sachets"), ["Probe Sachets", "3 علبة", 240, 720])
+        self.assertEqual(row("internal", "مخزن الصيدلية", "Probe Sachets")[:3], ["Probe Sachets", "3 علبة", 720])
+        self.assertEqual(row("hospital", "أدوية من الصيدلية", "Probe Half"), ["Probe Half", "12 وحدة", 240, 120])
+        self.assertEqual(row("internal", "مخزن الصيدلية", "Probe Half")[:3], ["Probe Half", "12 وحدة", 120])
