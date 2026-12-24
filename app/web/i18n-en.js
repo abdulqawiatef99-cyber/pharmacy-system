@@ -4293,7 +4293,6 @@ window.I18N_EN = {
 "شيل من هنا الباركود": "Remove from here the barcode",
 "اتباع في 0 فاتورة": "Sold on 0 invoices",
 "✓ اتصحح": "✓ Corrected",
-"رجّع": "Take back",
 "رجّع القديم": "Put the old one back",
 "✓ رجع زي ما كان": "✓ As it was before",
 "0 اسم ناقصه مسافة أو وحدته مكتوبة بطريقة تانية (زي «مج»)، والمعنى مابيتغيّرش.": "0 names want a space or spell their unit another way; the meaning does not change.",

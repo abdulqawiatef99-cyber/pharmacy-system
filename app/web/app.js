@@ -306,7 +306,7 @@ const I18N_FULL_TEXT = [
   [/\(قبلها (-?[\d.]+%|—)\)/g, "(before it $1)"],
   [/، بعد الضريبة (-?[\d.]+%?|—)/g, ", after tax $1"],
   [/(\d+) من (\d+) صنف اتباعوا في آخر (\d+) شهور ليهم قسم \(([\d.]+%?)\)\./g, "$1 of $2 items sold in the last $3 months have a section ($4)."],
-  [/بعد زرار المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
+  [/بعد زر المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
@@ -5857,7 +5857,7 @@ function drawShelfGuide(box, g) {
 function drawSitting(box, r, cats) {
   const sure = r.groups.reduce((n, g) => n + g.count, 0), of = r.sold.items, pct1 = (n) => `${Math.floor(1000 * n / of) / 10}%`;
   let filed = r.sold.filed;
-  const how = () => (of ? `<p id="sugSold"><b>${filed} من ${of} صنف اتباعوا في آخر ${r.sold.months} شهور ليهم قسم (${pct1(filed)}).</b>${r.sold.sure ? ` <span>بعد زرار المؤكد: ${filed + r.sold.sure} (${pct1(filed + r.sold.sure)}).</span>` : ""}</p>` : `<p id="sugSold"></p>`);
+  const how = () => (of ? `<p id="sugSold"><b>${filed} من ${of} صنف اتباعوا في آخر ${r.sold.months} شهور ليهم قسم (${pct1(filed)}).</b>${r.sold.sure ? ` <span>بعد زر المؤكد: ${filed + r.sold.sure} (${pct1(filed + r.sold.sure)}).</span>` : ""}</p>` : `<p id="sugSold"></p>`);
   const again = async () => { await viewCategories(); $("#sugGo")?.click(); };
   box.innerHTML = `${how()}
     <p class="row">${sure ? `<button class="btn" id="sugAll" type="button">طبّق المؤكد كله (${sure} صنف في ${r.groups.length} قسم)</button>` : ""}
