@@ -11406,7 +11406,10 @@ function drawPos(tabs) {
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
-    if (live && (SALE?.id !== saleId || mine !== liveSeq || !q.isConnected)) return;
+    // a scan, or an Enter, made on an invoice he has left since is still for that one (moveOn); a suggestion is not
+    const left = !live && (SALE?.id !== saleId || !q.isConnected);
+    if (!left) if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
+    if (live && !q.isConnected) return;
     // gone: the item he named, with nothing left to sell. The only one he named is the answer of his Enter, whatever guesses came with it:
     // «corvanol 5», Enter, sold the 5 or opened a list of the 5 and the 50, by how fast he had typed
     const res = found.gone ? [found.gone, ...found.items] : live ? found.items : onlyNamed(found);
@@ -11426,8 +11429,8 @@ function drawPos(tabs) {
       return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
     }
-    // he has opened another invoice since: there is no list to show for this one, so what was not added to it is said
-    if (SALE?.id !== saleId || !q.isConnected) { toast(`«${res.length === 1 ? itemText(res[0]) : v}» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه`, true); return false; }
+    // there is no list to show for an invoice he has left, so what was not added to it is said
+    if (left) { toast(`«${res.length === 1 ? itemText(res[0]) : v}» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه`, true); return false; }
     shown = res;                                            // what Enter takes is on the screen: a refused scan has answers too, and draws none
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
@@ -11493,8 +11496,10 @@ function drawPos(tabs) {
     e.preventDefault();
     // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
     // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
-    // A whole code with its check digit right is never cut: the pause was the scanner's own, or the invoice he asked for opened inside it (openTab)
-    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && q.value.trim() !== burst && q.value.trim().endsWith(burst) && !wholeCode(q.value.trim())) q.value = burst;
+    // Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan
+    // (the scanner's own, or the invoice he asked for opening) left the end of the code by itself
+    const all = q.value.trim();
+    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && all !== burst && all.endsWith(burst) && (/\D/.test(all) || all.length > 14 || (wholeCode(burst) && !wholeCode(all)))) q.value = burst;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     if (q.value && (e.repeat || q.value.trim() === doing)) return;
     clearTimeout(liveT); liveSeq++;
@@ -12729,12 +12734,14 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
     $("#posCustRes").querySelectorAll("[data-cust]").forEach((b) => b.addEventListener("click", async () => {
       const sid = SALE.id;
       try {
-        const sale = await askSale("", { method: "PATCH", body: { customer_id: b.dataset.cust } }), pay = posPay(sid);
+        const sale = await askSale("", { method: "PATCH", body: { customer_id: b.dataset.cust } });
         await fillFromCustomer(sale);
         // a Hikma branch's invoice is the claim's: it starts on credit, so the cashier has to mean it to take cash.
         // A delivery is no different (review of 15/12/2026, not an owner rule): the branch's account pays for it, not the courier — cash on
         // a Hikma delivery is the mistake that made the November claim wrong, so the screen no longer starts one.
-        if (sale.hikma_branch && !pay.split && pay.method === "cash") pay.method = "credit";
+        const pay = posPay(sid);
+        if (SALE?.id !== sid) { if (sale.hikma_branch && !pay.split && pay.method === "cash") pay.method = "credit"; return; }      // he is on another invoice by now: it stays with its own
+        if (SALE.hikma_branch && !POS.split && POS.method === "cash") POS.method = "credit";
       }
       catch (er) { toast(er.message, true); }
       if (SALE?.id !== sid) return;
@@ -12966,7 +12973,7 @@ function currentPayments() {
 
 // a discount still being typed (line or invoice): saved before completion like a delivery field (Codex #400)
 const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");
-// a box of the invoice with the cursor in it saves what he typed when the cursor leaves it: finishing the sale and opening another invoice both do that
+// a box of the invoice with the cursor in it saves what he typed when the cursor leaves it: opening another invoice does that too, for the same boxes as complete()
 const saveTyped = (el = document.activeElement) => { if (el?.dataset?.dl || el?.dataset?.pa || el?.closest?.("[data-qline], [data-qty]") || isDiscField(el)) el.blur(); };
 async function complete(findings = null) {
   if (!SALE || !$("#posDone")) return;
@@ -13003,7 +13010,7 @@ async function complete(findings = null) {
         return;
       }
     }
-    saveTyped(active);
+    if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline], [data-qty]") || isDiscField(active)) active.blur();
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
     const added = await Promise.all(pendingPosAdds(sid));
