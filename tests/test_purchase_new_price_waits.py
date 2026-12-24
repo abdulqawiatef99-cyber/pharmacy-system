@@ -75,6 +75,21 @@ class TestTheServer(NewPrice):
         self.assertEqual((self.prices(self.cream), self.prices(self.fresh)), ((48000, [45000, 48000]), (6000, [6000])))      # what stood on the shelf keeps its price
         self.assertEqual(self.db.one("SELECT count(*) n FROM notifications WHERE kind='price_not_applied'")["n"], 0)
 
+    def test_who_may_neither_approve_nor_price_is_asked_for_both_and_nothing_is_written_between(self):
+        i = self.invoice((self.fresh, 6000))
+        self.http_login("asst", PW, client=self.pharm)
+        review, key, token = self.look(i), "both", None
+        self.assertEqual([(w["old"], w["new"]) for w in review["waits"]], [(5600, 6000)])
+        for right in ("purchases.approve", "items.price"):
+            asked = self.refused(self.go(i, review, with_prices=True, key=key, token=token), right)
+            self.assertEqual(self.p.get(self.ctx, i)["invoice"]["status"], "draft")
+            r = self.pharm.post("/api/approvals/check", headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"}, json={
+                "permission": right, "method": "POST", "path": f"/api/purchases/{i}/approve", "challenge": asked["challenge"], "previous": token})
+            self.assertEqual(r.status_code, 200, r.text)
+            token = r.json()["token"]
+        self.assertEqual(self.go(i, review, with_prices=True, key=key, token=token).status_code, 200)
+        self.assertEqual(self.prices(self.fresh), (6000, [6000]))
+
     def test_only_a_true_asks_for_it(self):
         for value in (None, 0, "true", "", []):
             i = self.invoice((self.fresh, 6000))
