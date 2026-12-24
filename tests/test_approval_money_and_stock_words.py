@@ -72,6 +72,7 @@ class Moves(Box):
         self.assertEqual(self.balance(self.bank), 100)
         d = self.refused(self.send("POST", "/api/money/transfer", {"amount": 100, "from": "x"}), "cash.manage")
         self.assertEqual(self.said(d)[1:], [("من", "غير مكتوب في الطلب"), ("إلى", "غير مكتوب في الطلب")])
+        self.assertEqual(self.said(self.refused(self.send("POST", "/api/money/transfer", {"amount": 100, "from": ["x"], "to": {}}), "cash.manage")), self.said(d))
 
     def test_goods_that_leave_the_stock(self):
         strips = self.item("Moves Out 30 tab", 9000, pack=3)
@@ -82,7 +83,13 @@ class Moves(Box):
                                         ("يخرج من المخزون", "Tenprilex 5mg cream · 1 وحدة"), ("السبب", "تالف")])
         with self.db.transaction():
             self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (strips,))
-        self.assertNotIn("Moves Out", self.send("POST", "/api/supplier-returns", body).text)          # what he may not see is not named
+        said = self.said(self.refused(self.send("POST", "/api/supplier-returns", body), "purchases.approve"))
+        self.assertEqual(said[1:3], [("يخرج من المخزون", "Tenprilex 5mg cream · 1 وحدة"), ("وأصناف أخرى", "1")])      # what he may not see is not named, and is counted
+        many = {**body, "lines": [{"item_id": self.item(f"Row {n} syrup", 1000), "qty_base": n + 1, "reason": "damaged"} for n in range(8)]}
+        said = self.said(self.refused(self.send("POST", "/api/supplier-returns", many), "purchases.approve"))
+        self.assertEqual((len(said), said[6], said[7]), (9, ("يخرج من المخزون", "Row 5 syrup · 6 وحدة"), ("وأصناف أخرى", "2")))
+        for lines in (None, "x", [5, None], [{"item_id": "x", "qty_base": {}, "qty_packs": []}], [{}] * 3000):          # nothing is made up, and nothing breaks
+            self.assertEqual(self.refused(self.send("POST", "/api/supplier-returns", {**body, "lines": lines}), "purchases.approve")["summary"]["facts"][0]["value"], "مورد التجربة")
 
     def test_goods_that_go_back_from_one_invoice(self):
         path = f"/api/purchases/{self.c.post('/api/purchases', headers=H, json={'supplier_id': self.sup}).json()['invoice']['id']}"
@@ -93,7 +100,8 @@ class Moves(Box):
             self.db.execute("UPDATE purchase_invoices SET invoice_no='K-77' WHERE id=?", (pid,))
         line = self.db.one("SELECT id FROM purchase_invoice_lines WHERE invoice_id=?", (pid,))["id"]
         d = self.refused(self.send("POST", "/api/supplier-returns", {"supplier_id": self.sup, "invoice_id": pid, "lines": [
-            {"purchase_line_id": line, "paid_units": 4, "bonus_units": 1, "reason": "damaged"}]}), "purchases.approve")
+            {"purchase_line_id": line, "paid_units": 4, "bonus_units": 1, "reason": "damaged"},
+            {"purchase_line_id": "another", "paid_units": 0, "bonus_units": 0}]}), "purchases.approve")                     # nothing of this one goes
         self.assertEqual(self.said(d), [("المورد", "مورد التجربة"), ("يخرج من المخزون", "Tenprilex 5mg cream · 5 وحدة")])
         with self.db.transaction():
             self.db.execute("UPDATE purchase_invoices SET status='approved' WHERE id=?", (pid,))

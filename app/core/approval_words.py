@@ -331,10 +331,11 @@ def _new_item(q):
 def _place(q, source) -> str:
     """The money place he chose, by the name its own list gives it. Whoever never saw that list knows no account's id."""
     from ..finance import money
+    source = str(source or "")
     if source in (money.OUTSIDE, money.DRAWER):
         return q.words(money.source_label(q.db, q.ctx, source))
     try:
-        return money.source_label(q.db, q.ctx, money.resolve(q.db, q.ctx, str(source or "")))
+        return money.source_label(q.db, q.ctx, money.resolve(q.db, q.ctx, source))
     except DomainError:                                              # a standard one nobody has used yet, or none at all
         return q.words(money.STANDARD_ACCOUNTS[source][1] if source in money.STANDARD_ACCOUNTS else msg("approval.not_said"))
 
@@ -396,37 +397,42 @@ def _to_credit(q):
             (msg("approval.fact_reason"), q.typed("reason"))]
 
 
-def _out_of_stock(q, rows) -> list:
-    """Goods that leave the stock: rows of (item, its units), the first by name and the rest counted."""
+def _out_of_stock(q, find, moves=lambda l: True) -> list:
+    """Goods that leave the stock, line by line (`find`: a line's item and its units): the first by name; the rest are counted, and so is
+    one he may not see. `moves`: does this line take anything at all."""
     from ..sales.service import qty_words
-    out = [(msg("approval.fact_goods_out"), qty_words(n, dict(i)), {"item": i["name_en"] or i["name_ar"]})
-           for i, n in rows if i and n and (not i["hidden"] or q.ctx.can("items.hidden"))]
-    return [*out[:SHOWN], (msg("approval.fact_more"), len(out) - SHOWN if len(out) > SHOWN else None)]
+    lines, out, rest = q.body.get("lines"), [], 0
+    for l in lines if isinstance(lines, list) else ():
+        if not isinstance(l, dict) or not moves(l):
+            continue
+        i, n = find(l) if len(out) < SHOWN else (None, None)
+        if i and n and (not i["hidden"] or q.ctx.can("items.hidden")):
+            out.append((msg("approval.fact_goods_out"), qty_words(n, dict(i)), {"item": i["name_en"] or i["name_ar"]}))
+        else:
+            rest += 1
+    return [*out, (msg("approval.fact_more"), rest or None)]
 
 
 def _supplier_return(q):
-    lines, invoice = q.body.get("lines"), q.body.get("invoice_id")
-    lines, rows = [l for l in lines if isinstance(l, dict)] if isinstance(lines, list) else [], []
-    for l in lines:
-        if invoice:
-            i = q.db.one("SELECT i.* FROM purchase_invoice_lines p JOIN items i ON i.id=p.item_id AND i.org_id=p.org_id"
-                         " WHERE p.id=? AND p.invoice_id=? AND p.org_id=?", (str(l.get("purchase_line_id") or ""), str(invoice), q.ctx.org_id))
-            n = (_whole(l.get("paid_units")) or 0) + (_whole(l.get("bonus_units")) or 0)
-        else:
-            i = q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (str(l.get("item_id") or ""), q.ctx.org_id))
-            packs = _whole(l.get("qty_packs"))
-            n = packs * i["pack_size"] if i and packs is not None else _whole(l.get("qty_base"))
-        rows.append((i, n))
+    units = lambda l: (_whole(l.get("paid_units")) or 0) + (_whole(l.get("bonus_units")) or 0)      # noqa: E731
+
+    def by_hand(l):
+        i, packs = q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (str(l.get("item_id") or ""), q.ctx.org_id)), _whole(l.get("qty_packs"))
+        return i, packs * i["pack_size"] if i and packs is not None else _whole(l.get("qty_base"))
+
+    def of_invoice(l):
+        return q.db.one("SELECT i.* FROM purchase_invoice_lines p JOIN items i ON i.id=p.item_id AND i.org_id=p.org_id WHERE p.id=? AND p.invoice_id=?"
+                        " AND p.org_id=?", (str(l.get("purchase_line_id") or ""), str(q.body["invoice_id"]), q.ctx.org_id)), units(l)
     return [(msg("approval.fact_supplier"), _named(q, "suppliers", q.body.get("supplier_id"))),
-            *_out_of_stock(q, rows), (msg("approval.fact_reason"), q.typed("note"))]
+            *(_out_of_stock(q, of_invoice, units) if q.body.get("invoice_id") else _out_of_stock(q, by_hand)),
+            (msg("approval.fact_reason"), q.typed("note"))]
 
 
 def _expired_out(q):
-    lines = q.body.get("lines")
-    rows = [(q.db.one("SELECT i.* FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id WHERE b.id=? AND b.org_id=?",
-                      (str(l.get("batch_id") or ""), q.ctx.org_id)), _whole(l.get("qty")))
-            for l in (lines if isinstance(lines, list) else ()) if isinstance(l, dict)]
-    return [*_out_of_stock(q, rows), (msg("approval.fact_reason"), q.typed("reason"))]
+    def lot(l):
+        return q.db.one("SELECT i.* FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id WHERE b.id=? AND b.org_id=?",
+                        (str(l.get("batch_id") or ""), q.ctx.org_id)), _whole(l.get("qty"))
+    return [*_out_of_stock(q, lot), (msg("approval.fact_reason"), q.typed("reason"))]
 
 
 def _new_expiry(q):
