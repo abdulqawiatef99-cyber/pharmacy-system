@@ -66,6 +66,14 @@ if (typeof document !== "undefined") document.addEventListener("beforeinput", (e
   e.preventDefault();
   document.execCommand("insertText", false, paste ? readNumber(text) : digits(text));
 }, true);
+// The wheel rolls the page and never a number: over the box being typed in, the browser takes a step off at every notch and keeps the page still
+// (8 notes of 200 read 7, a payment of 5,000.00 read 4,999.99). It leaves a read-only box alone, so the box is one while the notch passes
+if (typeof document !== "undefined") document.addEventListener("wheel", (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement) || t.type !== "number" || t.readOnly || t !== document.activeElement) return;
+  t.readOnly = true;
+  setTimeout(() => { t.readOnly = false; });
+}, { capture: true, passive: true });
 // UX-27 (owner 26/11): one line carries boxes and strips, "1 علبة + 1 شريط" typed in one go -> base units.
 // Each part is a whole number (Arabic digits too, empty = 0); null when a part is not, or nothing is asked.
 // + / − on a line: a box when the line is whole boxes, else one strip
@@ -746,12 +754,16 @@ const DEVICE = (() => { try { return localStorage.deviceName ||= newKey(); } cat
 // The owner or a manager types his PIN on this screen; the server checks it once and gives back a
 // token for that one action (permission + API path) for 90 seconds, on this screen only (cleared when
 // leaving it). The PIN itself is never kept (#137).
-let APPROVAL = null;
+// OPENED: the approval that opened someone else's invoice stays beside the one of its return, for as long as that page
+// is open: the figures of the return and the page drawn again after it are that invoice, read again.
+let APPROVAL = null, OPENED = null;
 const approvalHeaders = (action, operation) => {
-  if (APPROVAL && APPROVAL.until > Date.now()) return APPROVAL.action === action && APPROVAL.operation === operation ? { "X-Approval": APPROVAL.token } : {};
-  APPROVAL = null; return {};
+  if (APPROVAL && APPROVAL.until <= Date.now()) APPROVAL = null;
+  if (OPENED && OPENED.until <= Date.now()) OPENED = null;
+  if (APPROVAL && APPROVAL.action === action && APPROVAL.operation === operation) return { "X-Approval": APPROVAL.token };
+  return OPENED && OPENED.action === action && operation === undefined ? { "X-Approval": OPENED.token } : {};
 };
-window.addEventListener("hashchange", () => { APPROVAL = null; });
+window.addEventListener("hashchange", () => { APPROVAL = OPENED = null; });
 
 // Owner request 31: a new item that looks like one already there. The warning names the existing item; adding it
 // anyway is the owner's or a manager's call (items.add_duplicate), anyone else is told so before his PIN is asked.
@@ -809,6 +821,9 @@ function takeLoginPrefill() {
   } catch { return null; }
 }
 async function askApproval(details, message, method, path, operation) {
+  const summary = details?.summary;
+  // the PIN opens what the server says it opens: the figures of a return are a read of its invoice, not the return
+  if (summary?.method === "GET") { method = "GET"; path = summary.target; operation = undefined; }
   // only who really holds what is asked (a discount: whose own limit covers it); ownerOnly: no manager holds it
   let list = [], ownerOnly = false;
   try {
@@ -822,17 +837,20 @@ async function askApproval(details, message, method, path, operation) {
   }
   let dlg = $("#approveDlg");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "approveDlg"; document.body.append(dlg); }
-  const summary = details?.summary;
-  const facts = summary ? [
-    summary.amount == null ? null : `المبلغ: ${money(summary.amount)} ج`,
-    summary.public_price == null ? null : `السعر: ${money(summary.public_price)} ج`,
-    summary.qty == null ? null : `الكمية: ${summary.qty}`,
-  ].filter(Boolean) : [];
+  // what he approves, in the server's words; an action the server has no words for shows the figures it carries
+  const facts = summary?.facts || [
+    summary?.amount == null ? null : { label: "المبلغ", value: `${money(summary.amount)} ج` },
+    summary?.public_price == null ? null : { label: "السعر", value: `${money(summary.public_price)} ج` },
+    summary?.qty == null ? null : { label: "الكمية", value: summary.qty },
+  ].filter(Boolean);
+  // the badge says it already; and «ادخل بكلمة المرور» was the box before this one, he chose an approval there
+  const plain = details?.pin_session || message === `ليس لديك صلاحية: ${details?.label}`;
   dlg.innerHTML = `<form method="dialog" class="approve">
     <h2>يحتاج إلى موافقة</h2>
-    <p class="badge b-warn">⚠ ${esc(details?.label || message)}</p>
-    <p class="muted">${esc(message)}</p>
-    ${summary ? `<p class="small"><bdi>${esc(summary.target)}</bdi>${facts.map((fact) => ` · <span>${esc(fact)}</span>`).join("")}</p>` : ""}
+    <p class="badge b-warn">⚠ ${esc(summary?.title || details?.label || message)}</p>
+    ${plain ? "" : `<p class="muted">${esc(message)}</p>`}
+    ${facts.length ? `<table class="approve-facts"><tbody>${facts.map((f, i) => `<tr><td class="muted">${f.label === facts[i - 1]?.label ? "" : esc(f.label)}</td>
+      <td>${[f.item && bidi(upperEn(f.item)), f.at && esc(stamp(f.at)), f.value != null && `<bdi>${esc(f.value)}</bdi>`].filter(Boolean).join(" · ")}</td></tr>`).join("")}</tbody></table>` : ""}
     ${ownerOnly ? `<p class="badge b-info">ℹ المالك فقط يستطيع الموافقة على هذا</p>` : ""}
     <label class="f">من سيوافق <select name="who">${list.map((a) => `<option value="${esc(a.id)}">${esc(a.full_name)} — ${esc(a.role_name)}</option>`).join("")}</select></label>
     <label class="f">رقمه السري <input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label>
@@ -859,6 +877,7 @@ async function askApproval(details, message, method, path, operation) {
         form.pin.value = ""; form.pin.focus(); return;
       }
       APPROVAL = { id: who, action: `${method} ${path}`, operation, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
+      if (/^GET \/api\/sales\/[^/]+$/.test(APPROVAL.action)) OPENED = APPROVAL;
       dlg.close(); resolve(true);
     });
     dlg.addEventListener("cancel", () => resolve(false), { once: true });
@@ -1004,7 +1023,9 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   // A write approval uses the same operation key as the request and its retries.
   if (!["GET", "HEAD"].includes(method) && !path.startsWith("/api/auth/") && !path.startsWith("/api/setup")) opts.headers["Idempotency-Key"] = _key || newKey();
-  Object.assign(opts.headers, approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
+  // the figures of a return write nothing: the server reads them as its invoice, under the approval that opened it
+  const reads = body?.preview === true && method === "POST" && /^(\/api\/sales\/[^/]+)\/(?:return|exchange)$/.exec(apiPath);
+  Object.assign(opts.headers, reads ? approvalHeaders(`GET ${reads[1]}`) : approvalHeaders(`${method} ${apiPath}`, opts.headers["Idempotency-Key"]));
   let r, data, ctl = null, timer = null;
   const who = ME?.user?.id;
   API.busy++;                                     // a screen with a request in flight is never reloaded by itself (#153)
@@ -1054,7 +1075,7 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
-    APPROVAL = null;
+    APPROVAL = OPENED = null;
     // same Idempotency-Key: if the first attempt did post, the server replays it instead of posting again
     if (_approvals < API_MAX_APPROVALS) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [] });
   }
@@ -8853,8 +8874,20 @@ async function viewHikmaClaim() {
     <p><a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة: الرصيد والإدخال</a></p>
     <details id="hkSet"><summary>عميل كل فرع والدفعة المقدمة</summary><div id="hkSetBox" class="muted">…</div></details>
     <div id="hkLine" class="mt"></div>
+    <p class="badge b-warn" id="hkOld" hidden>⚠ الأرقام اللي تحت مش للي اخترته دلوقتي. اضغط «اعرض».</p>
     <div id="hkOut"></div></section>`;
-  let R = null, REGEN = null, WHY = "";
+  let R = null, REGEN = null, WHY = "", READ = "";
+  // The two files and the recording belong to the claim that is drawn. With another branch or other days chosen they are closed, and the figures grey, until
+  // that claim is read: «Excel للمستشفى» gave the first branch's file while the second one's name stood over it
+  const chosen = () => [$("#hkB").value, isoDmy($("#hkF")), isoDmy($("#hkT"))].join(" ");
+  const follow = () => {
+    const old = R && READ !== chosen();
+    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = !R || old;
+    $("#hkOld").hidden = !old;
+    $("#hkOut").style.opacity = old ? ".45" : "";
+  };
+  for (const id of ["#hkF", "#hkT"]) ["input", "change"].forEach((ev) => $(id).addEventListener(ev, follow));
+  $("#hkB").addEventListener("change", () => { follow(); $("#hkGo").click(); });      // the branch is one press: its claim for the same days is read at once
   // Display only: keep the signed amounts used by issue, regeneration and export.
   const hospitalCredit = (total) => total < 0 ? `<p class="t-ok">رصيد لصالح المستشفى <b>${money(-total)}</b></p>` : "";
   // review P1: the owner picks each branch's customer (E-Stock codes 50 / 10 are only the default) and the advance
@@ -8939,7 +8972,7 @@ async function viewHikmaClaim() {
       <p class="t-warn small" id="hkWhyErr" hidden>اكتب سبب إعادة التوليد (٣ حروف على الأقل)</p>
       <button class="btn" id="hkRegen">إعادة توليد المطالبة</button>
       <p class="muted small">إعادة التوليد بتستبدل أرقام المطالبة المسجلة، والسبب بيتسجل في سجل التغييرات.</p>`;
-    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = true;
+    R = null; follow();
     $("#hkRegen").addEventListener("click", () => withBusy($("#hkRegen"), async () => {
       WHY = $("#hkWhy").value.trim();
       const short = WHY.length < 3;        // the server asks for three characters: the screen says the same, in place
@@ -8975,14 +9008,15 @@ async function viewHikmaClaim() {
   // figures would be, not in a toast that fades before it is read.
   const refused = (er) => {
     $("#hkOut").innerHTML = `<h2>هذه الفترة أقدم من آخر مطالبة مسجلة</h2><p class="t-warn">${esc(er.message)}</p>`;
-    $("#hkXH").disabled = $("#hkXI").disabled = $("#hkSave").disabled = true;
+    R = null; follow();
   };
   const load = async (regen = null) => {
     REGEN = regen || null;
+    const asked = chosen();
     R = await api(`/api/reports/hikma-claim?branch=${$("#hkB").value}&from=${isoDmy($("#hkF"))}&to=${isoDmy($("#hkT"))}`
       + (regen ? `&regen=${encodeURIComponent(regen)}` : ""));
+    READ = asked;
     const a = R.account;
-    $("#hkSave").disabled = false;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
       ${!R.saved ? "" : R.saved.total === R.total && R.saved.invoices === R.invoices && R.saved.date_from === R.from && R.saved.date_to === R.to
@@ -9004,7 +9038,7 @@ async function viewHikmaClaim() {
         <tbody>${R.invoices_list.map((i) => `<tr class="${i.paid && !i.settled ? "has-err" : ""}"><td>${i.sale_no}</td><td>${esc(dmy(dayOf(i.completed_at)))}</td><td class="num">${money(i.total)}</td><td class="num">${i.paid ? `${money(i.paid)}${i.tender ? ` <span class="muted small">${esc(i.tender)}</span>` : ""}` : "—"}</td><td class="num">${money(i.due - i.paid)}</td></tr>`).join("")}</tbody></table></div></details>
       ${R.payments.length ? `<p class="muted">تحصيلات من المستشفى في الفترة: ${R.payments.map((p) => `${money(p.amount)}${p.note ? ` (${esc(p.note)})` : ""}`).join(" · ")}</p>` : ""}
       <details class="mt" id="hkIssuedBox"><summary>المطالبات المسجلة للفرع (<span id="hkIssuedN">…</span>)</summary><div id="hkIssued" class="muted small">…</div></details>`;
-    $("#hkXH").disabled = $("#hkXI").disabled = false;
+    follow();                        // open, unless he has chosen something else while it was read
     drawIssued();                    // the branch's issued claims, and each one's stored total beside today's read
   };
   // Review of 15/12/2026 (Instinct, item 2): «تنبيه لما إجمالي مطالبة مسجلة يختلف عن إعادة حسابها». Each issued
@@ -12213,7 +12247,13 @@ async function finishSale(findings, sid) {
     toast(er.message, true);
     app.inert = false;
     if (SALE?.id !== sid || !$("#posDone")) return;
-    if (er.code === "safety_unresolved") renderCart(er.details.findings);
+    if (er.code === "safety_unresolved") {
+      renderCart(er.details.findings);
+      er.details.findings.forEach((f, i) => {            // the same warning again: what he wrote for it stays in its box
+        const box = $(`#posSafety input[data-dec="${i}"]`);
+        if (box && f.requires !== "acknowledge" && f.message === findings[i]?.message) box.value = decisions[i] || "";
+      });
+    }
     if (er.code === "not_draft") { SALE = null; viewPos(); }
     // the invoice on the server is not the one on the screen (a price, a contract discount or the stock
     // moved, or it was edited elsewhere): show it again, the amount due included, before the next F9.
@@ -12493,6 +12533,17 @@ function wireHunt() {
 }
 
 let SHIFT_FOR_SALE = null;    // the invoice that was refused for want of an open shift: opening one goes back to it
+// Money is counted down the column: a number, Enter, the next number. Enter used to send the count from its first box, and an arrow took a
+// note off the number just typed. The keys walk the boxes, and the count is sent by its button only
+function walkCount(form, count) {
+  form?.addEventListener("keydown", (e) => {
+    const step = { Enter: 1, ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step || e.target.matches("button") || (e.key !== "Enter" && !e.target.matches(count))) return;
+    e.preventDefault();
+    const boxes = [...form.querySelectorAll("input, select")], next = boxes[boxes.indexOf(e.target) + step];
+    next?.focus(); next?.select?.();
+  });
+}
 async function viewShift(opts = {}) {
   let sh = null, unbound = "";
   try { sh = await api(opts.shift ? `/api/cash/shifts/${encodeURIComponent(opts.shift)}` : "/api/cash/current"); }
@@ -12665,6 +12716,7 @@ async function viewShift(opts = {}) {
 
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
+  walkCount($("#shClose"), "[data-d]");
   wireHist();
   if ($("#shChangeDue")) api("/api/cash/change-count").then((c) => { $("#shChangeDue").hidden = !c.due; }).catch(() => { /* تذكير فقط */ });
   if ($("#shHealth")) dayHealth($("#shHealth")).catch(() => { $("#shHealth").remove(); });
@@ -12806,6 +12858,7 @@ async function viewChangeCount() {
   };
   recalc();
   form.addEventListener("input", recalc);
+  walkCount(form, "[data-cc]");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const den = read();
@@ -15108,9 +15161,11 @@ async function viewCustomer(id) {
 // ------------------------------------------------------------------ expenses
 const EX_ST = { pending: ["b-warn", "⚠ بانتظار الموافقة"], approved: ["b-ok", "✓ معتمد"], rejected: ["b-err", "✕ مرفوض"] };
 async function viewExpenses(period) {
-  const pr = periodPresets().month, [pf, pt] = period || [isoDay(pr[1]), isoDay(pr[2])];
-  const [r, accs] = await Promise.all([api(`/api/expenses?from=${pf}&to=${pt}`), moneyAccounts(true)]), canA = ME.permissions.includes("expenses.approve");
-  const pending = r.expenses.filter((e) => e.status === "pending");
+  const pr = periodPresets().month, [pf, pt] = period || [isoDay(pr[1]), isoDay(pr[2])], canA = ME.permissions.includes("expenses.approve");
+  // all that waits for a word, whatever its day, the oldest first: the period is the report's only. Taken out of the report's month, last month's stood
+  // nowhere on this screen, and the first screen counts them
+  const [r, accs, w] = await Promise.all([api(`/api/expenses?from=${pf}&to=${pt}`), moneyAccounts(true), canA ? api("/api/expenses?status=pending") : null]);
+  const pending = w ? [...w.expenses].reverse() : [];
   app.innerHTML = `<form class="panel" id="exNew"><h1>تسجيل مصروف</h1>
     <div class="formgrid"><label class="f">البند <select name="cat">${r.categories.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
       <label class="f">المبلغ (ج) <input name="a" type="number" step="0.25" min="0" required></label>
@@ -15119,7 +15174,7 @@ async function viewExpenses(period) {
       <label class="f">ملاحظة <input name="n" placeholder="مثال: أكياس + بكرة إيصالات"></label></div>
     <button class="btn mt">سجّل</button>
     <p class="muted">${ME.role === "owner" ? "مصروفاتك تُعتمد مباشرة." : `ينتظر المصروف موافقة ${canA ? "المالك إذا كان أكبر من " + money(r.manager_limit) + " ج" : "المدير أو المالك"} قبل احتسابه.`}</p></form>
-  ${canA && pending.length ? `<section class="panel"><h2>⚠ بانتظار موافقتك (${pending.length})</h2>${exTable(pending, true)}</section>` : ""}
+  ${pending.length ? `<section class="panel" id="exWait"><h2>⚠ بانتظار موافقتك (${w.totals.pending_n}) — ${money(w.totals.pending)} ج</h2>${exTable(pending, true)}</section>` : ""}
   ${canA ? `<section class="panel" id="scBox"></section>` : ""}
   <section class="panel" id="exRep"><div class="row between"><h2>المصروفات — ${subSpan(pf, pt)}</h2>${reportTools("exp")}</div>
     <div class="row between noprint"><div id="exRangeBox"></div>${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح</a>` : ""}</div>
@@ -15146,11 +15201,11 @@ async function viewExpenses(period) {
   });
   $("#exCat")?.addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/api/expenses", { method: "POST", body: { new_category: e.target.n.value } }); viewExpenses(); } catch (err) { toast(err.message, true); } });
   document.querySelectorAll("[data-exok]").forEach((b) => b.addEventListener("click", async () => {
-    try { await api(`/api/expenses/${b.dataset.exok}/decide`, { method: "POST", body: { approve: true } }); viewExpenses(); } catch (err) { toast(err.message, true); }
+    try { await api(`/api/expenses/${b.dataset.exok}/decide`, { method: "POST", body: { approve: true } }); viewExpenses(period); } catch (err) { toast(err.message, true); }
   }));
   document.querySelectorAll("[data-exno]").forEach((b) => b.addEventListener("click", async () => {
     const reason = prompt("سبب الرفض:"); if (!reason) return;
-    try { await api(`/api/expenses/${b.dataset.exno}/decide`, { method: "POST", body: { approve: false, reason } }); viewExpenses(); } catch (err) { toast(err.message, true); }
+    try { await api(`/api/expenses/${b.dataset.exno}/decide`, { method: "POST", body: { approve: false, reason } }); viewExpenses(period); } catch (err) { toast(err.message, true); }
   }));
 }
 const EVERY_T = { 1: "كل شهر", 2: "كل شهرين", 3: "كل 3 أشهر", 6: "كل 6 أشهر", 12: "كل سنة" };
