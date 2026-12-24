@@ -3376,6 +3376,8 @@ function renderInvoice(keepPicker = true, line = false) {
   const keep = draft && keepPicker && picker?.dataset.invoice === inv.id
     && picker.dataset.order === CUR.entry_order.join(",");
   if (!lines.some((l) => l.id === PU_ROW)) PU_ROW = lines[0]?.id;
+  // a problem leads to its line, the cursor in the box it speaks of (the testers' day, 23/12/2026: nineteen turns of the wheel to line 17 of 40)
+  const toLine = (i) => `<button type="button" class="link" data-to-line="${esc(i.line_id)}" data-to-field="${esc(i.field || "")}">سطر ${lineNo[i.line_id]}</button>`;
   const errs = issues.filter((i) => i.level === "error" && !i.acknowledged);
   const warns = issues.filter((i) => (i.level === "warning" || i.level === "info") && (!draft || i.code !== "public_price_changed"));
   const lineNo = Object.fromEntries(lines.map((l) => [l.id, l.line_no]));
@@ -3445,7 +3447,7 @@ function renderInvoice(keepPicker = true, line = false) {
     </div>
     ${draft ? `<h2 class="mt">${errs.length ? `⛔ ${errs.length} مشكلة يجب حلها قبل الاعتماد` : "✅ لا توجد مشكلات تمنع الاعتماد"}</h2>
     <ul class="issues">
-      ${errs.map((i) => `<li class="${i.code.startsWith("unusual_") ? "warn" : "err"}">${i.line_id ? `سطر ${lineNo[i.line_id]}: ` : ""}${esc(i.message)}
+      ${errs.map((i) => `<li class="${i.code.startsWith("unusual_") ? "warn" : "err"}">${i.line_id ? `${toLine(i)}: ` : ""}${esc(i.message)}
         ${i.details?.difference != null ? ` (الفرق ${money(i.details.difference)} ج)` : ""}
         ${i.details?.expected != null ? ` (المتوقع ${money(i.details.expected)})` : ""}
         ${i.code === "low_confidence" && draft ? ` [${esc(FIELD_AR[i.field] || i.field)}] <button class="btn small secondary" data-confirm="${esc(i.line_id)}" data-cfield="${esc(i.field)}">القيمة صحيحة</button>` : ""}
@@ -3454,7 +3456,7 @@ function renderInvoice(keepPicker = true, line = false) {
           ? `<button class="btn small secondary" data-vat="${esc(i.line_id)}" data-vatvalue="${i.details.expected}">حط ضريبة السطر ${money(i.details.expected)}</button>` : ""}
         ${(["total_mismatch", "line_total_mismatch", "net_price_mismatch", "line_tax_not_vat_rate", "short_expiry", "very_short_expiry", "slow_before_expiry"].includes(i.code) || i.code.startsWith("unusual_")) && draft && ME.permissions.includes("purchases.approve")
           ? `<button class="btn small secondary" data-ack="${esc(i.code)}" data-ackline="${esc(i.line_id || "")}">${i.code.startsWith("unusual_") ? "تأكيد القيمة مع ذكر السبب" : "قبول الفرق مع ذكر السبب"}</button>` : ""}</li>`).join("")}
-      ${warns.map((i) => `<li class="${i.level === "info" ? "muted" : "warn"}">${i.line_id ? `سطر ${lineNo[i.line_id]}: ` : ""}${esc(i.message)}${i.details?.other_line ? ` (سطر ${lineNo[i.details.other_line]})` : ""}
+      ${warns.map((i) => `<li class="${i.level === "info" ? "muted" : "warn"}">${i.line_id ? `${toLine(i)}: ` : ""}${esc(i.message)}${i.details?.other_line ? ` (سطر ${lineNo[i.details.other_line]})` : ""}
         ${i.details?.mergeable && draft ? `<button class="btn small secondary" data-merge="${esc(i.details.other_line)}" data-mergewith="${esc(i.line_id)}">دمج السطرين</button>` : ""}
         ${i.code === "public_price_changed" ? ` (${money(i.details.old)} <bdi>←</bdi> ${money(i.details.new)})` : ""}
 </li>`).join("")}
@@ -4776,6 +4778,11 @@ app.addEventListener("click", async (e) => {
   } else if (t.id === "addLine") {
     const name = prompt("اسم الصنف كما في الفاتورة:");
     if (name) await save(`${base}/lines`, { line: { raw_name: name } }, "POST");
+  } else if (t.dataset.toLine) {
+    choosePurchaseRow(t.dataset.toLine); showPurchaseRow();
+    const boxes = [...app.querySelectorAll(`input[data-line="${CSS.escape(t.dataset.toLine)}"]`)].filter((x) => x.getClientRects().length);
+    const box = boxes.find((x) => x.dataset.field === t.dataset.toField) || boxes.find((x) => x.dataset.field === "qty") || boxes[0];
+    if (box) { box.scrollIntoView({ block: PHONE.matches ? "center" : "nearest" }); box.focus({ preventScroll: true }); box.select(); }
   } else if (t.dataset.confirm) {
     await save(`${base}/lines/${t.dataset.confirm}`, { changes: { confirm_fields: [t.dataset.cfield] } });
   } else if (t.dataset.vat) {
@@ -4928,6 +4935,20 @@ function labelsLeft(left) {
   }).join(" · ");
 }
 
+// A list opens with the cursor in its search, at the counter (a phone's keyboard waits to be asked): the testers' day, 23/12/2026, a minute a day went on
+// reaching that box with the mouse. Enter opens what he typed and never a row of the list that stood before it: the answers are asked for again first.
+function listSearch(box, load, answer) {
+  if (matchMedia("(pointer: fine)").matches && !$("dialog[open]") && document.activeElement === document.body) { box.focus({ preventScroll: true }); box.select(); }
+  box.addEventListener("keydown", async (e) => {
+    const typed = box.value.trim();
+    if (e.key !== "Enter" || e.isComposing || !typed) return;
+    e.preventDefault();
+    try { await load(); } catch (er) { toast(er.message, true); return; }
+    if (box.isConnected && box.value.trim() === typed) answer()?.click();
+  });
+}
+let ITEMS_LEFT = null, FROM_ITEM = false;           // what he searched for before he opened an item's card: there again when he comes back from it
+window.addEventListener("hashchange", (e) => { FROM_ITEM = /^#\/items\/[\w-]+/.test(new URL(e.oldURL).hash); });
 async function viewItems() {
   const cats = await loadCats(true);
   app.innerHTML = `
@@ -4964,7 +4985,8 @@ async function viewItems() {
   const load = async () => {
     const n = ++request, cat = $("#qCat").value;
     const r = await api(`/api/items?q=${encodeURIComponent($("#q").value)}&limit=100&meta=1${cat ? `&category=${encodeURIComponent(cat)}` : ""}`);
-    if (n !== request) return;
+    if (n !== request || !$("#itemsBody")) return;
+    ITEMS_LEFT = { q: $("#q").value, cat };
     rows = r.items; sel.clear(); bulkUi();
     $("#itemsHint").innerHTML = hintHtml(r.hint);
     $("#itemsBody").innerHTML = rows.map((it, i) => `<tr class="clickable" data-i="${i}">
@@ -5002,6 +5024,8 @@ async function viewItems() {
   let t;
   $("#q").addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 250); });
   $("#qCat").addEventListener("change", load);
+  if (FROM_ITEM && ITEMS_LEFT) { $("#q").value = ITEMS_LEFT.q; $("#qCat").value = ITEMS_LEFT.cat; }
+  listSearch($("#q"), () => { clearTimeout(t); return load(); }, () => $("#itemsBody tr.clickable"));
   load();
 }
 
@@ -8932,6 +8956,7 @@ async function viewExchange() {
         tr.addEventListener("click", () => open(tr.dataset.xs).then(() => $("#exSale [data-xr]")?.focus()).catch((err) => toast(err.message, true)));
       });
       bindColleagueStubs($("#exList"));
+      if (mine.length === 1 && !others.length && String(mine[0].sale_no) === listed.trim()) $("#exList [data-xs]").click();      // its own number, and no other answer: it opens
     } catch (err) { toast(err.message, true); }
   });
 }
@@ -15680,6 +15705,8 @@ async function viewCustomers(filter = "") {
     AUTO_SORT = s.only === "credit" && $("#cuSort").value === "balance";
     applyScreenScroll({ win: s.scroll?.win || 0 });
   }
+  // a customer's account opens at Enter when he is the only answer: of two of one name the wrong one is a debt in another man's account
+  listSearch($("#cuQ"), () => { clearTimeout(t); return load(); }, () => (cur.list.length === 1 ? $("#cuBody [data-go]") : null));
   SCREEN_CAPTURE = () => ({ kind: "customers", hash: "#/customers", state: {
     q: $("#cuQ")?.value || "", only: $("#cuF .on")?.dataset.f || "", sort: $("#cuSort")?.value || "code",
     scroll: { win: Math.round(window.scrollY || 0) },
