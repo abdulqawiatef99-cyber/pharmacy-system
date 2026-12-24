@@ -87,6 +87,12 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   out.stillHeld = await run({ ...slow, held: GS1.rawValue }, 0, closedAfter(500));
   use(() => [A, GS1]);
   out.square = await run({ timeoutMs: 200 }, 60);
+  // two boxes of one item side by side may be of two expiries: the square code of the one beside is not this one's
+  const quad = (code, x, w, h) => ({ ...code, cornerPoints: [[-w, -h], [w, -h], [w, h], [-w, h]].map(([a, b]) => ({ x: 4 + x + a / 2, y: 4 + b / 2 })) });
+  const lines = (x) => quad(A, x, 200, 100), square = (x) => quad(GS1, x, 70, 70);
+  out.whose = {};
+  for (const [name, codes] of Object.entries({ beside: [lines(0), square(180)], far: [lines(0), square(400)], twoSquares: [lines(0), square(180), square(-190)],
+    twoLines: [lines(0), square(180), lines(260)], middle: [square(0), lines(400)] })) { use(() => codes); out.whose[name] = (await run({ timeoutMs: 200 }, 60)).calls.map((c) => c[2]); }
   out.boxOf = ["6223001234567", "(01)06223001234567(17)290331", "]d20106223001234567", "0106223001234567", "ITEM-12", ""].map(PharmBarcode.boxOf);
   console.log(JSON.stringify(out));
   process.exit(0);
@@ -154,6 +160,10 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
 
     def test_of_the_two_codes_of_a_box_the_square_one_is_taken(self):
         self.assertEqual(self.out["square"]["calls"][0][2], "data_matrix")
+
+    def test_the_square_code_of_the_box_beside_is_not_taken_for_this_one(self):
+        self.assertEqual(self.out["whose"], {"beside": ["data_matrix"], "far": ["ean_13"], "twoSquares": ["ean_13"], "twoLines": ["ean_13"],
+                                             "middle": ["data_matrix"]})
 
 
 if __name__ == "__main__":

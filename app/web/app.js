@@ -561,10 +561,11 @@ const codeHtml = (it) => `<bdi dir="ltr" class="icode${it.ever_used ? " used" : 
 const codeCell = (it) => (it.code ? codeHtml(it) : "");
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
 async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false, scan = false) {
-  const sale = stock && location.hash === "#/pos" ? SALE?.id : null;
+  const sale = stock && location.hash === "#/pos" ? SALE?.id : null, box = document.activeElement, text = box?.value;
   // scan: the text came off a barcode, not off the keyboard, so the server answers only with what that code IS
   // (a barcode, a GS1 code, this program's own label, an item code in full) and never with a name that looks like it
-  const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}${scan ? "&scan=1" : ""}`, { settleAfterNavigation });
+  const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}${scan ? "&scan=1" : ""}`, { settleAfterNavigation })
+    .catch((e) => { if (FAR.includes(e.code) && text) LINK.search = { el: box, text }; throw e; });      // asked again by linkBack
   return r;
 }
 
@@ -1090,6 +1091,82 @@ function apiTimeout(wait, sig, opts) {
   return err;
 }
 
+// ------------------------------------------------------------------ the pharmacy's PC out of reach (owner 23/12)
+// Every screen lives on that PC. When it stops answering (a phone that left the Wi-Fi, a PC that restarts) a strip says
+// so in words over the top bar: nothing in the bar works then, and nothing under it moves. It goes by itself when the PC
+// answers again. A screen that could not be drawn at all is a page that says what to look at, and never the sign-in form,
+// which read as «you were signed out».
+const LINK = { down: false, asking: false, timer: 0, page: "", search: null, finish: null, unsure: false,
+  then: [] };                                    // what a screen itself has to look at when the PC answers again
+const FAR = ["offline", "timeout"];              // the codes of an answer that never came
+const farError = (words) => Object.assign(new Error(words), { code: "offline" });
+const finishOf = (apiPath) => apiPath.match(/^\/api\/sales\/([^/]+)\/complete$/)?.[1] || null;
+function linkLost() {                            // one call found nobody: the program itself is asked before anything is said
+  if (!LINK.asking && !LINK.timer) LINK.timer = setTimeout(linkAsk, LINK.down ? 3000 : 700);
+}
+async function linkAsk() {
+  clearTimeout(LINK.timer); LINK.timer = 0;
+  if (LINK.asking) return;
+  LINK.asking = true;
+  const ctl = new AbortController(), wait = setTimeout(() => ctl.abort(), 4000);
+  // «manual»: on the plain address the program answers with a move to its https one, and that is an answer too
+  const up = await fetch("/api/health", { cache: "no-store", redirect: "manual", signal: ctl.signal }).then(() => true, () => false);
+  clearTimeout(wait);
+  LINK.asking = false;
+  if (up) { linkBack(true); return; }
+  LINK.down = true;
+  linkBar();
+  LINK.timer = setTimeout(linkAsk, document.hidden ? 30000 : 3000);
+}
+// asked = it is the question above that was answered; else a call of the screen itself, which goes on by itself
+function linkBack(asked = false) {
+  clearTimeout(LINK.timer); LINK.timer = 0;
+  const { down, page, search, finish, unsure } = LINK;
+  LINK.down = LINK.unsure = false; LINK.page = ""; LINK.search = null; LINK.finish = null;
+  linkBar();
+  const jobs = LINK.then.splice(0);
+  if (jobs.length) setTimeout(async () => { for (const job of jobs) await job().catch((e) => toast(e.message, true)); }, 0);
+  if (page && (asked || page === "failed")) { route(); return; }         // the screen he had asked for, now
+  if (page || !down) return;
+  const onSale = routeHash() === "#/pos" && SALE?.status === "draft" && !!$("#posCart");
+  // «إتمام البيع» went and its answer was lost: this invoice still carries the number of that press (request_id), so a
+  // second press brings back the sale that was made and never makes another. It is his press, not the program's
+  if (onSale && finish === SALE.id) {
+    toast("رجع الاتصال. اضغط «إتمام البيع» مرة أخرى: إن كانت الفاتورة قد سُجّلت فستظهر، ولن تُسجَّل مرتين.", "warn", 12000);
+    return;
+  }
+  // «لم يتأكد حفظ العملية» was on the screen until now: the good news must not take it away
+  if (unsure) toast("رجع الاتصال. آخر شيء حفظته لم يتأكد: راجعه قبل أن تعيده.", "warn", 12000);
+  else toast(IS_THIS_PC ? "البرنامج رجع يعمل" : "رجع الاتصال بجهاز الصيدلية");
+  // an item whose answer was lost on the way may be on the invoice already: it is read again, before he scans it twice
+  if (onSale) posRevalidate(SALE.id);
+  // the name he typed while nobody answered is asked now; a barcode is never repeated by itself
+  if (search?.el.isConnected && search.el === document.activeElement && search.el.value === search.text)
+    search.el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function linkBar() {
+  const bar = $("#linkBar");
+  bar.textContent = IS_THIS_PC ? "البرنامج لا يرد الآن. ما كتبته باقٍ على الشاشة، ولن يُحفظ شيء حتى يرد."
+    : "لا اتصال بجهاز الصيدلية: راجع الواي فاي. ما كتبته باقٍ على الشاشة، ولن يُحفظ شيء حتى يرجع الاتصال.";
+  bar.hidden = !LINK.down || !!$("#farPc");             // the page says it all
+}
+// why = "slow": the first question is still on its way; "failed": it ended with no answer, and is asked again from here
+function farPage(why) {
+  LINK.down = true; LINK.page = why;
+  if (!LINK.timer && !LINK.asking) LINK.timer = setTimeout(linkAsk, 3000);
+  if ($("#farPc")) return;                       // already said: the words under his eyes do not blink
+  if (!ME) $("#topbar").hidden = true;
+  app.innerHTML = `<section class="panel login" id="farPc">
+    <h1>${IS_THIS_PC ? "البرنامج لا يرد" : "الهاتف لا يصل إلى جهاز الصيدلية"}</h1>
+    ${IS_THIS_PC ? "<p>انتظر لحظات: قد يكون البرنامج يعيد تشغيل نفسه. وإذا طال الأمر فأغلقه وافتحه من أيقونته.</p>"
+      : `<ol class="steps"><li>افتح الواي فاي على الهاتف، واختر شبكة الصيدلية.</li>
+      <li>تأكد أن جهاز الصيدلية يعمل والبرنامج مفتوح عليه.</li>
+      <li>إذا لم يفتح بعد ذلك فقد تغيّر عنوان الجهاز: على جهاز الصيدلية افتح «البرنامج والنسخ الاحتياطي»، ففيه العنوان الجديد.</li></ol>`}
+    <button type="button" class="btn big" id="farTry">جرّب الآن</button>
+    <p class="muted">نجرّب وحدنا كل ثوانٍ، ونفتح على الشاشة نفسها. لم تخرج من حسابك.</p></section>`;
+  $("#farTry").addEventListener("click", (e) => withBusy(e.currentTarget, linkAsk));
+  linkBar();
+}
 // A write whose answer asks for approval after the person left its screen. The box belongs to the screen that asked:
 // opened on another one it asks the owner to approve a form nobody is looking at, and approving it would send that
 // write again from the screen he is on. The server refused it before running it: the permission check raises the 403
@@ -1142,15 +1219,19 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
         clearTimeout(timer);
         if (!current()) return new Promise(() => {});
         // the server never answered: say so now, not after three tries of the same silence
-        if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts);
-        if (method === "GET" && attempt >= 1) throw new Error("لا يوجد اتصال بالخادم");
+        linkLost();
+        if (ctl.signal.aborted) { LINK.finish = finishOf(apiPath) || LINK.finish; throw apiTimeout(wait, sig, opts); }
+        if (method === "GET" && attempt >= 1) throw farError("لا يوجد اتصال بالخادم");
         if (attempt < 2) await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
         if (attempt >= 2 || (method !== "GET" && ME?.user?.id !== who)) {       // a colleague signed in meanwhile: never in his name
           if (sig && opts.headers["Idempotency-Key"]) UNSURE.set(sig, opts.headers["Idempotency-Key"]);
-          throw new Error("لا يوجد اتصال بالخادم — لم يتأكد حفظ العملية، راجعها قبل التكرار");
+          LINK.finish = finishOf(apiPath) || LINK.finish; LINK.unsure = true;
+          throw farError("لا يوجد اتصال بالخادم — لم يتأكد حفظ العملية، راجعها قبل التكرار");
         }
       }
     }
+    if (LINK.finish && finishOf(apiPath)) LINK.finish = null;
+    if (LINK.down) linkBack();
     // an answer that started and never finished is cut by the same signal
     data = await r.json().catch((e) => { if (ctl.signal.aborted) throw apiTimeout(wait, sig, opts); return {}; });
     if (!current() || (range && RANGE_SEQ[range.id] !== range.seq)) return new Promise(() => {});   // a newer period was chosen
@@ -1194,6 +1275,31 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   return data;
 }
+
+window.addEventListener("offline", linkLost);
+window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
+
+// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
+// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
+// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
+const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
+const STAND = {
+  key: "pharm-stand",
+  keep() {
+    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
+    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
+  },
+  last(hours) {
+    try {
+      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
+      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
+    } catch { return null; }
+  },
+  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
+  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
 
 // One request per press: the button is off while its request runs (a double click or a second Enter does nothing).
 async function withBusy(btn, fn) {
@@ -1664,15 +1770,26 @@ const QA_FIELDS = ["qaQty", "qaExp", "qaDisc", "qaNet", "qaBonus", "qaBatch", "q
 
 async function route() {
   if (TAB_BLOCKED) return;                     // a blocked tab on a pharmacy PC (owner 04/12): no screen behind it
+  // opened again from its icon, with no address: the screen he left on this phone up to two hours ago
+  const stood = !navigation && !location.hash ? STAND.last(2) : null;
+  if (stood) history.replaceState(null, "", stood.hash);
   navigation++;
+  LINK.page = "";
   routeRan();
   const hash = routeHash(), current = onThisScreen();
   SCREEN_CAPTURE = null;                       // the screen that draws next says how it is remembered
   if (!ME && hash !== "#/setup") {
-    try { if ((await api("/api/setup")).needed) { location.hash = "#/setup"; return; } } catch { /* offline: fall through */ }
-  }
-  if (!ME && hash !== "#/login" && hash !== "#/setup") {
-    try { ME = await api("/api/me"); } catch { location.hash = "#/login"; return; }
+    // on another Wi-Fi nobody refuses and nobody answers: he reads why after four seconds, not after a minute of white
+    const slow = setTimeout(() => { if (current()) farPage("slow"); }, 4000);
+    try {
+      const first = await api("/api/setup").catch((e) => { if (FAR.includes(e.code)) throw e; return {}; });
+      if (first.needed) { location.hash = "#/setup"; return; }
+      if (hash !== "#/login") ME = await api("/api/me");
+      if (stood && ME && ME.user.id !== stood.user) { location.hash = "#/home"; return; }      // another person's screen
+    } catch (e) {
+      if (FAR.includes(e.code)) { farPage("failed"); return; }
+      location.hash = "#/login"; return;
+    } finally { clearTimeout(slow); }
   }
   $("#topbar").hidden = !ME;
   if (ME) {
@@ -1732,6 +1849,8 @@ async function route() {
     refreshWhatsNew();
   }
   placeWhatsNew();
+  placePhoneApp();
+  STAND.keep();
   // (د) the top menu brings a screen back the way it was left; a back link to the list opens the list
   if (await screenEnter(hash)) return;
   document.querySelectorAll("[data-nav]").forEach((a) =>
@@ -1740,7 +1859,12 @@ async function route() {
   for (const [re, fn] of routes) {
     const m = hash.match(re);
     if (m) {
-      try { await fn(...m.slice(1)); } catch (e) { if (current()) toast(e.message, true); }
+      try { await fn(...m.slice(1)); } catch (e) {
+        // the screen he left must not stay under the name of the one he asked for
+        if (current() && FAR.includes(e.code) && LINK.down) farPage("failed");
+        else if (current()) toast(e.message, true);
+      }
+      if (LINK.down) linkBar();                  // a screen drawn from what it kept (the sale) stands under the strip
       if (current()) setTimeout(() => { if (current()) tourAuto(); }, 400);
       return;
     }
@@ -1804,6 +1928,41 @@ let WHATS_NEW = false;
 const WHATS_NEW_ON = /^#\/(home|system|reports|owner-reports|notifications)$/;
 const WHATS_NEW_LINES = 4;
 const placeWhatsNew = () => { $("#whatsNew").hidden = !WHATS_NEW || !WHATS_NEW_ON.test(routeHash()); };
+// The program on the phone's home (owner 23/12): an icon that opens it in full screen, with no address to type. The
+// browser says when it can (its offer is kept until he presses); an iPhone has no such offer, so the two presses are
+// said in words. On the first page until he presses or says «not now», and always in his own page («#/me»).
+let PHONE_OFFER = null;
+const PHONE_LATER = "pharm-phone-app";
+window.addEventListener("beforeinstallprompt", (e) => {
+  if (!MY_PHONE()) return;                       // a PC keeps its browser's own offer as it is
+  e.preventDefault(); PHONE_OFFER = e; placePhoneApp();
+});
+window.addEventListener("appinstalled", () => { PHONE_OFFER = null; placePhoneApp(); });
+function placePhoneApp() {
+  const box = $("#phoneApp"), hash = routeHash();
+  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent), inApp = navigator.standalone === true || !IN_A_TAB;
+  let later = false;
+  try { later = !!localStorage.getItem(PHONE_LATER); } catch { /* asked again next time */ }
+  box.hidden = !ME || !MY_PHONE() || inApp || !(PHONE_OFFER || iphone) || !(hash === "#/me" || (hash === "#/home" && !later));
+  if (box.hidden) { box.innerHTML = ""; return; }
+  box.innerHTML = `<h2>ضع البرنامج على شاشة الهاتف</h2>
+    <p>أيقونة تفتحه بضغطة واحدة وبملء الشاشة، من غير كتابة عنوان.</p>
+    ${PHONE_OFFER ? "" : `<ol class="steps"><li>اضغط زر المشاركة في المتصفح (مربع يخرج منه سهم).</li><li>اختر «إضافة إلى الشاشة الرئيسية»، ثم «إضافة».</li></ol>`}
+    <div class="row">${PHONE_OFFER ? `<button type="button" class="btn big" id="phoneAppGo">ضع الأيقونة</button>` : ""}
+      ${hash === "#/home" ? `<button type="button" class="btn secondary" id="phoneAppLater">ليس الآن</button>` : ""}</div>`;
+  $("#phoneAppGo")?.addEventListener("click", async () => {
+    const offer = PHONE_OFFER; PHONE_OFFER = null;         // one offer answers once
+    offer.prompt();
+    const { outcome } = await offer.userChoice.catch(() => ({}));
+    if (outcome === "accepted") toast("ستظهر الأيقونة على شاشة الهاتف بعد لحظات");
+    placePhoneApp();
+  });
+  $("#phoneAppLater")?.addEventListener("click", () => {
+    try { localStorage.setItem(PHONE_LATER, "1"); } catch { /* asked again next time */ }
+    placePhoneApp();
+    toast("تجدها متى أردت في صفحة «المظهر واللغة ورقمي السري»");
+  });
+}
 const changesHtml = (lines) => `<ul data-raw dir="rtl">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;   // the owner's own Arabic list
 async function refreshWhatsNew() {
   WHATS_NEW = false;
@@ -2628,6 +2787,7 @@ $("#logout").addEventListener("click", async () => {
   staffUiStop(); STAFF_UI = null;
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   screenMemory.clearAll();          // the next person on this PC starts on a clean list
+  STAND.clear();
   ME = null; resetTopbar(); location.hash = "#/login";
 });
 
@@ -2812,7 +2972,7 @@ async function viewLogin() {
     e.preventDefault();
     try {
       const r = await api("/api/auth/pin", { method: "POST", body: { user_id: quickUser, pin: e.target.pin.value } });
-      ME = r.me; location.hash = "#/pos"; staffRemind();
+      ME = r.me; location.hash = STAND.of(ME.user.id) || "#/pos"; staffRemind();
     } catch (err) { e.target.pin.value = ""; toast(err.message, true); }
   });
   $("#loginForm").addEventListener("submit", async (e) => {
@@ -2821,7 +2981,7 @@ async function viewLogin() {
     try {
       const r = await api("/api/auth/login", { method: "POST",
         body: { username: f.get("username"), password: f.get("password") } });
-      ME = r.me; location.hash = back || "#/home"; staffRemind();
+      ME = r.me; location.hash = back || STAND.of(ME.user.id) || "#/home"; staffRemind();
     } catch (err) { toast(err.message, true); }
   });
 }
@@ -4324,12 +4484,52 @@ async function savePurchase(path, body, method, keepPicker) {
   } catch (e) {
     if (!current()) return;
     toast(e.message, true);
+    // nobody answered: what he typed stays in its boxes, and the invoice itself says afterwards whether it had arrived
+    if (FAR.includes(e.code)) { LINK.then.push(() => purchaseBack(path, body, method, keepPicker, current)); return; }
     PG_FOCUS = null;                       // a failed save keeps no pending move (review P2)
     // review v2: a refused quantity stayed in the box while the stored value was the old one, and the panel then
     // said there was nothing to fix. Redraw from the stored invoice: the screen shows what is really saved.
     if (e.code === "stale_version") await viewInvoice(CUR.invoice.id);
     else renderInvoice(false);
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
+}
+
+// Is what he sent in the invoice as it stands now? A newer version alone does not say so: another device may have made it
+// (the second reader, on 969). What the invoice itself does not show is never called saved.
+function purchaseArrived(now, path, body, method) {
+  const id = path.match(/\/lines\/([^/]+)$/)?.[1], had = new Set(CUR.lines.map((l) => l.id));
+  if (method === "DELETE") return !!id && had.has(id) && !now.lines.some((l) => l.id === id);
+  if (method === "POST") return /\/lines$/.test(path) && now.lines.some((l) => !had.has(l.id) && Object.entries(body.line).every(([k, v]) => purchaseKeeps(l, k, v)));
+  const row = id ? now.lines.find((l) => l.id === id) : now.invoice;
+  return !!row && Object.entries(body.changes).every(([k, v]) => purchaseKeeps(row, k, v));
+}
+// what was typed and what is kept of it: an expiry as a day, a batch in capitals, an emptied amount as nothing
+function purchaseKeeps(row, field, sent) {
+  if (field === "confirm_fields") return sent.every((f) => row.field_sources?.[f] === "user");
+  if (field === "expiry_date" && sent) {
+    const n = String(sent).match(/\d+/g) || [], [y, m, d] = (n[0]?.length === 4 ? n : [...n].reverse()).map(Number);
+    const [ky, km, kd] = String(row.expiry_date || "").split("-").map(Number);
+    return ky === (y < 100 ? 2000 + y : y) && km === m && (d === undefined || kd === d);
+  }
+  const plain = (v) => String(v || "").trim().toUpperCase();
+  return plain(row[field]) === plain(sent);
+}
+
+// The PC answers again after a save whose answer was lost. An invoice of the same version never had it: an edit is then sent
+// again as he made it, and a new line waits in its boxes for his own press, so it is never twice.
+async function purchaseBack(path, body, method, keepPicker, current) {
+  if (!current() || !CUR) return;
+  const now = await api(`/api/purchases/${CUR.invoice.id}`);
+  if (!current()) return;
+  if (now.invoice.version !== CUR.invoice.version) {
+    const mine = purchaseArrived(now, path, body, method);
+    CUR = now; renderInvoice(!mine);                       // a line that is not there waits in its boxes
+    if (mine) toast("رجع الاتصال. آخر ما أدخلته محفوظ في الفاتورة.");
+    else toast("رجع الاتصال. تغيّرت الفاتورة في هذه الأثناء: راجع آخر ما أدخلته قبل أن تكمل.", "warn", 12000);
+  } else if (method === "PATCH") {
+    if (await savePurchase(path, body, method, keepPicker)) toast("رجع الاتصال، وحُفظ آخر ما أدخلته.");
+  } else toast(/\/lines$/.test(path) ? "رجع الاتصال. آخر سطر لم يُحفظ: راجعه واضغط «إضافة» مرة أخرى."
+    : "رجع الاتصال. آخر شيء لم يُحفظ: أعده الآن.", "warn", 12000);
 }
 
 // (د) what a draft purchase screen remembers: where it scrolled and the text still sitting in the quick-add boxes.
@@ -5773,7 +5973,7 @@ function viewImport() {
       for (;;) {
         try { j = await api(`/api/imports/jobs/${encodeURIComponent(job)}`); misses = 0; }
         catch (er) {                                   // a dropped poll never loses the job: try again (review P2)
-          if (er.code || ++misses > 30) throw er;     // a server answer (gone, refused) ends it; no answer is retried
+          if ((er.code && er.code !== "offline") || ++misses > 30) throw er;     // a server answer (gone, refused) ends it; no answer is retried
           await new Promise((res) => setTimeout(res, 2000)); continue;
         }
         if (j.status !== "running" || !form.isConnected) break;
@@ -6762,7 +6962,7 @@ async function viewEstockMove() {
       status.textContent = err.message;
       lastMessage = undefined;
       // A running job can outlive a brief disconnect or browser reload.
-      if (!err.code) setTimeout(refresh, 2000);
+      if (!err.code || err.code === "offline") setTimeout(refresh, 2000);
       else { bar.hidden = true; button.hidden = true; choice.hidden = true; report.hidden = true; report.textContent = ""; }
     }
   }
@@ -7562,7 +7762,10 @@ function screenIdle() {
 async function checkBuild() {
   if (!BUILD || checkBuild.stale) return;
   let h;
-  try { h = await (await fetch("/api/health", { cache: "no-store" })).json(); } catch { return; }   // restarting
+  const ctl = new AbortController(), wait = setTimeout(() => ctl.abort(), 8000);      // another Wi-Fi answers nothing for a minute
+  try { h = await (await fetch("/api/health", { cache: "no-store", signal: ctl.signal })).json(); }
+  catch { linkLost(); return; }                                                         // restarting, or out of reach
+  finally { clearTimeout(wait); }
   if (!h?.web || h.web === BUILD) return;
   if (screenIdle()) { location.reload(); return; }
   checkBuild.stale = true;
