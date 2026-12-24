@@ -354,7 +354,7 @@ def _supplier_pay(q):
             paid, cut = reconcile.split_payment(settle=_whole(b.get("settle")), percent_bp=_whole(b["discount_bp"]))
         except DomainError:
             paid = cut = None
-    elif source in (None, "") and not cut and b.get("method") in (None, "", "drawer"):      # an older screen
+    elif source in (None, "") and b.get("discount") in (None, "", 0) and b.get("method") in (None, "", "drawer"):      # an older screen
         source = money.DRAWER
     return [(msg("approval.fact_supplier"), _named(q, "suppliers", q.ids["id"])),
             (msg("approval.fact_amount"), q.figure(paid)),

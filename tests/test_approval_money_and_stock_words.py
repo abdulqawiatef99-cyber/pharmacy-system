@@ -49,6 +49,11 @@ class Moves(Box):
         self.assertEqual((done["paid"], done["discount"]), (9800, 200))
         said, _ = self.ask("POST", path, {"amount": 1000, "method": "drawer"}, "suppliers.pay")                 # an older screen
         self.assertEqual(said[1:], [("المبلغ", "10.00 ج"), ("من", "خزينة الشيفت")])
+        # no place said, and a discount: the payment takes it for money from outside the accounts, and so does the box
+        d = self.refused(self.send("POST", path, {"amount": 1000, "method": "drawer", "discount": "0"}), "suppliers.pay")
+        self.assertEqual(self.said(d)[-1], ("من", money.OUTSIDE_LABEL))
+        token = self.approve(d)["token"]
+        self.refused(self.send("POST", path, {"amount": 1000, "method": "drawer", "discount": "0"}, key=f"k{self.n}", token=token), "owner")
 
     def test_money_between_two_places_and_the_owners_own(self):
         said, _ = self.ask("POST", "/api/money/transfer", {"from": "drawer", "to": self.bank, "amount": "25000", "note": "إيداع"}, "cash.manage")
