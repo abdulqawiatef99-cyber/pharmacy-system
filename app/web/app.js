@@ -1623,7 +1623,7 @@ const routes = [
   [/^#\/staff$/, viewStaff],
   [/^#\/attendance$/, viewAttendance],
   [/^#\/feedback$/, viewFeedback],
-  [/^#\/reports$/, viewReports],
+  [/^#\/reports(?:\/(expiry))?$/, viewReports],
   [/^#\/owner-reports(?:\/([a-z-]+))?$/, viewOwnerReports],
   [/^#\/stock-check$/, viewStockCheck],
   [/^#\/profit$/, viewProfit],
@@ -2061,6 +2061,38 @@ const SCREENS = {
   reconcile: ["مطابقة الأرصدة", "cash.see_expected"], "opening-fix": ["تصحيح الأرصدة بعد النقل", "balances.correct"], estock: ["تاريخ إي ستوك", "sales.read"],
 };
 const canScreen = (k) => !!SCREENS[k] && (!SCREENS[k][1] || ME.permissions.includes(SCREENS[k][1]));
+// What a pharmacy calls a screen beside its name: of twenty words of an owner the bar's search knew five, and for «تحديث» or «عجز» it said «مفيش نتايج» or
+// offered a medicine that sounds like it (his tester's day, 23/12/2026). Whole words, or four letters of one: «فلا» is still Flagyl and not the flash disk
+const SCREEN_WORDS = {
+  pos: ["بيع", "كاشير", "فاتورة بيع جديدة"], sales: ["مبيعات", "فاتورة قديمة", "فواتير امبارح"], exchange: ["مرتجع من عميل", "استبدال صنف", "رجع دوا"],
+  purchases: ["فاتورة شراء", "مشتريات", "إدخال فاتورة مورد"], items: ["باركود", "طباعة ملصق", "تعديل سعر", "أدوية", "كارت صنف", "رصيد صنف", "تالف", "هالك", "استيكر", "ليبل"],
+  counts: ["عد الأصناف", "جرد الرف", "جرد سريع"],
+  shift: ["عجز", "زيادة", "تقفيل الشيفت", "فتح الشيفت", "اقفل الشيفت", "عد النقدية", "فلوس"], "change-count": ["الفكة"],
+  customers: ["مديونية", "ديون العملاء", "دين", "زباين", "حساب عميل", "تحصيل"], suppliers: ["حساب الموردين", "الشركات", "المخازن", "دفعة لمورد", "مستحقات"],
+  expenses: ["مصاريف", "إيجار", "كهربا", "كهرباء"], transfers: ["إنستاباي", "محفظة", "فودافون كاش", "تحويل ماوصلش"], profit: ["مكسب", "كسبت كام", "أرباح", "خسارة"],
+  reports: ["قيمة المخزون", "أكثر الأصناف مبيعًا"], "day-review": ["النهارده", "بعت كام"], money: ["البنك", "إيداع", "سحب"],
+  "hikma-claim": ["مستشفى الحكمة", "مطالبة المستشفى"], "hospital-store": ["أدوية المستشفى"], shortages: ["ناقص", "أصناف خلصت"], messages: ["مهمة", "مهام", "كلم الموظفين"],
+  "supplier-returns": ["مرتجع لمورد", "رجع للشركة"], procurement: ["اطلب أدوية", "طلب من الشركات", "أوردر"], "supplier-lists": ["ليستة", "خصم الموردين", "قارن الخصومات"],
+  deadstock: ["راكد", "مابيتباعش"], clearance: ["تصريف القريب"], recalls: ["هيئة الدواء", "منشور سحب", "تشغيلة مسحوبة"],
+  "expired-returns": ["هيئة الدواء", "قرار 715", "منتهي الصلاحية"], "item-health": ["بيانات الأصناف", "أكواد متكررة", "غلطات الأسماء"],
+  users: ["موظفين", "صلاحيات الموظفين", "مستخدم جديد"], staff: ["مرتبات", "قبض", "حضور وانصراف", "غياب", "سلفة"], audit: ["مين عمل إيه"],
+  import: ["استيراد"], estock: ["الفواتير القديمة", "البرنامج القديم"],
+  system: ["تحديث البرنامج", "التحديث", "ابديت", "نسخة احتياطية", "باك اب", "فلاشة", "طابعة", "إيصال", "موبايل", "شبكة", "واي فاي", "إعدادات", "إصدار"],
+  me: ["باسورد", "باسوورد", "كلمة المرور", "رقم سري", "حجم الخط", "ألوان", "لون", "الوضع الليلي", "دارك", "إنجليزي"], customize: ["شكل الشاشة", "ترتيب الأزرار"], feedback: ["شكوى", "اقتراح"],
+  notifications: ["جرس", "تنبيهات"],
+  yesterday: ["امبارح", "أمس"], expiry: ["صلاحية", "منتهي", "منتهية", "قرب ينتهي", "اكسباير", "قريب الانتهاء"], categories: ["أقسام", "تقسيم الأصناف"],
+  prices: ["أسعار اتغيرت", "أسعار جديدة", "سعر اتغير"], discounts: ["خصومات", "خصم"], shifts: ["عجز", "زيادة", "تقفيل الشيفت"], returns: ["مرتجعات العملاء"],
+  staffWork: ["موظفين", "أداء الموظفين"], unsold: ["مابيتباعش", "مااتباعش"],
+};
+// END of the words that are typed and never shown in English (tests/i18n_gaps.js)
+const SCREEN_OLD = { shift: ["الدرج", "الخزنة"], money: ["الخزنة"] };       // what a person may still call it: he is taken there, and the old name is not shown
+// places inside a screen that have a name of their own: [the words' key, address, name, right]
+const SCREEN_PLACES = () => [
+  ["yesterday", `day-review/${isoDay(periodPresets().yesterday[1])}`, "مراجعة أمس", "cash.see_expected"],
+  ["expiry", "reports/expiry", "الصلاحيات القريبة والمنتهية", "inventory.read"], ["categories", "categories", "أقسام الأصناف", "items.read"],
+  ...[["prices"], ["discounts"], ["shifts"], ["returns"], ["staffWork", "staff"], ["unsold"]].map(([w, key = w]) => {
+    const r = OWNER_REPORTS.find((x) => x.key === key); return [w, `owner-reports/${key}`, r.title, r.perm]; }),
+];
 
 // Opt-in shell only. These links reuse the existing routes and screen grants. The old app's cash-supply
 // action has no exact equivalent; nothing here redirects it to the central treasury or performs a write.
@@ -2498,6 +2530,32 @@ let NAV_ORDER = null;
 // id twice, and one more each time. And the claim's own screen requires costs.read AND sales.totals
 // (app/reports/hikma_claim.py), so the entry is shown on both, like the link on the «التقارير» page.
 const NAV_MORE_EXTRA = [["hikma-claim", "مطالبة الحكمة", ["costs.read", "sales.totals"]]];
+// «المزيد» by what is looked for: 26 lines one under the other were cut at the foot of the screen, and «البرنامج والنسخ الاحتياطي» was only reached by
+// scrolling (request 27: «يبقى سهل: تنقل وتصفح وبحث»). A screen that no group names stands in the last one, so none can be lost
+const NAV_GROUPS = [["البيع", ["pos", "sales", "customers", "shift"]],
+  ["الفلوس", ["owner-reports", "reports", "profit", "expenses", "transfers", "hikma-claim"]],
+  ["البضاعة", ["items", "counts", "shortages", "shortage-book", "deadstock", "clearance", "recalls"]],
+  ["الموردين", ["purchases", "suppliers", "supplier-returns", "procurement", "supplier-lists"]],
+  ["الموظفين", ["messages", "staff", "users", "audit"]], ["البرنامج", []]];
+function navGroups(menu) {
+  let cols = menu.querySelector(".menu-cols");
+  if (!cols) {
+    cols = document.createElement("div"); cols.className = "menu-cols";
+    cols.innerHTML = NAV_GROUPS.map(([name], i) => `<section class="menu-g" data-group="${i}" aria-labelledby="navG${i}"><h2 class="menu-h" id="navG${i}">${name}</h2></section>`).join("");
+    menu.append(cols);
+    const floats = () => getComputedStyle(menu).position !== "static";          // on a side bar it opens inside the bar's own column
+    // a menu that fits has nothing to scroll: the wheel over it still must not carry the page away from under it
+    menu.addEventListener("wheel", (e) => { if (menu.scrollHeight <= menu.clientHeight && floats()) e.preventDefault(); }, { passive: false });
+    // it hangs from its button: eight screens in the bar push the button to the side, and the three columns are then moved back into the window
+    menu.closest("details").addEventListener("toggle", (e) => {
+      menu.style.translate = "";
+      if (!e.target.open || !floats()) return;
+      const r = menu.getBoundingClientRect(), by = r.left < 0 ? 8 - r.left : r.right > innerWidth ? innerWidth - 8 - r.right : 0;
+      if (by) menu.style.translate = `${by}px`;
+    });
+  }
+  return [...cols.children];
+}
 function applyNav() {
   const nav = $("#topbar nav"), more = $("#navMore"), menu = $("#navMore .menu");
   if (!nav || !more) return;
@@ -2515,7 +2573,12 @@ function applyNav() {
   const byKey = Object.fromEntries(all.map((a) => [a.dataset.nav, a]));
   const main = (ME.ui?.nav_main || []).filter((k) => byKey[k]);
   for (const k of main) nav.insertBefore(byKey[k], more);
-  for (const k of NAV_ORDER) if (!main.includes(k) && byKey[k]) menu.append(byKey[k]);
+  const places = navGroups(menu), named = NAV_GROUPS.flatMap(([, keys]) => keys);
+  for (const k of [...named, ...NAV_ORDER.filter((x) => !named.includes(x))]) {
+    if (main.includes(k) || !byKey[k]) continue;
+    const g = NAV_GROUPS.findIndex(([, keys]) => keys.includes(k));
+    places[g < 0 ? places.length - 1 : g].append(byKey[k]);
+  }
 }
 
 // «شريط الأزرار»: the bar sits at the top, under the screen, or on one of its sides (owner 10/12). The three new
@@ -2556,14 +2619,24 @@ const GS_GROUPS = [["screens", "شاشات"], ["items", "أصناف"], ["custome
 const GS = { seq: 0, timer: 0, data: {}, at: 0, uid: null };
 const gsNorm = (v) => String(v ?? "").toLowerCase().replace(/[ً-ْـ]/g, "")
   .replace(/[أإآٱ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ").trim();
-function gsScreens(q) {
-  const n = gsNorm(q);
+const gsBare = (v) => ` ${gsNorm(v)}`.replace(/ \u0627\u0644(?=\S{2})/g, " ");            // «الدرج» and «درج» are one word
+// the word of a screen that was typed, whole or its first four letters and more; "" when it is an old name of the screen, and null when none was
+const gsSaid = (k, n) => {
+  const said = (words) => (words || []).find((w) => { const t = gsBare(w); return `${t} `.includes(`${n} `) || (n.length > 4 && t.includes(n)); });
+  return said(SCREEN_WORDS[k]) ?? (said(SCREEN_OLD[k]) ? "" : null);
+};
+function gsScreens(q, again = false) {
+  const n = gsNorm(q), bare = gsBare(q);
   if (!n || !ME) return [];
-  return Object.keys(SCREENS)
-    .filter((k) => canScreen(k) && !document.querySelector(`#topbar a[data-nav="${k}"][hidden]`))
-    .filter((k) => { const ar = SCREENS[k][0], en = I18N.on ? I18N.map?.get(ar) : "";
-      return gsNorm(ar).includes(n) || (!!en && en.toLowerCase().includes(n)); })
-    .slice(0, 6).map((k) => ({ href: `#/${k}`, label: SCREENS[k][0] }));
+  const mine = Object.keys(SCREENS).filter((k) => canScreen(k) && !document.querySelector(`#topbar a[data-nav="${k}"][hidden]`));
+  const row = (href, label, w) => ({ href: `#/${href}`, label, sub: I18N.on ? "" : w });          // the word itself is Arabic only
+  const named = mine.filter((k) => { const ar = SCREENS[k][0], en = I18N.on ? I18N.map?.get(ar) : "";
+    return gsNorm(ar).includes(n) || (!!en && en.toLowerCase().includes(n)); }).map((k) => row(k, SCREENS[k][0]));
+  const places = SCREEN_PLACES().filter(([, , , right]) => ME.permissions.includes(right)).flatMap(([k, href, label]) => { const w = gsSaid(k, bare); return w != null ? [row(href, label, w)] : []; });
+  const called = mine.filter((k) => !named.some((x) => x.href === `#/${k}`)).flatMap((k) => { const w = gsSaid(k, bare); return w != null ? [row(k, SCREENS[k][0], w)] : []; });
+  const found = [...named, ...places, ...called].slice(0, 6);
+  // the keyboard left on the other language: the same keys are asked once more, and once only (a number is the same on both)
+  return found.length || again || n.length < 3 ? found : gsScreens(spOtherLayout(q), true);
 }
 function gsRows(g, rows) {
   const st = (x) => (x === "voided" || x === "cancelled" ? "ملغاة" : x === "draft" ? "مسودة" : "");
@@ -16536,7 +16609,7 @@ async function viewOwnerReports(wanted) {          // #/owner-reports/prices: th
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/reports">التقارير</a><h1>تقارير المالك</h1></div>${reportTools("own")}</div>
     ${ME.permissions.includes("costs.read") ? `<p class="noprint"><a href="#/cost-per-lot">التكلفة: كل علبة بخصمها</a></p>` : ""}
     <nav class="seg2 wrap noprint" aria-label="التقرير">${list.map((x) => `<button type="button" data-or="${x.key}" class="${x.key === cur ? "on" : ""}">${x.title}</button>`).join("")}</nav>
-    ${rangeBar("orRange", wanted ? "today" : "month")}</section><section class="panel" id="orBox"></section>`;
+    ${rangeBar("orRange", wanted === "prices" ? "today" : "month")}</section><section class="panel" id="orBox"></section>`;
   let R = null, F = null, T = null;
   const load = async () => {
     if (!F) return;
@@ -16879,7 +16952,17 @@ async function viewExpiredReturns() {
   try { await load(); } catch (er) { $("#erBody").innerHTML = ""; fail(er); }
 }
 
-async function viewReports() {
+// a place in a page whose other parts are still on their way: the reports above it, filled after it, pushed it down out of sight. It is brought back
+// until he moves the page himself, or ten seconds
+function keepInSight(el) {
+  if (!el) return;
+  const go = () => el.scrollIntoView({ block: "start" }), ro = new ResizeObserver(go), off = new AbortController(), stop = () => { ro.disconnect(); off.abort(); };
+  for (const ev of ["wheel", "touchstart", "pointerdown", "keydown", "hashchange"]) window.addEventListener(ev, stop, { passive: true, signal: off.signal });
+  setTimeout(stop, 10000);
+  ro.observe(app); go();
+}
+async function viewReports(at) {
+  if (at === "expiry") WANT_EXPIRY = true;          // #/reports/expiry: the list, not the top of the page
   const can = (p) => ME.permissions.includes(p);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>التقارير</h1><span class="row">${ME.permissions.includes("sales.totals") ? `<a class="btn" href="#/owner-reports">تقارير المالك: الموظفون، العملاء، الخزينة، المرتجعات، الخصومات، الأسعار…</a>` : ""}${ME.permissions.includes("cash.see_expected") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/day-review">مراجعة اليوم</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("sales.totals") ? `<a class="btn secondary" href="#/hikma-claim">مطالبة الحكمة</a>` : ""}${ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/hospital-store">مخزن مستشفى الحكمة</a>` : ""}${ME.permissions.includes("items.price") ? `<a class="btn secondary" href="#/item-health">فحص بيانات الأصناف</a>` : ""}${ME.permissions.includes("costs.read") && ME.permissions.includes("inventory.read") ? `<a class="btn secondary" href="#/distribution">جدول التوزيع</a>` : ""}${ME.permissions.includes("costs.read") ? `<a href="#/profit">تقرير الربح</a>` : ""}</span></div>
     ${can("sales.totals") ? rangeBar("rRange") : `<p class="muted">تقارير المبيعات للمدير والمالك.</p>`}
@@ -16969,7 +17052,7 @@ async function viewReports() {
     mountExpiryAll().catch((err) => toast(err.message, true));
     document.querySelectorAll("#rStock [data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
     // the bottom strip opens this screen: go straight to the expiry list it was counting
-    if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "start" }); }
+    if (WANT_EXPIRY) { WANT_EXPIRY = false; keepInSight($("#rExpBox")); }
     const today = isoDay(new Date());
     wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${dmy(today)}`, el: $("#rExpBox"), sheets: [
       { name: "الصلاحية", columns: [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
