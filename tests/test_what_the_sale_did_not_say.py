@@ -47,6 +47,8 @@ class TestTheServerSaysIt(Shelf):
         got = find("panadexa", 60)
         self.assertEqual((len(got["items"]), got["more"]), (12, 0))
         self.assertEqual(find("panadexa extra", 8)["more"], 0)
+        got = self.c.get("/api/items", params={"q": "panadexa", "limit": 8, "meta": 1, "stock": "first"}, headers=H).json()      # «اعرض كمان» is on: the finished one is no «more»
+        self.assertEqual((len(got["items"]), got["more"]), (8, 4))
 
     def test_the_other_price_on_the_shelf(self):
         s = Sales(self.db)

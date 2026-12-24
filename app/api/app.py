@@ -3457,7 +3457,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
         # named too, and left out only because the list ends: the screen says how many, or a kind of the medicine that is there is denied
-        more = sum(bool(named[r["id"]]) for r in rows[limit:]) if stock_first else 0
+        more = sum(bool(named[r["id"]] and (r.get("is_service") or r.get("stock_qty"))) for r in rows[limit:]) if stock_first else 0
         rows = rows[:limit]
         told = [*rows, gone] if gone else rows
         if query.get("sale"):
