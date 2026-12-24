@@ -30,9 +30,10 @@ const { chromium } = require('playwright');
   await type('volterox'); out.near = await seen();
   await key('Enter'); await key('Enter'); await p.waitForTimeout(400); out.nearEnter = await seen();
   await key('ArrowDown'); out.nearDown = await seen(); await key('Enter'); await p.waitForFunction(() => document.activeElement.id === 'qaQty'); out.nearTaken = await seen();
-  // Enter before the answers have come: a named item goes in, a guess is shown
+  // Enter before the answers have come: the only item he named goes in, several are shown first, and so is a guess
   const fast = async (text) => { await p.focus('#qaQ'); await key('Control+a'); await p.keyboard.type(text); await key('Enter'); };
   await fast('ibuproxan 600'); await p.waitForFunction(() => document.activeElement.id === 'qaQty'); out.fast = await seen();
+  await fast('ibuproxan'); await p.waitForSelector('#qaRes [data-qa]'); out.several = await seen(); await key('ArrowDown'); await key('Enter'); await p.waitForFunction(() => document.activeElement.id === 'qaQty'); out.chosen = await seen();
   await fast('ibuproxan 700'); await p.waitForSelector('#qaRes [data-qa]'); out.other = await seen();
   // an arrow never moves among the answers to other words
   await p.route('**/api/items?*', async (r) => { await new Promise((ok) => setTimeout(ok, 900)); await r.continue(); });
@@ -62,6 +63,8 @@ class TestPurchaseAnswersWalk(APICase):
         self.assertIn("VOLEX", out["nearTaken"]["box"].upper())
         self.assertIn("600", out["fast"]["box"])
         self.assertTrue(out["fast"]["picked"])
+        self.assertEqual((len(out["several"]["names"]), out["several"]["marked"], out["several"]["picked"]), (3, [0], False), out["several"])
+        self.assertIn("600", out["chosen"]["box"])
         self.assertEqual((len(out["other"]["names"]), out["other"]["marked"], out["other"]["picked"]), (3, [], False), out["other"])
         self.assertEqual((out["late"]["names"], out["late"]["picked"]), ([], False))
 

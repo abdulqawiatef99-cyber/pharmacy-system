@@ -3854,9 +3854,8 @@ function bindQuickAdd() {
     if (request !== seq || !q.isConnected || v !== q.value.trim()) return;
     res = found.items;
     resultsFor = scan ? "" : v;
-    // near names and the other keyboard's guesses are shown and never taken by Enter alone: «voltaren» wrote another spray in the invoice
-    const guess = !!found.hint?.guess || ["spelling", "fuzzy"].includes(found.hint?.kind);
-    at = guess || !res.length || /^\d+$/.test(v) ? -1 : 0;
+    // one he named, never a guess (item.guess, app/sales/named.py): «voltaren» wrote another spray in the invoice
+    at = scan || /^\d+$/.test(v) ? -1 : res.findIndex((r) => !r.guess);
     const code = found.hint?.kind === "gs1" ? found.hint : null;
     const pickResult = (it) => {
       pick(it);
@@ -3877,11 +3876,11 @@ function bindQuickAdd() {
     } else if (res.length === 1 && (/^\d{6,}$/.test(v) || (/^\d{3,5}$/.test(v) && res[0].code === v))) {
       pick(res[0]);
       return;
-    } else if (select && at === 0) {
-      pick(res[0]);
+    } else if (select && at >= 0 && res.filter((r) => !r.guess).length === 1) {      // of several he sees them first, as at the sale
+      pick(res[at]);
       return;
     }
-    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (guess && res.length ? '<p class="muted">اختر الصنف بالسهم ↓ أو بالماوس</p>' : "") + (res.map((r, i) => `<span class="row nowrap"><button type="button"
+    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.length && res.every((r) => r.guess) ? '<p class="muted">اختر الصنف بالسهم ↓ أو بالماوس</p>' : "") + (res.map((r, i) => `<span class="row nowrap"><button type="button"
       class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
     mark();
