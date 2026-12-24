@@ -1340,11 +1340,12 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #app table.cards tr > .card-wide { grid-column: 1 / -1; }
   #app table.cards tr > .card-name { order: -2; grid-column: 1 / -1; color: var(--ink); font-size: 1rem; font-weight: 600; }
   #app table.cards td:has(.badge):not(.card-name) { order: -1; }
-  #app table.cards tbody td:is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #app table.cards tbody td:not(.card-name):is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   #app table.cards tfoot [colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
   #app table.cards tfoot th { color: var(--ink); font-size: 1rem; }
   #app table.cards tr:has(> td:first-child > input[type=checkbox]:only-child) { position: relative; padding-inline-start: 44px; }
-  #app table.cards td:first-child:has(> input[type=checkbox]:only-child) { position: absolute; grid-column: auto; inset-block-start: 4px; inset-inline-start: 0; display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0; }
+  #app table.cards td:first-child:has(> input[type=checkbox]:only-child):not(.card-name) { position: absolute; grid-column: auto; inset-block-start: 4px; inset-inline-start: 0; display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0; }
+  #app table.cards :is(td:first-child, th) > input[type=checkbox]:only-child { inline-size: 24px; block-size: 24px; }
   #app table.cards tbody tr:is(.has-err, .inv-void) { background: var(--err-bg); }
   #app table.cards tbody tr.inv-ret { background: var(--warn-bg); }
   #app table.cards tbody tr.inv-disc { background: var(--info-bg); }
