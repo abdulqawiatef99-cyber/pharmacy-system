@@ -16712,8 +16712,8 @@ async function viewExpiredReturns() {
     q?.addEventListener("input", only);
     const find = async (code) => {
       let r; try { r = await findItems(code, 8, "", false, true); } catch (er) { return fail(er); }
-      const ids = new Set(r.items.map((x) => x.id)), month = r.hint?.expiry?.slice(0, 7), all = D.waiting.map((w, i) => i).filter((i) => ids.has(D.waiting[i].item_id));
-      const same = month ? all.filter((i) => D.waiting[i].expiry_date.slice(0, 7) === month) : all, i = same.find((n) => !$(`[data-pick="${n}"]`).checked) ?? same[0];
+      const ids = new Set(r.items.map((x) => x.id)), month = (r.hint?.expiry || "").substring(0, 7), all = D.waiting.map((w, i) => i).filter((i) => ids.has(D.waiting[i].item_id));
+      const same = month ? all.filter((i) => D.waiting[i].expiry_date.startsWith(month)) : all, i = same.find((n) => !$(`[data-pick="${n}"]`).checked) ?? same[0];
       q.value = ""; only();
       if (i === undefined) { toast(all.length ? "الصلاحية على العلبة ليست في القائمة لهذا الصنف" : "الصنف ليس في قائمة المنتهي", true); row(all[0])?.scrollIntoView({ block: "center" }); return; }
       if (r.hint?.batch) $(`[data-box="${i}"]`).value = r.hint.batch;
