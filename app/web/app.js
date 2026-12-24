@@ -3849,6 +3849,15 @@ function bindQuickAdd() {
   });
   price.addEventListener("input", warnPrice);
   let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
+  // the answer Enter takes, marked ↵ as on the sale screen; ↑ and ↓ take it further, and none is marked among guesses. The arrows did nothing
+  // here: «ايبوب» ↓ Enter sold the 600 at the sale and wrote the 400 in the purchase (24/12/2026)
+  let at = -1;
+  const mark = (reveal = false) => $("#qaRes").querySelectorAll("[data-qa]").forEach((b, i) => {
+    b.parentElement.classList.toggle("on", i === at);
+    $(".enter", b)?.remove();
+    if (i === at) b.insertAdjacentHTML("beforeend", `<span class="enter"> ↵</span>`);
+    if (reveal && i === at) b.parentElement.scrollIntoView({ block: "nearest" });
+  });
   const resultLabel = (r) => `${r.code ? codeHtml(r) + " " : ""}${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
@@ -3859,6 +3868,8 @@ function bindQuickAdd() {
     if (request !== seq || !q.isConnected || v !== q.value.trim()) return;
     res = found.items;
     resultsFor = scan ? "" : v;
+    // one he named, never a guess (item.guess, app/sales/named.py): «voltaren» wrote another spray in the invoice
+    at = scan || /^\d+$/.test(v) ? -1 : res.findIndex((r) => !r.guess);
     const code = found.hint?.kind === "gs1" ? found.hint : null;
     const pickResult = (it) => {
       pick(it);
@@ -3879,13 +3890,14 @@ function bindQuickAdd() {
     } else if (res.length === 1 && (/^\d{6,}$/.test(v) || (/^\d{3,5}$/.test(v) && res[0].code === v))) {
       pick(res[0]);
       return;
-    } else if (select && res.length && !/^\d+$/.test(v)) {
-      pick(res[0]);
+    } else if (select && at >= 0 && res.filter((r) => !r.guess).length === 1) {      // of several he sees them first, as at the sale
+      pick(res[at]);
       return;
     }
-    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
+    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.length && res.every((r) => r.guess) ? '<p class="muted">اختر الصنف بالسهم ↓ أو بالماوس</p>' : "") + (res.map((r, i) => `<span class="row nowrap"><button type="button"
       class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
+    mark();
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
     .catch((err) => { if (current()) toast(err.message, true); });
@@ -3930,13 +3942,18 @@ function bindQuickAdd() {
     runSearch(true, true);
   });
   q.addEventListener("keydown", (e) => {
+    const v = q.value.trim(), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && !item && res.length && $("[data-qa]", $("#qaRes"))) {
+      e.preventDefault();
+      if (resultsFor === v) { at = Math.min(res.length - 1, Math.max(0, at + step)); mark(true); }      // never an answer to other words
+      return;
+    }
     if (e.key !== "Enter") return;
     e.preventDefault();
     if (item) { entryFields()[0]?.focus(); return; }
     clearTimeout(timer);
-    const v = q.value.trim();
-    if (resultsFor === v && res.length && !/^\d+$/.test(v)) pick(res[0]);
-    else runSearch(true);
+    if (resultsFor !== v || !res.length || /^\d+$/.test(v) && at < 0) runSearch(true);
+    else if (at >= 0) pick(res[at]);
   });
   const openCard = (trigger) => {
     clearTimeout(timer); seq++;
@@ -14610,7 +14627,7 @@ async function viewSupplier(id) {
     <label class="chk"><input type="checkbox" name="chq"> بشيك</label>
     <label class="f">رقم الشيك / التحويل <input name="r" placeholder="مطلوب للشيك"></label>
     <label class="f grow">ملاحظة <input name="n"></label></div>
-    <p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
+    <p id="supPayLeft" aria-live="polite"></p><p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
   ${a.balance != null ? `<section class="panel" id="ssRep"><div class="row between"><h2>كشف حساب لفترة (للتقفيل مع المورد)</h2>${reportTools("sst")}</div>${rangeBar("ssRange", "last")}<div id="ssBox"></div></section>` : ""}
   <div class="grid2">
     <section class="panel"><h2>الفواتير</h2><table><thead><tr><th>الرقم</th><th>التاريخ</th><th>الحالة</th><th>الإجمالي</th></tr></thead><tbody>
@@ -14621,14 +14638,19 @@ async function viewSupplier(id) {
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td><td>${esc(l.by_name || "")}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا توجد حركات</td></tr>`}</tbody></table></section>` : ""}
   </div>`;
   document.querySelectorAll("[data-inv]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/purchases/${tr.dataset.inv}`; }));
-  const sp = $("#supPay");
+  const sp = $("#supPay"), owed = a.balance == null ? null : Math.max(0, a.balance);
+  // the sum with its commas and what it leaves him, said as it is typed: 50,000 for 5,000 is seen before it is recorded
+  const say = (paid, off) => { $("#supPayLeft").innerHTML = !paid ? "" : `<b>ستدفع الآن ${money(paid)} ج</b>${owed == null ? "" : ` · المستحق له ${money(owed)} ج · ${off > owed ? `الدفعة أكبر منه بـ ${money(off - owed)} ج` : `الباقي له بعد الدفعة ${money(owed - off)} ج`}`}`; };
   const hint = () => {
     const pct = sp.dm.value === "pct", a = toPiasters(sp.a.value) || 0, d = sp.d.value;
     $("#supDisc").hidden = !sp.dm.value;
     $("#supDiscL").textContent = pct ? "النسبة %" : "الخصم (ج)";
-    if (!sp.dm.value || !a || !d) { $("#supPayHint").textContent = ""; return; }
+    say(a, a);
+    $("#supPayHint").textContent = "";
+    if (!sp.dm.value || !a || !d) return;
     const disc = pct ? discountOf(a, toBp(d)) : toPiasters(d);
     const [paid, off] = pct ? [a - disc, a] : [a, a + disc];
+    say(paid, off);
     $("#supPayHint").textContent = `المدفوع: ${money(paid)} ج · الخصم: ${money(disc)} ج · يقل من حساب المورد: ${money(off)} ج`;
   };
   sp?.querySelectorAll("input, select").forEach((x) => x.addEventListener("input", hint));
@@ -14644,10 +14666,15 @@ async function viewSupplier(id) {
     // percent: the amount typed is what is cleared from the supplier's balance; the program works out the discount
     if (f.dm.value === "pct") Object.assign(body, { settle: toPiasters(f.a.value), discount_bp: toBp(f.d.value) || 0 });
     else Object.assign(body, { amount: toPiasters(f.a.value), discount: f.dm.value === "amt" ? toPiasters(f.d.value) || 0 : 0 });
-    await withBusy(f.querySelector("button:not([type=button])"), async () => {
-      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body });
+    await withBusy(f.querySelector("button:not([type=button])"), async function send(more = {}) {
+      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body: { ...body, ...more } });
         toast(r.discount ? `✓ اتدفع: ${money(r.paid)} ج · الخصم: ${money(r.discount)} ج` : "✓ تم تسجيل الدفعة"); viewSupplier(id); }
-      catch (err) { toast(err.message, true); }
+      catch (err) {
+        if (err.code !== "payment_twice") return toast(err.message, true);
+        const why = (prompt(`${err.message}:`) || "").trim();          // the same sum within a day: another payment only when he says why
+        if (!why) return toast("لم تُسجّل الدفعة مرة ثانية", true);
+        await send({ second_of: err.details.payment_id, second_why: why });
+      }
     });
   });
   if (a.balance == null) return;
@@ -16371,7 +16398,7 @@ function firstCards(h, diff) {
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
-  cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
+  supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };

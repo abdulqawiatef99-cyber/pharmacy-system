@@ -3,7 +3,7 @@ and the shortages list."""
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from math import floor
 
@@ -15,7 +15,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory.service import PHARMACY_OWNED
 from ..sales import cash
-from ..core.clock import local_day_bounds, local_today
+from ..core.clock import STAMP, local_day_bounds, local_today, pharmacy_tz
 from .service import OWN_LOT
 
 TYPES = ("company", "warehouse", "distributor", "other")
@@ -100,14 +100,34 @@ PAY_METHODS = {"drawer": "نقدًا من الخزينة", "cash": "نقدًا �
                "cheque": "شيك", "wallet": "إنستاباي / محفظة"}
 
 
+TWICE_WITHIN = timedelta(hours=24)
+
+
+def _paid_already(db: Database, org_id: str, sid: str, amount: int, ref: str | None) -> dict | None:
+    """The last payment of this very sum to this supplier within a day, and what is known of it. Two cheques, or two transfers, with
+    two numbers are two payments."""
+    r = db.one("SELECT l.id, l.created_at, l.pay_method, u.full_name by_name, a.name place FROM supplier_ledger l LEFT JOIN users u ON u.id=l.created_by"
+               " LEFT JOIN money_movements m ON m.org_id=l.org_id AND m.ref_type='supplier_ledger' AND m.ref_id=l.id AND m.kind='supplier_payment'"
+               " LEFT JOIN money_accounts a ON a.id=m.account_id AND a.org_id=l.org_id"
+               " WHERE l.org_id=? AND l.supplier_id=? AND l.kind='payment' AND l.amount=? AND l.created_at>=? AND (l.pay_ref IS NULL OR ? IS NULL OR l.pay_ref=?)"
+               " ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1", (org_id, sid, -amount, (datetime.now(timezone.utc) - TWICE_WITHIN).strftime(STAMP), ref, ref))
+    return dict(r) if r else None
+
+
+def _paid_how(method: str, place: str | None) -> str:
+    """How it was paid, as he reads it: cash out of the main treasury is not «outside the drawer» with no name."""
+    return f"نقدًا من {place}" if place and method == "cash" else PAY_METHODS.get(method, "")
+
+
 def pay_from(db: Database, ctx: Context, sid: str, amount: int, source: str | None, *, method: str = "",
-             note: str | None = None, ref: str | None = None, ref_id: str | None = None) -> str:
+             note: str | None = None, ref: str | None = None, ref_id: str | None = None, second_of: str | None = None,
+             second_why: str | None = None) -> str:
     """A payment out of a money place (the drawer, the treasury, another account, or outside the program for the
     owner), inside the caller's transaction: the supplier's ledger and the money place move together. Returns the
     ledger row id. Used by the payments screen and by a purchase invoice paid at approval."""
     from ..finance import money
     ctx.require("suppliers.pay")
-    src = money.check_source(db, ctx, source or money.OUTSIDE)
+    src, place = money.check_source(db, ctx, source or money.OUTSIDE), None
     if src == money.DRAWER:
         method = "drawer"
     elif src == money.OUTSIDE:
@@ -115,8 +135,9 @@ def pay_from(db: Database, ctx: Context, sid: str, amount: int, source: str | No
     else:
         kind = money.get_account(db, ctx, src)["kind"] if ctx.can("cash.see_expected") else "other"
         method = method if method == "cheque" else {"bank": "bank", "wallet": "wallet"}.get(kind, "cash")
+        place = db.one("SELECT name FROM money_accounts WHERE id=? AND org_id=?", (src, ctx.org_id))["name"]       # the one he chose by this name
     with db.transaction():
-        pay(db, ctx, sid, amount, method, note, ref, ref_id=ref_id)
+        pay(db, ctx, sid, amount, method, note, ref, ref_id=ref_id, second_of=second_of, second_why=second_why, place=place)
         lid = db.one("SELECT id FROM supplier_ledger WHERE org_id=? AND supplier_id=? AND kind='payment'"
                      " ORDER BY rowid DESC LIMIT 1", (ctx.org_id, sid))["id"]
         if src not in (money.DRAWER, money.OUTSIDE):
@@ -127,9 +148,12 @@ def pay_from(db: Database, ctx: Context, sid: str, amount: int, source: str | No
 
 
 def pay(db: Database, ctx: Context, sid: str, amount: int, method: str, note: str | None = None,
-        ref: str | None = None, *, ref_id: str | None = None) -> dict:
+        ref: str | None = None, *, ref_id: str | None = None, second_of: str | None = None, second_why: str | None = None,
+        place: str | None = None) -> dict:
     """A payment to the supplier. 'drawer' takes it out of today's cash drawer (needs an open shift);
-    the others are paid from outside the drawer (bank, cheque number in ref, owner's pocket)."""
+    the others are paid from outside the drawer (bank, cheque number in ref, owner's pocket).
+    `second_of`: the payment of the same sum within a day that the person was shown, and this is another one; `second_why`: why.
+    `place`: the money place it leaves, by its name."""
     ctx.require("suppliers.pay")
     if method == "outside":                      # older screens
         method = "cash"
@@ -148,6 +172,16 @@ def pay(db: Database, ctx: Context, sid: str, amount: int, method: str, note: st
         # (owner / manager, with the reason written in the note). Read under the write lock.
         due = balance(db, ctx.org_id, sid)
         advance = amount > due
+        # the unusual passes only with a confirmation and a written reason (OWNER_RULES section 7): the same sum again within a day, from this
+        # screen or from another device, is most often the same payment. One made with an invoice's approval belongs to its invoice.
+        first = None if ref_id else _paid_already(db, ctx.org_id, sid, amount, ref)
+        why = second_why.strip()[:200] if first and isinstance(second_why, str) else ""
+        if first and (second_of != first["id"] or len(why) < 3):
+            from ..printing.settings import fmt_when
+            at = datetime.strptime(first["created_at"], STAMP).replace(tzinfo=timezone.utc).astimezone(pharmacy_tz())
+            known = (f"يوم {fmt_when(at)}", _paid_how(first["pay_method"], first["place"]), f"سجّلها {first['by_name']}" if first["by_name"] else "")
+            raise Conflict(f"سُجّلت لهذا المورد دفعة بالمبلغ نفسه ({amount / 100:,.2f} ج): {'، '.join(x for x in known if x)}. لو هذه دفعة أخرى اكتب السبب",
+                           code="payment_twice", details={"payment_id": first["id"], "amount": amount})
         if advance:
             if not ctx.allowed("suppliers.pay_advance"):      # the owner or a manager can approve it on the screen
                 raise Forbidden(f"المبلغ ({amount / 100:,.2f} ج) أكبر من المستحق للمورد ({max(due, 0) / 100:,.2f} ج)",
@@ -158,15 +192,19 @@ def pay(db: Database, ctx: Context, sid: str, amount: int, method: str, note: st
         lid = new_id()
         db.execute("INSERT INTO supplier_ledger (id, org_id, supplier_id, amount, kind, ref_id, note, created_by, pay_method, pay_ref)"
                    " VALUES (?,?,?,?,'payment',?,?,?,?,?)", (lid, ctx.org_id, sid, -amount, ref_id,
-                                                            (note or "").strip()[:200] or PAY_METHODS[method],
+                                                            " — ".join(x for x in ((note or "").strip(), why) if x)[:200] or _paid_how(method, place),
                                                             ctx.user_id, method, ref))
         if method == "drawer":
             cash.record(db, ctx, -amount, "payout", lid, f"دفع للمورد {s['name']}")
         audit.record(db, ctx, "supplier.payment", "supplier", sid, after={"amount": amount, "method": method, "ref": ref,
                                                                     "advance": advance, "balance_before": due,
-                                                                    "approved_by": ctx.approver_id})
-        notify.emit(db, ctx, "supplier_payment", "info", f"دفع {amount / 100:,.2f} ج إلى {s['name']}",
-                    PAY_METHODS[method] + (f" {ref}" if ref else ""), "supplier", sid)
+                                                                    "approved_by": ctx.approver_id, **({"second_of": first["id"], "why": why} if first else {})})
+        how = _paid_how(method, place) + (f" {ref}" if ref else "")
+        if first:
+            notify.emit(db, ctx, "supplier_payment_twice", "warning", f"دفعة ثانية بالمبلغ نفسه خلال يوم: {amount / 100:,.2f} ج إلى {s['name']}",
+                        f"{how}. السبب: {why}", "supplier", sid)
+        else:
+            notify.emit(db, ctx, "supplier_payment", "info", f"دفع {amount / 100:,.2f} ج إلى {s['name']}", how, "supplier", sid)
     if not ctx.can("suppliers.read"):
         # the payment is saved: answer with what this person may see, never a 403 after the commit,
         # which freed the retry key and let the same click pay a second time (#324 S6)

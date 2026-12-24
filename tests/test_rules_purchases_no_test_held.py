@@ -276,11 +276,11 @@ class TestHowASupplierWasPaid(RefusalCase):
             for kind in ("bank", "wallet"):
                 money.create_account(self.db, self.ctx, f"حساب {kind}", kind, allow_negative=True)
         place = {r["kind"]: r["id"] for r in self.db.all("SELECT id, kind FROM money_accounts WHERE org_id=?", (self.ctx.org_id,))}
-        for source, asked, ref, written in ((None, "", None, "cash"), (None, "cheque", "77", "cheque"), (None, "bank", None, "cash"),
-                                            (place["bank"], "", None, "bank"), (place["wallet"], "", None, "wallet"), (place["bank"], "cheque", "78", "cheque")):
+        for n, (source, asked, ref, written) in enumerate(((None, "", None, "cash"), (None, "cheque", "77", "cheque"), (None, "bank", None, "cash"),
+                                                           (place["bank"], "", None, "bank"), (place["wallet"], "", None, "wallet"), (place["bank"], "cheque", "78", "cheque"))):
             with self.subTest(source=source and "account", asked=asked):
-                lid = suppliers.pay_from(self.db, self.ctx, self.sup, 1000, source, method=asked, ref=ref)
-                self.assertEqual(tuple(self.db.one("SELECT pay_method, pay_ref, amount FROM supplier_ledger WHERE id=?", (lid,))), (written, ref, -1000))
+                lid = suppliers.pay_from(self.db, self.ctx, self.sup, 1000 + n, source, method=asked, ref=ref)      # the same sum twice in a day is asked about
+                self.assertEqual(tuple(self.db.one("SELECT pay_method, pay_ref, amount FROM supplier_ledger WHERE id=?", (lid,))), (written, ref, -1000 - n))
 
 
 class TestASuggestion(RefusalCase):
