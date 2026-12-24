@@ -6,9 +6,11 @@ amount, reason), with the day's total over every shift of the branch."""
 from __future__ import annotations
 
 from ..core.errors import Conflict
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database
-from ..core.clock import pharmacy_tz
+from ..core.clock import local_today, pharmacy_tz
+from ..inventory.service import PHARMACY_OWNED
 from ..sales.estock_returns import day_returns
 
 
@@ -107,15 +109,17 @@ def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
     cash_sales = k.get("sale", 0)
     cash_back = -(k.get("refund", 0) + k.get("void", 0))          # review P2: what left the drawer for returns / voids
     diff = r["difference"] or 0
-    # out of stock now and sold in the last 30 days: what to order first
+    # out of stock now and sold in the last 30 days: what to order first. Boxes past their last day and the hospital's store are
+    # nothing to sell here, and what that store sold is no sale of the pharmacy's
     out = db.all(
         "SELECT coalesce(i.name_en, i.name_ar) n FROM items i WHERE i.org_id=? AND i.status='active'"
         " AND coalesce(i.is_service,0)=0" + ("" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0") +
-        " AND coalesce((SELECT sum(qty) FROM stock_balances b WHERE b.org_id=i.org_id AND b.item_id=i.id"
-        "   AND b.branch_id=?),0) <= 0"
-        " AND i.id IN (SELECT m.item_id FROM stock_movements m WHERE m.org_id=? AND m.movement_type='sale'"
-        "   AND m.branch_id=? AND m.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') GROUP BY m.item_id)"
-        " ORDER BY n LIMIT 15", (ctx.org_id, r["branch_id"], ctx.org_id, r["branch_id"]))
+        " AND coalesce((SELECT sum(sb.qty) FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
+        "   WHERE sb.org_id=i.org_id AND sb.item_id=i.id AND sb.branch_id=?" + PHARMACY_OWNED +
+        "   AND (b.expiry_date IS NULL OR " + LAST_DAY + ">=?)),0) <= 0"
+        " AND i.id IN (SELECT m.item_id FROM stock_movements m LEFT JOIN batches b ON b.id=m.batch_id WHERE m.org_id=? AND m.movement_type='sale'"
+        "   AND m.branch_id=? AND m.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')" + PHARMACY_OWNED + " GROUP BY m.item_id)"
+        " ORDER BY n LIMIT 15", (ctx.org_id, r["branch_id"], local_today().isoformat(), ctx.org_id, r["branch_id"]))
     lines = [
         f"ملخص شيفت {org} — {r['register_name']}",
         f"من {_local(r['opened_at'], tf)} لـ {_local(r['closed_at'], tf)} — قفله {r.get('closed_by_name') or ''}",

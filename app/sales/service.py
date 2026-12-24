@@ -704,6 +704,7 @@ class Sales:
         # before any write: an open invoice is changed by its own seller, or by someone with sales.totals (a
         # supervisor taking the till over). sales.return_others does not open someone else's draft (Codex audit 4).
         self._may_edit(ctx, dict(s))
+        ctx.still_as_shown(sid, s["version"])
         return dict(s)
 
     def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
@@ -1167,6 +1168,15 @@ class Sales:
                 plan = plans[l["id"]]
                 if isinstance(plan, Conflict):
                     plan, l["problem"] = [], "insufficient_stock"
+                # boxes of it that stand on the shelf at another price than this line's: the one in his hand may be one of them
+                here = {a["pack_price"] if l["price_set"] is None else a["list_price"] for a in plan}
+                others: dict = {}
+                for r in shelf.get(l["item_id"], ()) if plan and not item["is_service"] else ():
+                    price = self._pack_price(r, item)
+                    if price is not None and price not in here:
+                        others[price] = others.get(price, 0) + r["qty"]
+                if others:
+                    l["other_prices"] = [{"price": p, "qty": q} for p, q in others.items()]
                 if l["lot_key"] is not None:           # what stands of the lot he chose, for the line's own words
                     l["lot"] = self._lot_state(ctx, s, l["item_id"], l["lot_key"])
                     if l.get("problem"):

@@ -30,5 +30,7 @@ class TestUnkeyedSupplierPayment(APICase):
 
     def test_a_payment_with_another_reason_is_not_held_back(self):
         self.assertEqual(self.post().status_code, 200)
-        self.assertEqual(self.post(note="دفعة تانية متفق عليها").status_code, 200)
+        asked = self.post(note="دفعة تانية متفق عليها")      # not answered as the first one sent again: the same sum within a day is asked about
+        self.assertEqual((asked.status_code, asked.json()["error"]["code"]), (409, "payment_twice"), asked.text)
+        self.assertEqual(self.post(second_of=asked.json()["error"]["details"]["payment_id"], second_why="دفعة تانية متفق عليها").status_code, 200)
         self.assertEqual(self.payments(), 2)

@@ -25,6 +25,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, ValidationFailed
 from ..core.expiry_rules import LAST_DAY
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import adjust, layers
@@ -176,8 +177,7 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
     for bid, qty in lines:
         r = found.get(bid)
         if r and bid in kept:
-            raise Conflict(f"«{r['name_en'] or r['name_ar']}» تشغيلة {r['batch_no'] or 'بدون رقم'} معزولة لمرتجع الشركة. "
-                           "سجّل استلام الشركة، أو أخرجها من سجل المنتهي أولًا", code="lot_kept_for_supplier")
+            raise Conflict(msg("returns.lot_kept_for_supplier", name=r["name_en"] or r["name_ar"], lot=r["batch_no"] or "بدون رقم"), code="lot_kept_for_supplier")
         if r is None:
             why = db.one(f"SELECT {LAST_DAY} last_day, coalesce(b.owner,'pharmacy') o, coalesce(i.name_en, i.name_ar) name,"
                          " b.batch_no, i.hidden FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id"
