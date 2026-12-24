@@ -3435,7 +3435,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock, gone = 0, None
-        if stock_first:
+        if stock_first or query.get("meta") == "1":
             typed = Typed(query.get("q", ""), res["hint"])
             named = {r["id"]: 1 if query.get("scan") == "1" else typed.rank(r) for r in rows}      # a code off a barcode is that item, whatever its name
             for r in rows:
