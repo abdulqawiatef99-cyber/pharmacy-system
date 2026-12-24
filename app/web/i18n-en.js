@@ -3913,6 +3913,7 @@ window.I18N_EN = {
 "الصنف موقوف": "the item is suspended",
 "رصيده في البرنامج صفر": "none left in the program",
 "الكود غير مسجل على أي صنف": "the code is on no item",
+"مُسح بعد «إتمام البيع»، ولم يتم البيع": "scanned after «Complete sale», and the sale was not completed",
 "الكود على أكثر من صنف: اختر الصنف من النتائج": "the code is on more than one item: choose the item from the answers",
 "الصنف الذي كتبته ليس منه ما يُباع الآن.": "Nothing of the item you typed can be sold now.",
 "لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس": "To sell another item of the answers, choose it with ↓ or with the mouse",
