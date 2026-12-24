@@ -430,6 +430,78 @@ class TestOneReturn(Box):
         self.assertEqual(self.a.get(f"/return-receipt/{own['return_id']}", headers=H).status_code, 403)    # not his: as before
 
 
+class TestTheBoxAndTheActionReadOneRequest(Box):
+    """However a request writes a figure, the box says the one the action will take; a figure the action is not held to is told as
+    not written. The screens of the program always write them the plain way."""
+
+    def money_back(self, body, lang=None, **headers):
+        """A return of a colleague's sale of two boxes: (its goods and its money in the box, what was given back by it)."""
+        sid, line = self.sell(self.pctx, units=2)
+        body = {"lines": {line: 2}, "refund_method": "cash", "reason": "رجعها", **{k: {line: 2 if v is None else v} if k == "lines" else v for k, v in body.items()}}
+        self.n += 1
+        sent = {**H, "Idempotency-Key": f"m{self.n}", "Content-Type": "application/json", **({"X-UI-Lang": lang} if lang else {}), **headers}
+        ask = lambda **more: self.a.post(f"/api/sales/{sid}/return", content=json.dumps(body), headers={**sent, **more})      # noqa: E731
+        d = self.refused(ask(), "sales.return_others")
+        done = ask(**{"X-Approval": self.approve(d)["token"]})
+        self.assertEqual(done.status_code, 200, done.text)
+        told = dict(self.said(d))
+        return [told.get(x) for x in (("Back to stock", "Refund to the customer") if lang else ("يرجع للمخزون", "يُرد للعميل"))], done.json()["refund"]
+
+    def test_a_return(self):
+        two, all_of_it, not_said = "Tenprilex 5mg cream · 2 وحدة", "900.00 ج", "غير مكتوب في الطلب"
+        for body, headers, said in (({"expected_refund": 90000}, {}, [two, all_of_it]),
+                                    ({"expected_refund": "90000", "lines": "2"}, {}, [two, all_of_it]),
+                                    ({"expected_refund": 90000.0, "lines": 2.0}, {}, [two, all_of_it]),
+                                    ({"expected_refund": "٩٠٠٠٠", "lines": " ٢ "}, {}, [two, all_of_it]),
+                                    ({"expected_refund": 90000}, {"Content-Type": "text/plain"}, [two, all_of_it]),
+                                    ({}, {}, [two, not_said]),
+                                    ({"expected_refund_due": [{"method": "cash", "amount": 1000}]}, {}, [two, not_said])):     # an exchange's field
+            with self.subTest(body, **headers):
+                self.assertEqual(self.money_back(body, **headers), (said, 90000))
+        self.assertEqual(self.money_back({}, lang="en")[0][1], "not written in the request")
+
+    def test_an_exchange(self):
+        sid, line = self.sell(self.pctx, units=2)
+        new = self.s.create(self.actx)
+        self.s.add_line(self.actx, new, self.cream, units=1)
+        body = {"lines": {line: 2}, "new_sale_id": new, "refund_method": "cash", "reason": "بدّلها"}
+        money = lambda more: [dict(self.said(self.refused(self.send("POST", f"/api/sales/{sid}/exchange", {**body, **more}), "sales.return_others"))).get(x)      # noqa: E731
+                              for x in ("فاتورة الاستبدال", "يُرد للعميل")]
+        self.assertEqual(money({"expected_new_total": "45000", "expected_refund_due": [{"method": "cash", "amount": 45000}]}), ["450.00 ج", "450.00 ج"])
+        self.assertEqual(money({"expected_refund": 1000}), ["غير مكتوب في الطلب"] * 2)
+
+    def test_money_in_and_out_and_the_stock(self):
+        c = self.s.create_customer(self.ctx, name="عميل الدفعة", credit_limit=500000)
+        sid = self.s.create(self.actx, c)
+        self.s.add_line(self.actx, sid, self.cream, units=1)
+        for method, path, body, right, said in (
+                ("POST", f"/api/customers/{c}/payments", {"amount": "150000", "method": "cash"}, "customers.manage", ("المبلغ", "1,500.00 ج")),
+                ("POST", f"/api/customers/{c}/payments", {"method": "cash"}, "customers.manage", ("المبلغ", "غير مكتوب في الطلب")),
+                ("POST", f"/api/sales/{sid}/complete", {"on_credit": "45000"}, "sales.credit", ("آجل على حسابه", "450.00 ج")),
+                ("POST", "/api/cash/movements", {"kind": "payout", "amount": "5000", "note": "شاي"}, "cash.manage", ("يخرج من الخزينة", "50.00 ج")),
+                ("POST", "/api/cash/movements", {"kind": "deposit", "amount": 5000, "note": "فكة"}, "cash.manage", ("يدخل الخزينة", "50.00 ج")),
+                ("POST", f"/api/items/{self.cream}/adjust", {"qty_delta": "-5", "reason": "damaged"}, "inventory.adjust", ("تغيير الرصيد", "- 5 وحدة")),
+                ("POST", f"/api/items/{self.cream}/adjust", {"set_to": 0, "qty_delta": 5, "reason": "missing"}, "inventory.adjust", ("تغيير الرصيد", "يصبح 0")),
+                ("PATCH", f"/api/items/{self.cream}", {"public_price": "51000"}, "items.write", ("السعر الجديد", "510.00 ج"))):
+            with self.subTest(path, **body):
+                self.assertIn(said, self.said(self.refused(self.send(method, path, body), right)))
+
+    def test_the_goods_of_an_old_invoice_and_the_reason_of_a_warning(self):
+        from unittest import mock
+
+        from app.core import approval_words
+        told = lambda path, body, **refusal: [(f["label"], f.get("item"), f.get("value")) for f in approval_words.describe(      # noqa: E731
+            self.db, self.actx, "POST", path, body, refusal).get("facts", [])]
+        rows = [{"line_key": n, "item": f"Old {n}"} for n in range(1, 9)]
+        with mock.patch("app.sales.estock_returns.invoice_lines", return_value=rows):
+            out = told("/api/estock/sales/77/return", {"lines": {str(n): f" {n} " for n in range(1, 9)}, "reason": "قديمة"})
+        self.assertEqual((out[1], out[6], out[7]), (("يرجع للمخزون", "Old 1", "1 وحدة"), ("يرجع للمخزون", "Old 6", "6 وحدة"), ("وأصناف أخرى", None, "2")))
+        sid = self.s.create(self.actx)
+        self.s.add_line(self.actx, sid, self.cream, units=1)
+        self.assertIn(("السبب", None, "الدكتور عارف"), told(f"/api/sales/{sid}/complete", {"safety_decisions": {"٠": "الدكتور عارف"}},
+                                                             findings=[{"requires": "override", "message": "تعارض"}]))
+
+
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {

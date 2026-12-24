@@ -18,6 +18,7 @@ from ..db import Database
 from .clock import local_date_of, local_today
 from .errors import Conflict
 from .messages import msg, translate
+from .numbers import whole_number
 from .permissions import Context
 
 SHOWN = 6                                 # goods named one by one; the rest are counted
@@ -35,6 +36,14 @@ def describe(db: Database, ctx: Context, method: str, path: str, body, refusal: 
     return {}
 
 
+def _whole(v) -> int | None:
+    """A number of the request the way its address reads it: «٥», " 5" and 5.0 are five there, and so they are here."""
+    try:
+        return whole_number(v)
+    except (TypeError, ValueError):
+        return None
+
+
 class _Refused:
     """One refused request, and the language of the screen that sent it."""
     title = None
@@ -47,7 +56,7 @@ class _Refused:
         return self.english and translate(text) or text
 
     def money(self, v) -> str | None:
-        if type(v) is not int:
+        if (v := _whole(v)) is None:
             return None
         pounds, piasters = divmod(abs(v), 100)
         return f"{'-' if v < 0 else ''}{pounds:,}.{piasters:02d} ج"
@@ -55,6 +64,10 @@ class _Refused:
     def typed(self, *names: str) -> str | None:
         """The first of these that he really wrote."""
         return next((v.strip()[:200] for v in map(self.body.get, names) if isinstance(v, str) and v.strip()), None)
+
+    def figure(self, v) -> str:
+        """A sum the request is held to; one that says none is told as such, never left out."""
+        return self.money(v) or self.words(msg("approval.not_said"))
 
     def sale(self):
         return self.db.one("SELECT s.*, u.full_name seller FROM sales s LEFT JOIN users u ON u.id=s.created_by"
@@ -92,8 +105,8 @@ def _goods(q) -> list:
         i = q.db.one("SELECT i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.pack_unit_name FROM sale_lines l"
                      " JOIN items i ON i.id=l.item_id WHERE l.id=? AND l.sale_id=? AND l.org_id=?",
                      (line_id, q.ids["id"], q.ctx.org_id))
-        if i and str(qty).isdecimal():
-            out.append((msg("approval.fact_goods"), qty_words(int(qty), dict(i)), {"item": i["name_en"] or i["name_ar"]}))
+        if i and (n := _whole(qty)) is not None:
+            out.append((msg("approval.fact_goods"), qty_words(n, dict(i)), {"item": i["name_en"] or i["name_ar"]}))
     if out and len(lines) > SHOWN:
         out.append((msg("approval.fact_more"), len(lines) - SHOWN))
     return out
@@ -106,13 +119,15 @@ def _return(q):
     if not s or not s["completed_at"]:
         return []
     days, age = return_window_days(q.db, q.ctx.org_id), (local_today() - local_date_of(s["completed_at"])).days
-    parts = q.body.get("expected_refund_due")                    # an exchange gives back only what is left over
-    back = _sum(parts) if isinstance(parts, list) else q.body.get("expected_refund")
+    back, new = q.body.get("expected_refund"), None               # each address compares its own field with what it finds
+    if q.ids["kind"] == "exchange":                              # an exchange gives back only what is left over
+        parts, new = q.body.get("expected_refund_due"), q.figure(q.body.get("expected_new_total"))
+        back = _sum(parts) if isinstance(parts, list) else None
     return [*q.whose(s),
             (msg("approval.fact_late"), q.words(msg("approval.late", age=age, days=days)) if age > days else None),
             *_goods(q),
-            (msg("approval.fact_new_total"), q.money(q.body.get("expected_new_total"))),
-            (msg("approval.fact_refund"), q.money(back)),
+            (msg("approval.fact_new_total"), new),
+            (msg("approval.fact_refund"), q.figure(back)),
             (msg("approval.fact_reason"), q.typed("reason")),
             *_warnings(q)]
 
@@ -182,7 +197,7 @@ def _complete(q):
     from ..sales.service import Sales
     s, parts = Sales(q.db).get(q.ctx, q.ids["id"]), q.body.get("payments")      # his own open invoice, by the sale's own rule
     who = s.get("customer") or {}
-    credit = _sum(parts, "credit") if isinstance(parts, list) else q.body.get("on_credit")
+    credit = _sum(parts, "credit") if isinstance(parts, list) else _whole(q.body.get("on_credit"))
     account = [] if not who or type(credit) is not int or not credit else [
         (msg("approval.fact_credit"), q.money(credit)),
         (msg("approval.fact_owes_now"), q.money(who["balance"])),
@@ -197,12 +212,12 @@ def _complete(q):
 def _warnings(q) -> list:
     """The safety warnings the refusal carries, each with the reason he wrote for it."""
     found, why = q.refusal.get("findings"), q.body.get("safety_decisions")
+    why = {_whole(k): str(v) for k, v in why.items()} if isinstance(why, dict) else {}
     out = []
     for i, f in enumerate(found if isinstance(found, list) else []):
         if f.get("requires") in ("override", "block"):
-            reason = why.get(str(i)) if isinstance(why, dict) else None
             out += [(msg("approval.fact_warning"), f.get("message")),
-                    (msg("approval.fact_reason"), reason[:200] if isinstance(reason, str) else None)]
+                    (msg("approval.fact_reason"), why.get(i, "")[:200])]
     return out
 
 
@@ -213,8 +228,8 @@ def _new_line(q):
     i = q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (str(b.get("item_id")), q.ctx.org_id))
     if not i or i["hidden"] and not q.ctx.can("items.hidden"):
         return []
-    packs, units = (b.get(k) or 0 for k in ("packs", "units"))
-    amount = qty_words(packs * i["pack_size"] + units, dict(i)) if type(packs) is type(units) is int else None
+    packs, units = (_whole(b.get(k)) or 0 for k in ("packs", "units"))
+    amount = qty_words(packs * i["pack_size"] + units, dict(i))
     return [(msg("approval.fact_item"), amount, {"item": i["name_en"] or i["name_ar"]}),
             *(_lot_here(q, s, {"id": None, "item_id": i["id"]}, b.get("lot")) if q.refusal.get("permission") == "sales.pick_lot" else ())]
 
@@ -248,17 +263,17 @@ def _old_return(q):
     from ..sales import estock_returns
     chosen, out = q.body.get("lines"), []
     for l in estock_returns.invoice_lines(q.db, q.ctx, q.ids["id"]) if isinstance(chosen, dict) else ():
-        n = str(chosen.get(str(l["line_key"]), ""))
-        if n.isdecimal() and int(n) and len(out) < SHOWN:
-            out.append((msg("approval.fact_goods"), f"{int(n)} وحدة", {"item": l["item"]}))
-    return [(msg("approval.fact_old_invoice"), q.ids["id"]), *out,
+        if n := _whole(chosen.get(str(l["line_key"]))):
+            out.append((msg("approval.fact_goods"), f"{n} وحدة", {"item": l["item"]}))
+    return [(msg("approval.fact_old_invoice"), q.ids["id"]), *out[:SHOWN],
+            (msg("approval.fact_more"), len(out) - SHOWN if len(out) > SHOWN else None),
             (msg("approval.fact_reason"), q.typed("reason"))]
 
 
 def _payment(q):
     c = q.db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (q.ids["id"], q.ctx.org_id))
     return [(msg("approval.fact_customer"), c["name"] if c and q.ctx.can("sales.read") else None),
-            (msg("approval.fact_amount"), q.money(q.body.get("amount")))]
+            (msg("approval.fact_amount"), q.figure(q.body.get("amount")))]
 
 
 def _handover(q):
@@ -270,7 +285,7 @@ def _handover(q):
 
 
 def _drawer(q):
-    return [(msg("approval.fact_amount"), q.money(q.body.get("amount"))),
+    return [(msg("approval.fact_paid_in" if q.body.get("kind") == "deposit" else "approval.fact_paid_out"), q.figure(q.body.get("amount"))),
             (msg("approval.fact_reason"), q.typed("note"))]
 
 
@@ -294,12 +309,14 @@ def _item(q):
     i = q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (q.ids["id"], q.ctx.org_id))
     if not i or not q.ctx.can("items.read") or i["hidden"] and not q.ctx.can("items.hidden"):
         return []
-    new, moved = q.body.get("public_price"), q.body.get("qty_delta")
+    new, moved, left = (_whole(q.body.get(k)) for k in ("public_price", "qty_delta", "set_to"))
+    change = f"{'-' if moved < 0 else '+'} {qty_words(abs(moved), dict(i))}" if moved else None
+    if left is not None:                                             # the balance itself is written: it stands before any difference
+        change = q.words(msg("approval.stock_becomes", qty=qty_words(left, dict(i))))
     return [(msg("approval.fact_item"), None, {"item": i["name_en"] or i["name_ar"]}),
-            (msg("approval.fact_price_now"), q.money(i["public_price"]) if type(new) is int else None),
+            (msg("approval.fact_price_now"), q.money(i["public_price"]) if new is not None else None),
             (msg("approval.fact_price_new"), q.money(new)),
-            (msg("approval.fact_change"),
-             f"{'-' if moved < 0 else '+'} {qty_words(abs(moved), dict(i))}" if type(moved) is int and moved else None),
+            (msg("approval.fact_change"), change),
             (msg("approval.fact_reason"), q.typed("note", "reason"))]
 
 
@@ -312,7 +329,7 @@ def _new_item(q):
 _ID = r"(?P<id>[^/]+)"
 ACTIONS = [(re.compile(p), f) for p, f in (
     (rf"(?:GET /api/sales|POST /api/print/receipt)/{_ID}", _open),
-    (rf"POST /api/sales/{_ID}/(?:return|exchange)", _return),
+    (rf"POST /api/sales/{_ID}/(?P<kind>return|exchange)", _return),
     (rf"POST /api/sales/{_ID}/complete", _complete),
     (rf"POST /api/sales/{_ID}/lines", _new_line),
     (rf"(?:POST|PATCH|PUT) /api/sales/{_ID}/(?:lines|invoice-discount)(?:/(?P<line>[^/]+))?", _discount),

@@ -1184,6 +1184,10 @@ MESSAGES.update({
     "approval.fact_lot": {"ar": "الصلاحية المختارة", "en": "Chosen expiry"},
     "approval.fact_lot_nearest": {"ar": "الأقرب صلاحية", "en": "Nearest expiry"},
     "approval.fact_change": {"ar": "تغيير الرصيد", "en": "Stock change"},
+    "approval.stock_becomes": {"ar": "يصبح {qty}", "en": "becomes {qty}"},
+    "approval.fact_paid_out": {"ar": "يخرج من الخزينة", "en": "Paid out of the drawer"},
+    "approval.fact_paid_in": {"ar": "يدخل الخزينة", "en": "Put into the drawer"},
+    "approval.not_said": {"ar": "غير مكتوب في الطلب", "en": "not written in the request"},
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",

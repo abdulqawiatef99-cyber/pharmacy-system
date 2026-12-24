@@ -852,12 +852,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
         """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
         summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
-        payload = None
-        if not reads and req.headers.get("content-type", "").partition(";")[0].lower() == "application/json":
-            try:
-                payload = json.loads(await _read_body(req))
-            except (ValueError, UnicodeError):
-                pass
+        try:
+            payload = None if reads else await body(req)          # read as the action itself reads it, whatever it is called
+        except DomainError:                                       # a file, or no request at all
+            payload = None
         if isinstance(payload, dict):
             for field in ("amount", "public_price", "qty", "version"):
                 if type(payload.get(field)) is int:
