@@ -190,6 +190,9 @@ class TestWhatIsApproved(Box):
         for lot in ("x", ["x"], 5):                              # no lot of this item: nothing is made up for it
             r = self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"lot": lot})
             self.assertNotIn("الصلاحية المختارة", [label for label, _ in self.said(self.refused(r, "sales.pick_lot"))])
+        item = self.s.get(self.ctx, sid)["lines"][0]["item_id"]                  # a new line sold from the expiry he chose
+        d = self.refused(self.send("POST", f"/api/sales/{sid}/lines", {"item_id": item, "packs": 2, "units": 1, "lot": later}), "sales.pick_lot")
+        self.assertEqual(self.said(d), [("الصنف", "Two Lots 30 tab · 2 علبة + 1 وحدة"), ("الصلاحية المختارة", far), ("الأقرب صلاحية", near)])
 
     def test_what_he_chose_before_his_right_was_closed_is_said_at_the_payment(self):
         later, sid, line, (near, far) = self.two_lots()
@@ -202,6 +205,55 @@ class TestWhatIsApproved(Box):
             d = self.refused(self.send("POST", f"/api/sales/{sid}/complete", {"payments": [{"method": "cash", "amount": draft["cash_total"]}],
                                                                               "version": draft["version"], "request_id": right}), right)
             self.assertEqual(self.said(d), [("إجمالي الفاتورة", f"{draft['total'] // 100}.00 ج"), *told])
+
+    def test_the_prices_are_those_of_the_units_he_asks_for_and_not_of_the_ones_on_the_line_now(self):
+        """Codex on 989: more units reach the next lot, at another price; the box says what will be sold, and that is what is sold."""
+        later, sid, line, _ = self.two_lots()                    # ten boxes at 90.00, then ten at 100.00
+        path, both = f"/api/sales/{sid}/lines/{line}", "90.00 ج / 100.00 ج"
+        prices = lambda d: dict(self.said(d)[1:])
+        self.s.update_line(self.ctx, sid, line, price=6500)
+        for body, listed, here in (({"qty_base": 33}, both, "65.00 ج"),
+                                   ({"qty_base": 33, "price": None}, both, both),
+                                   ({"qty_base": 30, "price": None}, "90.00 ج", "90.00 ج"),
+                                   ({"qty_base": 99}, "90.00 ج", "65.00 ج")):      # more than there is: refused later, the lots of now
+            with self.subTest(body):
+                self.assertEqual(prices(self.refused(self.send("PATCH", path, body), "sales.price")),
+                                 {"السعر المسجل": listed, "السعر في هذه الفاتورة": here})
+        people.set_exception(self.db, self.ctx, self.asst, "sales.pick_lot", "grant")
+        self.assertEqual(prices(self.refused(self.send("PATCH", path, {"lot": later, "price": 9000}), "sales.price")),
+                         {"السعر المسجل": "100.00 ج", "السعر في هذه الفاتورة": "90.00 ج"})
+        # the eleventh box is not in the lot he chose: it stays at the price the line has already, and the box says that one too
+        body = {"qty_base": 33, "lot": later, "rest": True, "price": 9000}
+        d = self.refused(self.send("PATCH", path, body), "sales.price")
+        self.assertEqual(prices(d), {"السعر المسجل": both, "السعر في هذه الفاتورة": "65.00 ج / 90.00 ج"})
+        done = self.send("PATCH", path, body, key=f"k{self.n}", token=self.approve(d)["token"])
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(sorted((l["qty_base"], l["price_set"]) for l in done.json()["lines"]), [(3, 6500), (30, 9000)])
+
+    def test_the_other_lines_of_the_item_take_their_units_first(self):
+        later, sid, line, (near, far) = self.two_lots()
+        item = self.s.get(self.ctx, sid)["lines"][0]["item_id"]
+        nearest = self.s.lots(self.ctx, sid, line)["lots"][0]["key"]
+        second = self.s.add_line(self.ctx, sid, item, packs=10, lot=nearest)      # all ten of the nearest are tied to another line
+        self.assertEqual(len(second["lines"]), 2)
+        d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"price": 6500}), "sales.price")
+        self.assertEqual(self.said(d)[1:], [("السعر المسجل", "100.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")])
+        d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"lot": later}), "sales.pick_lot")
+        self.assertEqual(self.said(d)[1:], [("الصلاحية المختارة", far), ("الأقرب صلاحية", far)])
+
+    def test_what_is_written_in_the_payment_does_not_change_what_the_box_says(self):
+        later, sid, line, (near, far) = self.two_lots()
+        nearest = self.s.lots(self.ctx, sid, line)["lots"][0]["key"]
+        for right in ("sales.price", "sales.pick_lot"):
+            people.set_exception(self.db, self.ctx, self.asst, right, "grant")
+        draft = self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"price": 6500, "lot": later}).json()
+        pay = {"payments": [{"method": "cash", "amount": draft["cash_total"]}], "version": draft["version"], "price": 10000, "lot": nearest, "qty_base": 1}
+        for right, told in (("sales.price", [("السعر المسجل", "Two Lots 30 tab · 100.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")]),
+                            ("sales.pick_lot", [("الصلاحية المختارة", f"Two Lots 30 tab · {far}"), ("الأقرب صلاحية", near)])):
+            people.set_exception(self.db, self.ctx, self.asst, right, "deny")
+            d = self.refused(self.send("POST", f"/api/sales/{sid}/complete", {**pay, "request_id": right}), right)
+            self.assertEqual(self.said(d)[1:], told)
+            people.set_exception(self.db, self.ctx, self.asst, right, "grant")
 
     def test_a_purchase_a_price_and_a_payment(self):
         self.http_login()

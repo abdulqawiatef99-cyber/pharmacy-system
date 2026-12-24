@@ -16,6 +16,7 @@ import re
 
 from ..db import Database
 from .clock import local_date_of, local_today
+from .errors import Conflict
 from .messages import msg, translate
 from .permissions import Context
 
@@ -116,32 +117,61 @@ def _return(q):
             *_warnings(q)]
 
 
-def _prices_here(q, line) -> list:
-    """A box of this line: its registered price, and the one it is sold at in this invoice (what the request asks for, or what the
-    line has already when it asks for more units of it or is being paid)."""
-    listed = {a["pack_price"] if line["price_set"] is None else a["list_price"] for a in line["allocations"]} - {None}
-    listed = " / ".join(map(q.money, sorted(listed))) or q.money(line["price_was"])
-    here = q.body["price"] if "price" in q.body else line["price_set"]
-    return [(msg("approval.fact_price_listed"), listed), (msg("approval.fact_price_here"), listed if here is None else q.money(here))]
+def _as_asked(q, sale, line) -> list:
+    """The line the way this request would leave it, for the words alone: the amount, the expiry and the price it asks for, with the
+    lots those units would be taken from beside the invoice's other lines of the item. What a chosen lot has not got is a second
+    line, at the price the line has already. A request that cannot be carried out keeps the lots of now."""
+    from ..sales.service import Sales, store_of, tied_first
+    b, sales = q.body, Sales(q.db)
+    qty = b["qty_base"] if type(b.get("qty_base")) is int and b["qty_base"] > 0 else line["qty_base"]
+    key = b["lot"] if isinstance(b.get("lot"), str) else None if "lot" in b else line["lot_key"]
+    item = dict(q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (line["item_id"], q.ctx.org_id)))
+    lots = sales._sellable(q.ctx, sale["branch_id"], line["item_id"], store_of(sale))
+    mine = [{**line, "qty_base": qty, "lot_key": key, "price_set": b["price"] if "price" in b else line["price_set"]}]
+    if key is not None and b.get("rest") is True:
+        free = sum(x["qty"] for x in lots if x["batch_key"] == key) - sales._tied_elsewhere(q.ctx, sale["id"], line["item_id"], line["id"]).get(key, 0)
+        if 0 < free < qty:
+            mine = [{**mine[0], "qty_base": free}, {**line, "id": None, "line_no": 1 << 30, "qty_base": qty - free, "lot_key": None}]
+    used, others = {}, [x for x in sale["lines"] if x["item_id"] == line["item_id"] and x["id"] != line["id"]]
+    for l in tied_first(sorted([*others, *mine], key=lambda x: x["line_no"])):
+        try:
+            l["allocations"] = sales._plan(q.ctx, sale, {**l, "price_set": None}, item, used, batches=lots)
+        except Conflict:
+            pass
+    return mine
 
 
-def _lot_here(q, sale, line) -> list:
-    """The expiry this line is asked to be sold from, and the nearest one, which it would take by itself."""
+def _prices_here(q, lines) -> list:
+    """A box of these units: its registered price, and the one it is sold at in this invoice."""
+    listed, here = set(), set()
+    for l in lines:
+        own = {a["list_price"] if a["price_source"] == "changed" else a["pack_price"] for a in l["allocations"]} or {l["price_was"]}
+        listed |= own
+        here |= own if l["price_set"] is None else {l["price_set"] if type(l["price_set"]) is int else None}
+    return [(msg(label), " / ".join(map(q.money, sorted(prices - {None}))) or None)
+            for label, prices in (("approval.fact_price_listed", listed), ("approval.fact_price_here", here))]
+
+
+def _lot_here(q, sale, line, key) -> list:
+    """The expiry these units are asked to be sold from, and the nearest one, which they would take by themselves."""
     from ..sales.service import Sales, expiry_words
-    key = q.body["lot"] if "lot" in q.body else line["lot_key"]
-    lots = {b["batch_key"]: expiry_words(b["expiry_date"]) for b in Sales(q.db)._sellable(q.ctx, sale["branch_id"], line["item_id"])}
+    sales = Sales(q.db)
+    taken = sales._tied_elsewhere(q.ctx, sale["id"], line["item_id"], line["id"])
+    lots = {b["batch_key"]: expiry_words(b["expiry_date"]) for b in sales._sellable(q.ctx, sale["branch_id"], line["item_id"])
+            if b["qty"] > taken.get(b["batch_key"], 0)}
     return [(msg("approval.fact_lot"), lots.get(key) if isinstance(key, str) else None),
             (msg("approval.fact_lot_nearest"), next(iter(lots.values()), None))]
 
 
 def _chosen_before(q, sale) -> list:
-    """At the payment: the lines whose price or expiry he chose under a right he has no longer, each with what it is sold at."""
+    """At the payment: the lines whose price or expiry he chose under a right he has no longer, each with what it is sold at. Read
+    from the invoice alone: nothing written in the payment changes them."""
     right, out = q.refusal.get("permission"), []
     for l in sale["lines"]:
         if right == "sales.price" and l["price_set"] is not None:
-            facts = _prices_here(q, l)
+            facts = _prices_here(q, [l])
         elif right == "sales.pick_lot" and l["lot_key"] is not None:
-            facts = _lot_here(q, sale, l)
+            facts = _lot_here(q, sale, l, l["lot_key"])
         else:
             continue
         out += [(*facts[0], {"item": l["item"]["name"]}), facts[1]]
@@ -176,6 +206,19 @@ def _warnings(q) -> list:
     return out
 
 
+def _new_line(q):
+    """A line he asks to add, with the expiry he chose for it: none of it stands in the invoice yet."""
+    from ..sales.service import Sales, qty_words
+    s, b = Sales(q.db).get(q.ctx, q.ids["id"]), q.body
+    i = q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (str(b.get("item_id")), q.ctx.org_id))
+    if not i or i["hidden"] and not q.ctx.can("items.hidden"):
+        return []
+    packs, units = (b.get(k) or 0 for k in ("packs", "units"))
+    amount = qty_words(packs * i["pack_size"] + units, dict(i)) if type(packs) is type(units) is int else None
+    return [(msg("approval.fact_item"), amount, {"item": i["name_en"] or i["name_ar"]}),
+            *(_lot_here(q, s, {"id": None, "item_id": i["id"]}, b.get("lot")) if q.refusal.get("permission") == "sales.pick_lot" else ())]
+
+
 def _discount(q):
     from ..sales.service import Sales, qty_words
     s = Sales(q.db).get(q.ctx, q.ids["id"])
@@ -185,9 +228,9 @@ def _discount(q):
         asked = more if type(more) is int and more > 0 else line["qty_base"]
         item, right = (msg("approval.fact_item"), qty_words(asked, line["item"]), {"item": line["item"]["name"]}), q.refusal.get("permission")
         if right == "sales.price":
-            return [item, *_prices_here(q, line), (msg("approval.fact_reason"), q.typed("price_note"))]
+            return [item, *_prices_here(q, _as_asked(q, s, line)), (msg("approval.fact_reason"), q.typed("price_note"))]
         if right == "sales.pick_lot":
-            return [item, *_lot_here(q, s, line)]
+            return [item, *_lot_here(q, s, line, q.body.get("lot"))]
         return [item, (msg("approval.fact_before"), q.money(line["gross"]) if asked == line["qty_base"] else None)]
     return [(msg("approval.fact_customer"), (s.get("customer") or {}).get("name")),
             (msg("approval.fact_before"), q.money(s["subtotal"]))]
@@ -271,6 +314,7 @@ ACTIONS = [(re.compile(p), f) for p, f in (
     (rf"(?:GET /api/sales|POST /api/print/receipt)/{_ID}", _open),
     (rf"POST /api/sales/{_ID}/(?:return|exchange)", _return),
     (rf"POST /api/sales/{_ID}/complete", _complete),
+    (rf"POST /api/sales/{_ID}/lines", _new_line),
     (rf"(?:POST|PATCH|PUT) /api/sales/{_ID}/(?:lines|invoice-discount)(?:/(?P<line>[^/]+))?", _discount),
     (rf"POST /api/sales/{_ID}/void", _void),
     (rf"POST /api/estock/sales/{_ID}/return", _old_return),
