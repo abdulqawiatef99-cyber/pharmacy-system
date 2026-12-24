@@ -1331,7 +1331,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #app table.cards :is(tbody, tfoot) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
   #app table.cards tbody tr:nth-child(even) { background: var(--zebra); }
   #app table.cards :is(tbody, tfoot) tr > :is(td, th) { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; background: none; outline: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
-  #app table.cards :is(tbody, tfoot) tr > [data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; font-weight: 400; }
+  #app table.cards :where(tbody, tfoot) tr > [data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; font-weight: 400; }
   /* a figure is read from the left whatever stands before it: the name of its column on its right, «−» on its left */
   #app table.cards tr > .num { direction: ltr; display: flex; flex-flow: row-reverse wrap; align-items: baseline; gap: 0 4px; }
   #app table.cards tr > .num::before { direction: rtl; }
@@ -1339,7 +1339,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   [dir="ltr"] #app table.cards tr > .num::before { direction: ltr; }
   #app table.cards tr > .card-wide { grid-column: 1 / -1; }
   #app table.cards tr > .card-name { order: -2; grid-column: 1 / -1; color: var(--ink); font-size: 1rem; font-weight: 600; }
-  #app table.cards td:has(.badge):not(.card-name) { order: -1; }
+  #app table.cards td:has(.badge):where(:not(.card-name)) { order: -1; }
   #app table.cards tbody td:not(.card-name):is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   #app table.cards tfoot [colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
   #app table.cards tfoot th { color: var(--ink); font-size: 1rem; }

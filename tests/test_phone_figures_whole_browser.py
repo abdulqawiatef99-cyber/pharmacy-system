@@ -24,7 +24,8 @@ LEAVE = r"""
 """
 
 EVERY = ENTER + r"""
-  // every figure in sight of the page: whole inside the glass and inside each box that scrolls sideways, or it is written down
+  // every figure in sight of the page: whole inside the glass and inside each box that scrolls sideways, or it is written down (a supplier's name in its
+  // picker, .spIn, is no figure)
   const look = () => {
     const bad = [], w = document.createTreeWalker(document.querySelector('#app'), NodeFilter.SHOW_TEXT); let n = 0;
     for (let t; (t = w.nextNode());) {
@@ -35,7 +36,7 @@ EVERY = ENTER + r"""
       const r = document.createRange(); r.selectNodeContents(t);
       if ([...r.getClientRects()].some((b) => b.width > 1 && (b.left < left - 1 || b.right > right + 1))) bad.push(t.data.trim().slice(0, 30));
     }
-    for (const i of document.querySelectorAll('#app input')) if (/\d/.test(i.value) && i.clientWidth && i.scrollWidth > i.clientWidth + 1) bad.push(`[${i.value}]`);
+    for (const i of document.querySelectorAll('#app input:not(.spIn)')) if (/\d/.test(i.value) && i.clientWidth && i.scrollWidth > i.clientWidth + 1) bad.push(`[${i.value}]`);
     return [n, bad.length, bad.slice(0, 4)];
   };
   const out = { cut: {}, figures: 0, errors };
