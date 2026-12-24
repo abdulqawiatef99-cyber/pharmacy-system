@@ -111,7 +111,7 @@ input.ai { border-color: var(--ai); }
 .totals div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .totals b { display: block; font-size: 1.125rem; direction: ltr; text-align: right; }
 .list a { color: var(--brand); }
-#toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
+#toast { cursor: pointer; position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
 #toast.error { background: var(--err); color: #fff; }
 #toast.warn { background: var(--warn-bg); color: var(--ink); border: 2px solid var(--warn); white-space: pre-line; }
@@ -1215,6 +1215,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-entry .res > :is(.btn, .badge) { order: 2; }
   .pos-entry .res > .btn { flex: 1 1 4.25rem; padding: 2px 4px; line-height: 1.2; white-space: normal; }
   .pos-book.pos-book-tab { order: 1; }                                 /* the invoices first */
+  .pos-work .tabs .tab.on { order: -1; }                               /* and his own before one that is open at the counter: it was out of sight */
   /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
      whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
      thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on
@@ -1315,6 +1316,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
    bottom the approval of the invoice */
 @media screen and (max-width: 600px) {
   body:has(.pos.invoice-workspace) #toast, body:has(.purchase-workspace) #toast { inset-block: calc(var(--dhikr-h, 0px) + 6px) auto; }
+  /* the PC does not answer: what is said of the last press stands whole under the strip that says so, and not behind it */
+  body:has(.pos.invoice-workspace):has(#linkBar:not([hidden])) #toast, body:has(.purchase-workspace):has(#linkBar:not([hidden])) #toast { inset-block-start: calc(var(--dhikr-h, 0px) + 106px); }
 }
 /* a table read as cards (app.js tableCards): what decides first (the mark), then the figures by twos, each with the name of
    its column, and what is pressed or typed on a row of its own. The rights of one person: the right and his own answer;

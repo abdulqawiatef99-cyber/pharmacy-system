@@ -860,6 +860,7 @@ function toast(msg, isError = false, ms = 0) {   // isError: true = red failure,
   t.textContent = msg;
   t.className = isError === "warn" ? "warn" : isError ? "error" : "";
   t.hidden = false;
+  t.onclick = () => { t.hidden = true; };       // read: on a phone it stands over the menu and the bell
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (t.hidden = true), ms || (isError ? 7000 : 3000));
 }
@@ -13175,7 +13176,7 @@ function receiptLine(receipt, drawer, browserOnPurpose) {
   const r = receipt === "sent" ? "✓ الإيصال اتبعت للطابعة"
     : receipt === "browser" ? (browserOnPurpose ? "✓ الإيصال فتح للطباعة من المتصفح" : "⚠ الطابعة غير مضبوطة — اضغط «اطبع الإيصال»")
     : receipt === "failed" ? "⚠ الإيصال لم يُطبع — اضغط «اطبع الإيصال»" : "مفيش إيصال مطلوب لهذه الفاتورة — تقدر تطبعه من هنا";
-  const d = drawer === "sent" ? " · الدرج اتفتح" : drawer === "failed" ? " · افتح الدرج بـ F8 أو بالمفتاح" : "";
+  const d = drawer === "sent" ? " · الدرج اتفتح" : drawer === "failed" ? " · افتح الدرج بـ F8 أو بالمفتاح" : drawer === "unsupported" ? " · افتح الدرج يدويًا" : "";
   return r + d;
 }
 
@@ -13214,13 +13215,16 @@ async function showCheckoutDevices(sale, given) {
   checkoutDeviceNotice(sale, dv?.receipt || "unknown", dv?.drawer || "unknown", dv?.message);
 }
 
+// what is so on this device every day is said by the first sale of the day; the card of each sale says it in three words after that. It covered the
+// phone's menu and bell for fifteen seconds after every sale (the owner's tester, 24/12/2026)
+const firstToday = (key) => { const day = isoDay(new Date()); try { if (localStorage.getItem(key) === day) return false; localStorage.setItem(key, day); } catch { /* not kept here: said again */ } return true; };
 function checkoutDeviceNotice(sale, receipt, drawer, message) {
   // every caller of this runs with the panel already on screen (showSaleDone comes first), so a drawer line gated
   // on the panel being absent is dead code — and it was the only warning that the drawer would not open (D4)
   const warn = [];
   if (receipt === "failed") warn.push(`⚠ الإيصال لم يُطبع مباشرة: ${message || ""} — لم تُفتح صفحة طباعة، فاطبع الفاتورة من المتصفح أو أعد من «اطبع إيصال آخر فاتورة»`);
   if (drawer === "failed") warn.push("⚠ أمر فتح الدرج لم يصل للطابعة — افتحه يدويًا (F8) أو بالمفتاح");
-  if (drawer === "unsupported") warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي» ثم «طابعة الإيصال والدرج»");
+  if (drawer === "unsupported" && firstToday("pharm-drawer-told")) warn.push("⚠ الطباعة من المتصفح لا تفتح الدرج — افتحه يدويًا أو اختر طابعة مباشرة من «البرنامج والنسخ الاحتياطي» ثم «طابعة الإيصال والدرج»");
   if (receipt === "unknown" || drawer === "unknown") warn.push("حفظ البيع تم، لكن نتيجة أمر الطباعة أو فتح الدرج غير متاحة");
   // QA-29: the sale IS saved: say that first; a printer or drawer problem is a yellow note, not a red failure
   if (warn.length) toast(`✓ اتحفظ البيع — فاتورة ${sale.sale_no}
