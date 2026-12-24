@@ -47,6 +47,9 @@ const { chromium } = require('playwright');
               warnings: await p.locator('#hkOut p.t-warn').allTextContents(), due: r0.due };
   if (toggle === 'yes') {
     const put = p.waitForResponse(r => r.url().endsWith('/api/settings/hikma-claim/counter-line') && r.request().method() === 'PUT');
+    await p.locator('#hkLineTog').click();                      // every claim is counted by it: the first press only asks
+    out.asked = await p.locator('#hkLineTog').innerText();
+    await p.waitForTimeout(400); out.stillOff = await p.evaluate(async () => (await (await fetch('/api/settings/hikma-claim/counter-line')).json()).counter_store_line);
     await p.locator('#hkLineTog').click();
     const answer = await put;
     if (!answer.ok()) throw Error(await answer.text());
@@ -103,6 +106,8 @@ class TestCounterLineOnTheScreen(WiringCase):
         self.assertIn("قبل ما تشغّله", off["line"])
         self.assertEqual((off["buttons"], off["due"]), (1, 1750))
         self.assertTrue(any("مش محسوب في المطالبة" in w and "32.00" in w for w in off["warnings"]), off["warnings"])
+        self.assertIn("متأكد", out["asked"])
+        self.assertIs(out["stillOff"], False)
         on = out["on"]
         self.assertIn("شغال", on["line"])
         self.assertIn(TITLE, on["headings"])
