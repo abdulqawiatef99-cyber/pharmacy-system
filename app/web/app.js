@@ -11163,26 +11163,20 @@ async function openDraft(id) {
   return true;
 }
 
-// Another invoice by a tab, Insert or Ctrl+Tab. The invoice a box is for is settled by the scan itself: from this press on it is the one he asked for, though the last
-// one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
-function openTab(id) {
-  const box = $("#posQ");
+// He leaves this invoice: for another by its tab, Insert or Ctrl+Tab, or by closing it. The invoice a box is for is settled by the scan itself: from this press on
+// it is the one that comes, though the last one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
+function moveOn(work) {
   const going = POS.opening = (async () => {
     try {
-      const opened = openDraft(id);                // saves what he was typing in a box of the invoice he leaves, then asks for the other
+      const done = work(), box = $("#posQ");       // what he was typing in a box of the invoice he leaves is saved first (openDraft)
       if (box) { box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true })); if (!MY_PHONE()) box.focus(); }
-      if (!await opened) return null;
-      const typed = box?.isConnected ? box.value : "";        // half a code, or a name: it goes on in the new box
-      await viewPos();
-      const now = $("#posQ");
-      if (now && !MY_PHONE()) now.focus();
-      if (now && typed) { now.value = typed; now.dispatchEvent(new Event("input", { bubbles: true })); }
-      return SALE?.id || null;
+      return await done ? SALE?.id || null : null;
     } catch (er) { toast(er.message, true); return null; }
     finally { if (POS.opening === going) POS.opening = null; }
   })();
   return going;
 }
+const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; });
 // a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
 const nextInvoice = async () => { let id; do id = await POS.opening; while (POS.opening); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
@@ -11293,6 +11287,7 @@ function drawPos(tabs) {
   // an empty invoice asked for on the way in is waited for, and he may have gone on by then: the sale screen is drawn only
   // while it is the screen he is on. The invoice waits in its tab
   if (TAB_BLOCKED || !routeHash().startsWith("#/pos")) return;
+  const typed = (POS.opening && $("#posQ")?.value) || "";      // written since he asked for this invoice (moveOn): a name, or half a code
   app.innerHTML = `
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
@@ -11344,14 +11339,15 @@ function drawPos(tabs) {
     const d = (POS.tabs || tabs).find((t) => t.id === x.dataset.close);
     const n = x.dataset.close === SALE?.id ? SALE.lines.length : d?.lines;     // the open invoice: its real count
     if ((n || n == null) && !confirm("هذه الفاتورة بها أصناف. هل تغلقها دون بيع؟")) return;
-    try {
+    await moveOn(async () => {
       await api(`/api/sales/${x.dataset.close}/discard`, { method: "POST", body: {} });
       posPayFree(x.dataset.close);
       if (POS.tabs) POS.tabs = POS.tabs.filter((t) => t.id !== x.dataset.close);
-      if (SALE.id === x.dataset.close) SALE = null;
-      viewPos();
-    }
-    catch (er) { toast(er.message, true); }
+      const open = SALE?.id === x.dataset.close;
+      if (open) SALE = null;
+      await viewPos(open);                       // the open one closed: an empty one, as after a sale. The one that waits for another customer came by itself, and the next box went on it
+      return true;
+    });
   }));
   $("#tabNew").addEventListener("click", newTab);
   $("#posBook")?.addEventListener("click", () => { openBookDialog(); });
@@ -11560,6 +11556,8 @@ function drawPos(tabs) {
     }
     document.getElementById(action)?.click();
   });
+  if (POS.opening && !MY_PHONE()) q.focus();
+  if (typed) { q.value = typed; q.dispatchEvent(new Event("input", { bubbles: true })); }
 }
 
 function estockSaleToolsHtml() {
@@ -11606,7 +11604,7 @@ async function renderQuick() {
   const open = quickWide();
   box.dataset.wide = String(open);
   if (open && !QUICK) { try { QUICK = await api("/api/pos/quick"); } catch { QUICK = { items: [] }; } }
-  if (!$("#posQuick") || box.dataset.wide !== String(open) || quickWide() !== open) return;   // a newer state draws itself
+  if (box !== $("#posQuick") || box.dataset.wide !== String(open) || quickWide() !== open) return;   // a newer state, or a newer screen, draws itself
   const list = QUICK?.items || [];
   box.innerHTML = `<section class="panel qsale ${open ? "" : "shrunk"}"><div class="row between"><h2>⚡ البيع السريع</h2>
       <span class="row">${open ? `<button class="btn small secondary" id="qkPos" title="مكان البيع السريع على الجهاز ده">${quickAbove() ? (PREFS.emoji === "on" ? "تحت الفاتورة" : "⬇ تحت الفاتورة") : (PREFS.emoji === "on" ? "فوق الفاتورة" : "⬆ فوق الفاتورة")}</button><button class="btn small secondary" id="qkRef" title="حدّث">↻</button>` : ""}<button class="btn small secondary" id="qkTgl" aria-expanded="${open}"><span>${open ? "صغّر ▴" : "افتح ▾"}</span><span>البيع السريع</span></button></span></div>
