@@ -27,6 +27,7 @@ from ..core.messages import msg
 from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
+from ..recalls.service import norm_batch
 from ..safety.engine import Finding, SafetyEngine
 from . import cash, registers
 
@@ -729,11 +730,11 @@ class Sales:
                         details={"available": sellable, "expired": expired, **({"recalled": recalled} if recalled else {})})
 
     # ------------------------------------------------------------ the lot of a line (owner 23/12/2026)
-    def _tied_elsewhere(self, sid: str, item_id: str, line_id: str | None) -> dict[str, int]:
+    def _tied_elsewhere(self, ctx: Context, sid: str, item_id: str, line_id: str | None) -> dict[str, int]:
         """{lot: the units the OTHER tied lines of this invoice take of it}."""
         return {r["lot_key"]: r["q"] for r in self.db.all(
-            "SELECT lot_key, sum(qty_base) q FROM sale_lines WHERE sale_id=? AND item_id=? AND lot_key IS NOT NULL"
-            " AND id IS NOT ? GROUP BY lot_key", (sid, item_id, line_id))}
+            "SELECT lot_key, sum(qty_base) q FROM sale_lines WHERE org_id=? AND sale_id=? AND item_id=? AND lot_key IS NOT NULL"
+            " AND id IS NOT ? GROUP BY lot_key", (ctx.org_id, sid, item_id, line_id))}
 
     def _lot_state(self, ctx: Context, s: dict, item_id: str, key: str) -> dict:
         """One lot as it stands now: {key, expiry_date, batch_no, qty, state}; state 'ok', 'expired', 'recalled' or 'gone'
@@ -771,12 +772,12 @@ class Sales:
         and its price. An expired or recalled lot and the hospital's are never among them."""
         ctx.require("sales.pick_lot")
         s = self._draft(ctx, sid)
-        l = self.db.one("SELECT * FROM sale_lines WHERE id=? AND sale_id=?", (line_id, sid))
+        l = self.db.one("SELECT * FROM sale_lines WHERE id=? AND sale_id=? AND org_id=?", (line_id, sid, ctx.org_id))
         if not l:
             raise NotFound(msg("sale.line_not_found"))
         item = dict(self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id)))
         self._lot_open(s, item)
-        taken = self._tied_elsewhere(sid, l["item_id"], line_id)
+        taken = self._tied_elsewhere(ctx, sid, l["item_id"], line_id)
         rows = [{"key": b["batch_key"], "expiry_date": b["expiry_date"], "batch_no": b["batch_no"],
                  "qty": b["qty"] - taken.get(b["batch_key"], 0), "price": self._pack_price(b, item)}
                 for b in self._sellable(ctx, s["branch_id"], l["item_id"])]
@@ -785,28 +786,37 @@ class Sales:
             r["nearest"], r["chosen"] = i == 0, r["key"] == l["lot_key"]
         return {"line_id": line_id, "qty_base": l["qty_base"], "lot": l["lot_key"], "lots": rows}
 
+    def _box_recalled(self, ctx: Context, s: dict, item_id: str, batch: str) -> bool:
+        """Is the batch printed on the box in his hand recalled, whatever the count says is left of it? A shelf can still hold a
+        box that the program has already sold or returned. A recall closed as handled lets go only of what is counted here now."""
+        here = [r["recalled"] for r in self._stock_rows(ctx, s["branch_id"], item_id, store_of(s)) if norm_batch(r["batch_no"] or "") == batch]
+        states = {r["status"] for r in self.db.all(
+            "SELECT DISTINCT m.status, b.batch_no FROM recall_matches m JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
+            " WHERE m.org_id=? AND m.item_id=? AND m.status IN ('confirmed','handled')", (ctx.org_id, item_id))
+            if norm_batch(r["batch_no"] or "") == batch}
+        return any(here) or "confirmed" in states or ("handled" in states and not here)
+
     def _box_lot(self, ctx: Context, s: dict, item, box: dict, units: int) -> tuple[str | None, str | None]:
         """The lot of the very box in his hand, read from the square code on it (expiry and batch): (its key, or None for the
         nearest as ever; what to say about it). An expired box, or one of a recalled batch, is refused for everyone. Two prices of
         one lot are asked about."""
-        day, batch = box.get("expiry"), str(box.get("batch") or "").strip().casefold()
+        day, batch = box.get("expiry"), norm_batch(box.get("batch") or "")
         try:
             day = date.fromisoformat(day).isoformat() if day else None
         except (TypeError, ValueError):
             day = None
         if day and day < self.today.isoformat():
             raise Conflict(msg("sale.box_expired", day=expiry_words(day)), code="box_expired", details={"expiry": day})
-        if batch and any(r["recalled"] and str(r["batch_no"] or "").strip().casefold() == batch
-                         for r in self._stock_rows(ctx, s["branch_id"], item["id"], store_of(s))):
+        if batch and self._box_recalled(ctx, s, item["id"], batch):
             raise Conflict(msg("sale.box_recalled", batch=str(box["batch"]).strip()), code="box_recalled")
         if not day or item["is_service"] or store_of(s) == "hospital" or not ctx.can("sales.pick_lot"):
             return None, None
-        taken = self._tied_elsewhere(s["id"], item["id"], None)
+        taken = self._tied_elsewhere(ctx, s["id"], item["id"], None)
         fits = [b for b in self._sellable(ctx, s["branch_id"], item["id"])
                 if (b["expiry_date"] or "")[:7] == day[:7] and b["qty"] - taken.get(b["batch_key"], 0) >= units]
         # the number on the box settles it when the program holds it; a lot that came from the old program carries that
         # program's own counter instead, so a different number is no proof of another lot
-        fits = [b for b in fits if batch and str(b["batch_no"] or "").strip().casefold() == batch] or fits
+        fits = [b for b in fits if batch and norm_batch(b["batch_no"] or "") == batch] or fits
         if not fits:
             return None, msg("sale.box_not_in_stock", day=expiry_words(day))
         prices = {self._pack_price(b, dict(item)) for b in fits}
@@ -820,27 +830,28 @@ class Sales:
         """Tie line `l` to lot `key` (None = back to the nearest) for `qty` units, under the caller's write lock. More than the lot
         has: refused, or, by his choice (`rest`), the remainder goes on a second, automatic line. The units the line keeps."""
         if key is None:
-            self.db.execute("UPDATE sale_lines SET lot_key=NULL, lot_by=NULL WHERE id=?", (l["id"],))
+            self.db.execute("UPDATE sale_lines SET lot_key=NULL, lot_by=NULL WHERE id=? AND org_id=?", (l["id"], ctx.org_id))
             return qty
         if not isinstance(key, str):
             raise ValidationFailed(msg("sale.lot_unknown"))
         lot = self._lot_state(ctx, s, l["item_id"], key)
-        free = lot["qty"] - self._tied_elsewhere(s["id"], l["item_id"], l["id"]).get(key, 0) if lot["state"] == "ok" else 0
+        free = lot["qty"] - self._tied_elsewhere(ctx, s["id"], l["item_id"], l["id"]).get(key, 0) if lot["state"] == "ok" else 0
         if qty > free and not (rest and free > 0):
             raise self._lot_refusal(lot, dict(item), free, qty)
         if key != l["lot_key"]:
-            self.db.execute("UPDATE sale_lines SET lot_key=?, lot_by=? WHERE id=?", (key, ctx.approver_id or ctx.user_id, l["id"]))
+            self.db.execute("UPDATE sale_lines SET lot_key=?, lot_by=? WHERE id=? AND org_id=?", (key, ctx.approver_id or ctx.user_id, l["id"], ctx.org_id))
         if qty <= free:
             return qty
-        n = self.db.one("SELECT max(line_no)+1 n FROM sale_lines WHERE sale_id=?", (s["id"],))["n"]
+        n = self.db.one("SELECT max(line_no)+1 n FROM sale_lines WHERE sale_id=? AND org_id=?", (s["id"], ctx.org_id))["n"]
         kept = prorate(l["discount_amount"], free, qty)             # an EGP discount follows the units, to the piaster
         self.db.execute("INSERT INTO sale_lines (id, sale_id, org_id, line_no, item_id, qty_base, discount_bp, discount_amount,"
                         " discount_source, discount_by, discount_approved_by, discount_approved_bp, price_set, price_was, price_by,"
                         " price_note, partial_pack)"
                         " SELECT ?, sale_id, org_id, ?, item_id, ?, discount_bp, ?, discount_source, discount_by,"
-                        " discount_approved_by, discount_approved_bp, price_set, price_was, price_by, price_note, ? FROM sale_lines WHERE id=?",
-                        (new_id(), n, qty - free, l["discount_amount"] - kept, 1 if (qty - free) % item["pack_size"] else 0, l["id"]))
-        self.db.execute("UPDATE sale_lines SET discount_amount=? WHERE id=?", (kept, l["id"]))
+                        " discount_approved_by, discount_approved_bp, price_set, price_was, price_by, price_note, ? FROM sale_lines"
+                        " WHERE id=? AND org_id=?",
+                        (new_id(), n, qty - free, l["discount_amount"] - kept, 1 if (qty - free) % item["pack_size"] else 0, l["id"], ctx.org_id))
+        self.db.execute("UPDATE sale_lines SET discount_amount=? WHERE id=? AND org_id=?", (kept, l["id"], ctx.org_id))
         return free
 
     def add_line(self, ctx: Context, sid: str, item_id: str, *, packs: int = 0, units: int = 0,
@@ -896,10 +907,10 @@ class Sales:
             # contract's discount is the customer's on every unit and is set again below.
             # and only into a line of the same lot: a plain scan never joins a line tied to one (owner 23/12/2026), nor one whose
             # price was changed: that price is for that line's units alone
-            same = self.db.one("SELECT * FROM sale_lines WHERE sale_id=? AND item_id=? AND lot_key IS ? AND price_set IS NULL"
+            same = self.db.one("SELECT * FROM sale_lines WHERE org_id=? AND sale_id=? AND item_id=? AND lot_key IS ? AND price_set IS NULL"
                                " AND ((discount_bp=? AND coalesce(discount_source, '')<>'contract')"
                                "      OR (?=0 AND discount_source='contract'))"
-                               " ORDER BY line_no DESC LIMIT 1", (sid, item_id, lot, discount_bp, discount_bp))
+                               " ORDER BY line_no DESC LIMIT 1", (ctx.org_id, sid, item_id, lot, discount_bp, discount_bp))
             if same:
                 total = same["qty_base"] + qty
                 if lot is not None:
@@ -923,7 +934,7 @@ class Sales:
                              ctx.approver_id if discount_bp and ctx.discount_limit_bp > ctx.max_discount_bp
                              else None))
             if lot is not None:
-                self._tie(ctx, s, self.db.one("SELECT * FROM sale_lines WHERE id=?", (line_id,)), item, lot, qty, False)
+                self._tie(ctx, s, self.db.one("SELECT * FROM sale_lines WHERE id=? AND org_id=?", (line_id, ctx.org_id)), item, lot, qty, False)
             if s["customer_id"]:
                 from . import contracts
                 contracts.apply(self.db, sid)
@@ -1916,14 +1927,14 @@ class Sales:
                 self.db.execute("UPDATE sale_lines SET qty_base=?, partial_pack=? WHERE id=?",
                                 (keeps, 1 if keeps % item["pack_size"] else 0, line_id))
             if lot is not False:
-                item = self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],))
+                item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))
                 if lot is not None:
                     ctx.require("sales.pick_lot")
                     self._lot_open(s, item)
                 wanted = qty_base if qty_base is not None else l["qty_base"]
                 keeps = self._tie(ctx, s, l, item, lot, wanted, rest)
-                self.db.execute("UPDATE sale_lines SET qty_base=?, partial_pack=? WHERE id=?",
-                                (keeps, 1 if keeps % item["pack_size"] else 0, line_id))
+                self.db.execute("UPDATE sale_lines SET qty_base=?, partial_pack=? WHERE id=? AND org_id=?",
+                                (keeps, 1 if keeps % item["pack_size"] else 0, line_id, ctx.org_id))
             if price is not False:
                 self._set_price(ctx, s, line_id, price, price_note)
             if discount_bp is not None:
@@ -1969,15 +1980,15 @@ class Sales:
         if price is not None and price == l["price_set"]:
             return
         if price is None:
-            self.db.execute("UPDATE sale_lines SET price_set=NULL, price_was=NULL, price_by=NULL, price_note=NULL WHERE id=?", (line_id,))
+            self.db.execute("UPDATE sale_lines SET price_set=NULL, price_was=NULL, price_by=NULL, price_note=NULL WHERE id=? AND org_id=?", (line_id, ctx.org_id))
             if l["price_set"] is None:
                 return
         else:
             if was is not None and price > was and len(note or "") < 3:
                 raise Conflict(msg("sale.line_price_above", price=egp(price), was=egp(was)), code="price_above",
                                details={"price": price, "was": was})
-            self.db.execute("UPDATE sale_lines SET price_set=?, price_was=?, price_by=?, price_note=? WHERE id=?",
-                            (price, was, ctx.approver_id or ctx.user_id, note, line_id))
+            self.db.execute("UPDATE sale_lines SET price_set=?, price_was=?, price_by=?, price_note=? WHERE id=? AND org_id=?",
+                            (price, was, ctx.approver_id or ctx.user_id, note, line_id, ctx.org_id))
         audit.record(self.db, ctx, "sale.line_price", "sale", s["id"], before={"price": before},
                      after={"price": price if price is not None else was, "line_no": l["line_no"], "item_id": l["item_id"], "name": l["item"]["name"],
                             "qty": l["qty_base"], "note": note, "approved_by": ctx.approver_id})
