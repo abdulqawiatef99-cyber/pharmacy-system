@@ -250,7 +250,7 @@ window.I18N_EN = {
 "البرنامج يعرف المورد والفاتورة من مشترياتك، ويحسب الأيام الباقية من الـ15 يومًا.": "The supplier and the invoice come from your purchases, and the days left of the 15 are counted.",
 "الطلب يُطبع ومعه إخطار فرع هيئة الدواء. البرنامج لا يرسل شيئًا لأحد.": "The request is printed with the notice to the Authority's branch. The program sends nothing to anyone.",
 "الرصيد وحساب المورد يتغيران عند تسجيل إيصال الشركة فقط.": "Stock and the supplier's account change only when his receipt is recorded.",
-"قرار هيئة الدواء رقم 715 لسنة 2026: الدواء المنتهي يُعزل ويُختم ويُكتب في سجل، ويُطلب من المورد استلامه خلال 15 يومًا من انتهائه، ويستلمه المورد خلال 15 يومًا من الطلب. يبدأ العمل بالقرار يوم 07/01/2027.": "Drug Authority decision 715 of 2026: an expired medicine is put apart, stamped and written in a register; its supplier is asked to take it within 15 days of the expiry, and takes it within 15 days of the request. In force from 07/01/2027.",
+"قرار هيئة الدواء رقم 715 لسنة 2026: الدواء المنتهي يُعزل ويُختم ويُكتب في سجل، ويُطلب من المورد استلامه خلال 15 يومًا من انتهائه، ويستلمه المورد خلال 15 يومًا من الطلب. يبدأ العمل بالقرار يوم 07/01/2027.": "Drug Authority decision 715 of 2026: an expired medicine is put apart, stamped and written in a register; its supplier is asked to take it within 15 days of the expiry, and takes it within 15 days of the request. In force from 7 January 2027.",
 "فات الموعد من 0 يوم": "0 days late",
 "باقي 0 يوم": "0 days left",
 "آخر يوم النهارده": "Last day today",
