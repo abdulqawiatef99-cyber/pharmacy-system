@@ -1785,11 +1785,10 @@ const QA_FIELDS = ["qaQty", "qaExp", "qaDisc", "qaNet", "qaBonus", "qaBatch", "q
 // bell an invoice opened at its foot, on «إلغاء الفاتورة»). The browser puts the place back before the list is drawn, on a page still
 // too short for it, so it is put again when the list has grown. What a screen remembers of itself is put back after this.
 const SPOTS = new Map();           // the history's own key of a place -> how far down he was
-let TRAVERSE = false, SPOT = 0;
+let SPOT = 0;
 window.navigation?.addEventListener?.("navigate", (e) => {
   SPOTS.set(window.navigation.currentEntry?.key, Math.round(scrollY));
-  TRAVERSE = e.navigationType === "traverse";
-  SPOT = (TRAVERSE && SPOTS.get(e.destination?.key)) || 0;
+  SPOT = (e.navigationType === "traverse" && SPOTS.get(e.destination?.key)) || 0;
 });
 function openAtPlace() {
   if (!window.navigation || navigation === 1) return;
