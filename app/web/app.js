@@ -3831,6 +3831,15 @@ function bindQuickAdd() {
   });
   price.addEventListener("input", warnPrice);
   let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
+  // the answer Enter takes, marked ↵ as on the sale screen; ↑ and ↓ take it further, and none is marked among guesses. The arrows did nothing
+  // here: «ايبوب» ↓ Enter sold the 600 at the sale and wrote the 400 in the purchase (24/12/2026)
+  let at = -1;
+  const mark = (reveal = false) => $("#qaRes").querySelectorAll("[data-qa]").forEach((b, i) => {
+    b.parentElement.classList.toggle("on", i === at);
+    $(".enter", b)?.remove();
+    if (i === at) b.insertAdjacentHTML("beforeend", `<span class="enter"> ↵</span>`);
+    if (reveal && i === at) b.parentElement.scrollIntoView({ block: "nearest" });
+  });
   const resultLabel = (r) => `${r.code ? codeHtml(r) + " " : ""}${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
@@ -3841,6 +3850,9 @@ function bindQuickAdd() {
     if (request !== seq || !q.isConnected || v !== q.value.trim()) return;
     res = found.items;
     resultsFor = scan ? "" : v;
+    // near names and the other keyboard's guesses are shown and never taken by Enter alone: «voltaren» wrote another spray in the invoice
+    const guess = !!found.hint?.guess || ["spelling", "fuzzy"].includes(found.hint?.kind);
+    at = guess || !res.length || /^\d+$/.test(v) ? -1 : 0;
     const code = found.hint?.kind === "gs1" ? found.hint : null;
     const pickResult = (it) => {
       pick(it);
@@ -3861,13 +3873,14 @@ function bindQuickAdd() {
     } else if (res.length === 1 && (/^\d{6,}$/.test(v) || (/^\d{3,5}$/.test(v) && res[0].code === v))) {
       pick(res[0]);
       return;
-    } else if (select && res.length && !/^\d+$/.test(v)) {
+    } else if (select && at === 0) {
       pick(res[0]);
       return;
     }
-    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
+    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (guess && res.length ? '<p class="muted">اختر الصنف بالسهم ↓ أو بالماوس</p>' : "") + (res.map((r, i) => `<span class="row nowrap"><button type="button"
       class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
+    mark();
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
     .catch((err) => { if (current()) toast(err.message, true); });
@@ -3912,13 +3925,18 @@ function bindQuickAdd() {
     runSearch(true, true);
   });
   q.addEventListener("keydown", (e) => {
+    const v = q.value.trim(), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && !item && res.length && $("[data-qa]", $("#qaRes"))) {
+      e.preventDefault();
+      if (resultsFor === v) { at = Math.min(res.length - 1, Math.max(0, at + step)); mark(true); }      // never an answer to other words
+      return;
+    }
     if (e.key !== "Enter") return;
     e.preventDefault();
     if (item) { entryFields()[0]?.focus(); return; }
     clearTimeout(timer);
-    const v = q.value.trim();
-    if (resultsFor === v && res.length && !/^\d+$/.test(v)) pick(res[0]);
-    else runSearch(true);
+    if (resultsFor !== v || !res.length || /^\d+$/.test(v) && at < 0) runSearch(true);
+    else if (at >= 0) pick(res[at]);
   });
   const openCard = (trigger) => {
     clearTimeout(timer); seq++;
