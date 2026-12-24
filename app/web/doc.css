@@ -10,3 +10,7 @@ th, td { border: 1px solid #555; padding: 2mm 3mm; text-align: right; }
 thead th, tfoot th { background: #eee; }
 .sign { display: flex; justify-content: space-between; margin-top: 18mm; }
 td.n { white-space: nowrap; }
+/* the papers of the expired returns: the notice on a sheet of its own, and the register's eleven columns */
+.sheet { break-before: page; }
+.wide { max-width: none; font-size: 9pt; }
+.wide th, .wide td { padding: 1.2mm 1.5mm; }
