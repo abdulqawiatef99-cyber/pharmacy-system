@@ -99,6 +99,20 @@ class TestHospitalStoreCash(CounterStoreCase):
         r = hk.claim(self.db, self.ctx, "shibin", today(), today())
         self.assertEqual(r["counter_store"]["due"], 1600)     # one unit: 12.00 + 4.00
 
+    def test_what_was_sold_at_a_discount_keeps_its_price_before_it(self):
+        """The hospital's copy says an item's discount between its price and its total (owner, 23/12/2026): these lines came without the
+        value before it, so 40.00 of goods sold for 36.00 stood there unexplained (Codex on 940)."""
+        self.turn_on()
+        for _ in range(2):
+            sid = self.s.create(self.ctx, self.cust)
+            d = self.s.add_line(self.ctx, sid, self.item, units=2)
+            d = self.s.update_line(self.ctx, sid, d["lines"][0]["id"], discount_amount=400)
+            self.s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions=self.ack_all(sid))
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET owner='hospital' WHERE id=?", (self.lot,))
+        r = hk.claim(self.db, self.ctx, "shibin", today(), today())
+        self.assertEqual([(l["qty"], l["gross"], l["value"]) for l in r["counter_store"]["lines"]], [(4, 8000, 7200)])
+
     def test_issue_keeps_the_line_and_the_row_agrees(self):
         self.turn_on()
         self.sell(2, cash=4000)
