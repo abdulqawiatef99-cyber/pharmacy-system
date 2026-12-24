@@ -9338,7 +9338,7 @@ async function viewHikmaClaim() {
     const a = R.account;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
-      ${!R.saved ? "" : R.saved.total === R.total && R.saved.invoices === R.invoices && R.saved.date_from === R.from && R.saved.date_to === R.to
+      ${!R.saved ? "" : R.saved.same
         ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>`
         : `<p class="t-err err"><b>⚠ الأرقام دي لسه ماتسجلتش: المسجل ${money(R.saved.total)} ج. راجعها واضغط «حدّث المطالبة».</b></p>`}
       ${R.no_cost_lines ? `<p class="t-err err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية. راجعها قبل ما تبعت المطالبة.</p>` : ""}
@@ -10818,6 +10818,7 @@ function linePrice(l) {
 // One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
 // last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
 // other device is on, else a new one; an invoice of the other device is opened only when he presses it and says so.
+const openDrafts = () => api("/api/sales/drafts").then((r) => r.drafts.filter((d) => !(d.blank && d.elsewhere)));      // an empty invoice of the other device is nobody's business here
 const draftHere = (tabs) => {
   let last = null;
   try { last = localStorage.getItem(`posLast:${ME.user.id}`); } catch { /* not kept here */ }
@@ -10854,7 +10855,7 @@ async function viewPos(afterCheckout = false, doneId = null) {
   // customer's box went on it (23/12/2026): it stays in its tab, coloured, until he presses it (or Ctrl+Tab).
   // After a sale that was the only open invoice, the empty one is asked for together with the list (one wait instead of two)
   const alone = afterCheckout && doneId && POS.tabsUser === ME.user.id && POS.tabs?.length === 1 && POS.tabs[0].id === doneId;
-  const [tabs, fresh] = await Promise.all([api("/api/sales/drafts").then((r) => r.drafts),
+  const [tabs, fresh] = await Promise.all([openDrafts(),
     alone && !SALE ? api("/api/sales", { method: "POST", body: {} }) : null]);
   if (fresh) { SALE = fresh; keepDraftHere(); POS.method = "cash"; POS.channel = null; POS.split = false; POS.parts = []; }
   if (!SALE || SALE.status !== "draft" || !tabs.some((d) => d.id === SALE.id)) {
@@ -10873,7 +10874,7 @@ async function posRevalidate(sid) {
   let got;
   try {
     got = await Promise.all([api("/api/settings/receipt"), api("/api/settings/ui"),
-      api("/api/sales/drafts").then((r) => r.drafts), api(`/api/sales/${sid}`)]);
+      openDrafts(), api(`/api/sales/${sid}`)]);
   } catch { return; }                       // offline: what is shown stays; every change is checked by the server
   if (!current() || SALE?.id !== sid) return;
   const [rcfg, ui, tabs, sale] = got;
