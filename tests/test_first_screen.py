@@ -5,13 +5,14 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from app.catalog import service as cat
 from app.core import notify, people
-from app.core.clock import local_day_bounds, local_today
+from app.core.clock import local_day_bounds, local_today, same_time_on
 from app.finance.expenses import profit
 from app.reports import first_screen, owner, service as reports
-from app.reports.day_review import day_review
+from app.reports.day_review import day_review, net_between
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser, needs_node
@@ -56,6 +57,21 @@ class TestTheFigures(First):
             self.assertEqual((f[key]["day"], f[key]["net"], f[key]["profit"]),
                              (iso, day_review(self.db, self.ctx, iso)["net_sales"], profit(self.db, self.ctx, iso, iso)["gross_profit"]))
         self.assertEqual([(f[k]["net"], f[k]["n"], f[k]["profit"], f[k]["no_cost"]) for k in ("today", "yesterday")], [(10000, 1, 2000, 0), (40000, 2, 8000, 0)])
+
+    def test_last_week_beside_today_is_the_net_too(self):
+        """Codex on 976: a day of 200 with 100 of it returned stood at 100 beside «▲ 100%» of a week-old 100."""
+        self.stage()
+        for day in (TODAY, YESTERDAY):
+            self.assertEqual(net_between(self.db, self.ctx.org_id, self.ctx.branch_id, *local_day_bounds(day)), day_review(self.db, self.ctx, day.isoformat())["net_sales"])
+        week = datetime.fromisoformat(same_time_on(TODAY - timedelta(days=7)).replace("Z", "+00:00"))
+        stamp = lambda minutes: (week + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z"      # noqa: E731
+        with self.db.transaction():                                  # the whole of today moved to last week: the sale and its return before this hour, the void after it
+            self.db.execute("UPDATE sales SET completed_at=? WHERE completed_at>=?", (stamp(-2), local_day_bounds(TODAY)[0]))
+            self.db.execute("UPDATE sales SET voided_at=? WHERE voided_at IS NOT NULL", (stamp(2),))
+            self.db.execute("UPDATE sale_returns SET created_at=?", (stamp(-1),))
+        with patch("app.reports.first_screen.local_day_bounds", return_value=("2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z")):      # whatever hour the test runs at
+            got = first_screen._week_ago(self.db, self.ctx, TODAY)
+        self.assertEqual(got, 20000 - 10000 + 50000)                 # the 200 less the 100 that came back, and the sale that was voided after this hour
 
     def test_the_drawer_now_and_with_whom(self):
         self.stage()
@@ -185,6 +201,11 @@ const { chromium } = require('playwright');
     if (name === 'pc') { await p.click('.glance > div:nth-child(1) .peek'); await p.click('.glance > div:nth-child(2) .peek'); o.pressed = [await box(0), await box(1), await p.evaluate(() => location.hash)]; }
     o.waits = await p.evaluate(() => [...document.querySelectorAll('#app .notes li')].map((l) => l.innerText.replace(/\s+/g, ' ').trim()));
     o.know = await p.evaluate(() => document.querySelector('#app .know').innerText.replace(/\s+/g, ' ').trim());
+    if (name === 'pc') {                    // last week's net was 50; one drawer of yesterday was closed right and another is still open
+      await p.route('**/api/home', async (r) => { const a = await r.fetch(), h = await a.json(); h.first.week_ago = 5000; h.first.yesterday.closings = [{ difference: 0, by: 'مي', register: 'خزينة 2' }];
+        h.first.drawers[0].opened_at = `${h.first.yesterday.day}T10:00:00.000Z`; return r.fulfill({ response: a, json: h }); });
+      await p.reload(); await home(); o.odd = [await box(0), await box(2)]; await p.unroute('**/api/home'); await p.reload(); await home();
+    }
     o.order = await p.evaluate(() => [...document.querySelectorAll('#app > section')].map((s) => s.querySelector('h1') ? 'doors' : s.matches('.glance') ? 'figures' : 'waits'));
     // the box is the door of its page, and the page says the same figure
     await p.mouse.click(...await p.evaluate(() => { const r = document.querySelectorAll('.glance > div')[2].querySelector('b').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }));
@@ -220,6 +241,9 @@ class TestHisScreen(APICase, First):
         self.assertIn(held, pc["pressed"][1])
         self.assertEqual(pc["pressed"][2], "#/home")                          # the press shows the figure and opens nothing
         self.assertTrue(pc["sale"], "at the counter the door to the sale is in sight")
+        self.assertIn("▲ 100% عن نفس الوقت", pc["odd"][0])                    # 100.00 net beside 50.00 net, though 200.00 was sold (Codex on 976)
+        self.assertRegex(pc["odd"][1], r"⚠ الشيفت لم يُغلق بعد · .+$")
+        self.assertNotIn("مطابقة", pc["odd"][1])
         self.assertRegex(phone["boxes"][0], r"100\.00 1 فاتورة مجمل الربح 20\.00$")
         self.assertIn(held, phone["boxes"][1])
         for s in (pc, phone):

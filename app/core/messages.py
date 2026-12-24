@@ -2583,6 +2583,10 @@ MESSAGES.update({
         "ar": "«{name}»: اشتريته ومعه بونص؛ اكتب قيمة العلبة كما في إيصال المورد (صفر لو لم يحسبها)",
         "en": "“{name}” came with a bonus: write the value of a box as on the supplier's receipt (zero if he counted none)",
     },
+    "returns.named_line_short": {
+        "ar": "«{name}»: الباقي من فاتورته {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
+        "en": "“{name}”: only {left} units of its own invoice are left and {qty} are asked for: the stock went down after it was registered. Cancel the request and correct the register first",
+    },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",

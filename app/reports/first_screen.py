@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from ..core.clock import local_day_bounds
+from ..core.clock import local_day_bounds, same_time_on
 from ..core.permissions import Context
 from ..db import Database
 
@@ -26,7 +26,7 @@ def board(db: Database, ctx: Context, today: date) -> dict | None:
         return None
     from ..sales.cash import courier_cash
     n, held = courier_cash(db, ctx.org_id, ctx.branch_id)
-    return {"today": _day(db, ctx, today), "yesterday": _day(db, ctx, today - timedelta(days=1)), "drawers": _drawers(db, ctx),
+    return {"today": _day(db, ctx, today), "yesterday": _day(db, ctx, today - timedelta(days=1)), "week_ago": _week_ago(db, ctx, today), "drawers": _drawers(db, ctx),
             "courier": {"n": n, "amount": held}, "money": _notices(db, ctx, today), "prices": _prices(db, ctx, today)}
 
 
@@ -43,6 +43,14 @@ def _day(db: Database, ctx: Context, day: date) -> dict:
         p = profit(db, ctx, iso, iso)
         out.update(profit=p["gross_profit"], no_cost=p["unknown_cost_lines"])
     return out
+
+
+def _week_ago(db: Database, ctx: Context, today: date) -> int:
+    """The same day of last week until this hour, counted as the figure that stands beside it: the net."""
+    from .day_review import net_between
+    day = today - timedelta(days=7)
+    lo, hi = local_day_bounds(day)
+    return net_between(db, ctx.org_id, ctx.branch_id, lo, min(hi, same_time_on(day)))
 
 
 def _drawers(db: Database, ctx: Context) -> list[dict]:
