@@ -4,11 +4,14 @@ item of the pharmacy, and both would have passed. So the same life is lived twic
 neighbour, in the same day, the same drawer and the same files, with other quantities and prices: each must read the very figures it reads alone,
 and of the rows that were there before, none may be different.
 
+The hospital's two branches as well: 178 tests ran the question that gathers a claim's invoices, and not one had an invoice of another customer.
+
 A life: two receipts at two prices, a payment and a return to the supplier; a sale on credit under a contract, a return and a payment of the
 customer; a count that finds one missing, a damaged unit; the hospital's store. Synthetic data only."""
 import json
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
 
 from app import config
 from app.catalog import card, service as cat
@@ -17,6 +20,7 @@ from app.inventory import adjust, hospital_store, service as inv
 from app.inventory.counting import Counting
 from app.procurement import returns, suppliers
 from app.purchasing.service import Purchasing
+from app.reports import hikma_claim
 from app.sales import contracts, customers
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
@@ -156,3 +160,74 @@ class TestTheNeighbour(Pharmacy):
             changed = [(r, after[table].get(i)) for i, r in rows.items() if after[table].get(i) != r]
             with self.subTest(table):
                 self.assertEqual(changed[:2], [])
+
+
+class Claims(Pharmacy):
+    """Two months of one branch of the hospital: in January a sale from the pharmacy's store and one from the hospital's own, in February a part of
+    each comes back and there is a new sale. January's claim is recorded, then February's."""
+
+    def start(self, branch, w) -> dict:
+        x = {"branch": branch, "w": w, "cust": self.s.create_customer(self.ctx, name=f"مستشفى {w['name']}"),
+             "item": cat.create_item(self.db, self.ctx, {"name_en": w["name"], "pack_size": 2, "public_price": w["was"]})}
+        with self.db.transaction():
+            self.db.execute("UPDATE customers SET credit_limit=10000000 WHERE id=?", (x["cust"],))
+            lot = inv.get_or_create_batch(self.db, self.ctx, x["item"], "P1", LATER, public_price=w["was"])
+            inv.post_movement(self.db, self.ctx, item_id=x["item"], qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal(w["net"]) / 200)
+        hospital_store.post_opening(self.db, self.ctx, [{"item_id": x["item"], "units": 40, "expiry_date": LATER, "batch_no": "H1", "unit_cost": "12.05", "pack_price": w["was"]}],
+                                    hospital_store.new_ref())
+        hikma_claim.save_settings(self.db, self.ctx, branch, x["cust"])
+        return x
+
+    def sell(self, x, units, day, store="pharmacy"):
+        sid = self.s.create(self.ctx, x["cust"])
+        if store == "hospital":
+            self.s.set_details(self.ctx, sid, {"stock_owner": "hospital", "hikma_branch": x["branch"]})
+        d = self.s.add_line(self.ctx, sid, x["item"], units=units)
+        d = self.s.complete(self.ctx, sid, on_credit=d["total"], safety_decisions={i: "ok" for i in range(len(self.s.safety_check(self.ctx, sid)))})
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (f"{day}T10:00:00.000000Z", sid))
+        return d
+
+    def back(self, sale, units, day):
+        self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: units}, refund_method="credit", reason="مرتجع")
+        with self.db.transaction():
+            self.db.execute("UPDATE sale_returns SET created_at=? WHERE sale_id=?", (f"{day}T10:00:00.000000Z", sale["id"]))
+
+    def january(self, x):
+        x["sales"] = [self.sell(x, x["w"]["sold"], "2026-01-10"), self.sell(x, x["w"]["back"] + 2, "2026-01-12", "hospital")]
+
+    def february(self, x):
+        for sale in x["sales"]:
+            self.back(sale, x["w"]["back"], "2026-02-09")
+        self.sell(x, x["w"]["boxes"], "2026-02-11")
+
+    def record(self, x, d1, d2):
+        seen = hikma_claim.claim(self.db, self.ctx, x["branch"], d1, d2)
+        hikma_claim.issue(self.db, self.ctx, x["branch"], d1, d2, expected=seen["fingerprint"])
+        x.setdefault("read", []).append([seen[k] for k in ("total", "due", "net", "advance", "invoices")] + [seen["previous_returns"][k] for k in ("value", "due")] + [
+            [seen[store][k] for k in ("value", "cost", "margin", "due")] for store in ("pharmacy", "hospital")] + [seen["account"]])
+
+    def months(self, sides) -> list:
+        """Each step is done for every branch before the next one begins, as the days go."""
+        for step in (self.january, lambda x: self.record(x, "2026-01-01", "2026-01-31"), self.february, lambda x: self.record(x, "2026-02-01", "2026-02-28")):
+            for x in sides:
+                step(x)
+        return [json.loads(json.dumps([x["read"], [[c[k] for k in ("from", "to", "total", "net", "previous_returns", "invoices", "figures_agree")]
+                                                   for c in hikma_claim.issued_claims(self.db, self.ctx, x["branch"])["claims"]]], default=str)) for x in sides]
+
+
+class TestTwoBranchesOfTheHospital(Claims):
+    maxDiff = None
+
+    def test_each_is_asked_for_its_own(self):
+        together = self.months([self.start("shibin", ONE), self.start("mitkhalaf", TWO)])
+        for branch, w, here in (("shibin", ONE, together[0]), ("mitkhalaf", TWO, together[1])):
+            p = Claims()
+            p.setUp()
+            try:
+                there = p.months([p.start(branch, w)])[0]
+            finally:
+                p.tearDown()
+            with self.subTest(branch):
+                self.assertGreater(there[0][1][5], 0, "nothing of January came back in February: the test asks nothing")
+                self.assertEqual(here, there)
