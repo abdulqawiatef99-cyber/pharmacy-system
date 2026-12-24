@@ -8,6 +8,7 @@ Allowed on purpose:
 - The physical drawer that the receipt printer kicks open keeps «الدرج» (#286): the phrases in HARDWARE.
 - E-Stock's own wording: «درج الكاشير» / «درج كاشير», and the import diagnostics in EXCLUDED files.
 - app/web/i18n-en.js keeps the old Arabic keys next to the new ones, for notifications already saved.
+- SCREEN_OLD in app.js: the old names typed into the bar's search lead to «الشيفت والخزينة»; they are not shown.
 """
 import io
 import re
@@ -46,7 +47,7 @@ def _python_texts(path: Path):
 
 def _web_texts(path: Path):
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if line.lstrip().startswith("//"):
+        if line.lstrip().startswith("//") or line.startswith("const SCREEN_OLD = "):      # what a person may still type to find the screen: never shown
             continue
         yield n, re.sub(r"\s//\s.*$", "", line)
 

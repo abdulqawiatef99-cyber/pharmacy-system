@@ -415,6 +415,18 @@ a { color: var(--brand); }
 .topbar .more .menu a:hover { background: var(--brand-soft); }
 .topbar .more .menu a.active { background: var(--brand-soft); color: var(--brand); }
 @media (max-width: 700px) { .more .menu { position: fixed; inset-inline: 10px; top: auto; } }
+/* «المزيد» in groups: three columns on the pharmacy's screen, two on a phone, one in between; a group is never cut in two */
+.menu-g { break-inside: avoid; padding-block-end: 6px; }
+.menu-g:not(:has(a:not([hidden]))) { display: none; }
+.menu-h { margin: 0; padding: 6px 12px 2px; font-size: .8rem; font-weight: 700; color: var(--brand); }
+.topbar .more .menu-g a:not([hidden]) { display: block; }
+@media (max-width: 700px) { .menu-cols { columns: 2; column-gap: 6px; }
+  .topbar .more .menu-g a { white-space: normal; font-size: .9rem; min-block-size: 44px; padding-inline: 8px; } .menu-h { padding-inline: 8px; } }
+@media (min-width: 1000px) {
+  body:not([data-topbar="right"], [data-topbar="left"]) .menu-cols { columns: 2; column-gap: 6px; inline-size: 440px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .menu-g a { padding: 7px 12px; }
+}
+@media (min-width: 1200px) { body:not([data-topbar="right"], [data-topbar="left"]) .menu-cols { columns: 3; inline-size: 660px; } }
 /* 701-800px: hung off the start edge of the "more" button the dropdown can run off the side of the window,
    so in that band it opens to the other side instead; it stays a 240px dropdown and stays inside the window */
 @media (min-width: 701px) and (max-width: 800px) { .more .menu { inset-inline-start: auto; inset-inline-end: 0; } }
@@ -1470,7 +1482,7 @@ body[data-topbar="left"] .invoice-workspace { --invoice-header: 0px; }
 body[data-topbar="bottom"] .invoice-workspace {
   --invoice-bottom: calc(max(12px, var(--alertbar-h, 0px)) + var(--topbar-size, 0px));
 }
-@media (max-width: 700px) { body[data-topbar="bottom"] .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
+@media (max-width: 700px) { body[data-topbar="bottom"] .topbar .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
 
 /* one number for the bar's width, not two: the column is this wide and everything that steps aside for it reads the
    same variable. app.js measures the bar and writes the same value back (P3-2, review of v3). */
