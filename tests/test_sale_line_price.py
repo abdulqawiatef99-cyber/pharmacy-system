@@ -151,6 +151,19 @@ class TestAChangedPrice(PriceCase):
         other, oid = self.sale(1)
         self.assertEqual(self.s.get(self.ctx, other)["lines"][0]["net"], 9000)     # another invoice sells at the registered price
 
+    def test_a_right_taken_away_before_he_pays_is_asked_again(self):
+        people.set_exception(self.db, self.ctx, self.asst, "sales.price", "grant")
+        actx = self.login("asst", "Assist-Pass-2026")
+        sid, lid = self.sale(ctx=actx)
+        self.price(sid, lid, 8000, ctx=actx)
+        people.set_exception(self.db, self.ctx, self.asst, "sales.price", "deny")
+        actx = self.login("asst", "Assist-Pass-2026")
+        self.assertEqual(self.refused("approval_required", self.s.complete, actx, sid, paid_cash=8000).details["permission"], "sales.price")
+        self.assertEqual(self.finish(sid)["total"], 8000)                # the owner, whose price it is not, may finish it
+        sid, lid = self.sale(ctx=actx)
+        self.price(sid, lid, 8000)                                       # and a price the owner typed on his invoice is no question to him
+        self.assertEqual(self.s.complete(actx, sid, paid_cash=8000)["total"], 8000)
+
     def test_back_to_the_registered_price(self):
         sid, lid = self.sale(1)
         self.price(sid, lid, 8000)

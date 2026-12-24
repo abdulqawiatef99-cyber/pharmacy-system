@@ -590,10 +590,13 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
 // the camera it already has open (887).
 //
 // One box after another (owner 23/12/2026: «الكاميرا تمسح ... في البيع وفي الشراء»), without opening the camera again:
-//   said: () => () => Promise<{name, detail} | null>. The card stays, over what stands above the invoice (`above`), and the
-//     rest of the screen stays under his thumb. Called before each code; what it returns is asked after the code was
-//     handed over: the line that came of it, written large with a sound, or nothing, and then the screen has a question of
-//     its own (a code of no item, an item that ran out): the card leaves, so that the question is seen.
+//   said: (answer) => {name, detail} | null. The card stays, over what stands above the invoice (`above`), and the rest of
+//     the screen stays under his thumb. Given what onCode answered: the line that came of it, written large with a sound, or
+//     nothing, and then the screen has a question of its own (a code of no item, an item that ran out): the card leaves, so
+//     that the question is seen.
+//   waits: (work) => void. Told of each code the moment it is read, with a promise that ends when it is dealt with (false: it
+//     did not reach the invoice): a code that waits for its turn is work of the invoice already, and «إتمام البيع» waits for it.
+//   busy: () => why no code is taken at this moment, in words, or nothing. Such a box is not kept: it is shown again.
 //   steps: the code opens boxes to fill (a purchase line): the card steps aside and comes back by itself after the line.
 let CAM = null;
 const beep = (good) => {                          // heard in a pocket and in a noisy shop: one high note, or two low ones
@@ -609,10 +612,10 @@ const beep = (good) => {                          // heard in a pocket and in a 
   if (!good) try { navigator.vibrate?.([90, 60, 90]); } catch { /* the same */ }
 };
 function openCameraScan(ask = {}) {
-  const { title = "امسح الباركود", said = null, steps = false, above = null } = ask;
+  const { title = "امسح الباركود", said = null, waits = null, busy = null, steps = false, above = null } = ask;
   let { onCode, onManual } = ask;
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
-  if (CAM) return CAM;                        // opening or running: the press changes nothing
+  if (CAM) { CAM.next(); return CAM; }        // opening or running: the press changes nothing; waiting behind a purchase line: it comes back
   const d = document.createElement("dialog");
   const many = !!said || steps;
   d.className = `scan-dialog${many ? " many" : ""}`;
@@ -630,8 +633,9 @@ function openCameraScan(ask = {}) {
   const again = d.querySelector("[data-again]"), light = d.querySelector("[data-light]"), last = d.querySelector("[data-last]");
   if (many) beep.ctx?.resume?.();
   const idle = "قرّب الكود من الكادر وثبّت الهاتف";
-  let reading = null, stream = null, closed = false, handle = null, starting = false;
+  let reading = null, stream = null, closed = false, handle = null, starting = false, attempt = 0;
   const release = () => {                      // whatever stream exists, now or when the permission finally answers
+    attempt += 1; starting = false;            // an opening that is still on its way belongs to nobody any more
     reading?.stop();
     reading = null;
     if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -651,7 +655,7 @@ function openCameraScan(ask = {}) {
     d.remove();
   };
   // the phone was locked, a call came, another program was opened: the camera is let go, and taken again when he is back
-  const away = () => { if (document.hidden) { release(); starting = false; } else if (!closed && !d.hidden) run(); };
+  const away = () => { if (document.hidden) release(); else if (!closed && !d.hidden) run(); };
   const esc_ = (e) => { if (e.key === "Escape" && !d.hidden && !$("dialog[open]:not(.scan-dialog)")) { e.preventDefault(); close(); } };
   // what he sees of the camera's picture in a box of another shape (object-fit: cover): only that is read
   const part = () => {
@@ -661,18 +665,28 @@ function openCameraScan(ask = {}) {
     return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
   };
   const place = () => { const top = above?.()?.getBoundingClientRect().top; d.style.setProperty("--cam-h", `${Math.round(Math.max(220, top > 0 ? top - 4 : 300))}px`); };
-  let held = null;
-  const took = async (code, format) => {
+  let held = null, turn = Promise.resolve();
+  const took = (code, format) => {
     held = code;
     if (steps) { d.hidden = true; reading?.stop(); if (!onCode(code, format)) { beep(false); d.hidden = false; run(); return; } beep(true); return; }
-    const after = said();
-    const line = onCode(code, format) ? await after() : undefined;
-    if (closed) return;
-    if (line === undefined) { beep(false); return; }        // half a code: the message is said, and the camera goes on
+    const why = busy?.();
+    if (why) { beep(false); toast(why, "warn", 8000); return; }
+    turn = turn.then(() => one(code, format));
+    waits?.(turn);
+  };
+  // one box after the answer of the one before it. Asked for together on a slow Wi-Fi, a box that is on no item was given the high
+  // note of the line before it, and the camera stayed over the words that said so: a box out of the shop and not on the invoice
+  const one = async (code, format) => {
+    if (closed) { if (routeHash() === "#/pos") toast("قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى", "warn", 8000); return false; }
+    const answer = onCode(code, format);
+    if (answer === false) { beep(false); return false; }    // half a code: the message is said, and the camera goes on
+    const line = said(await answer);
+    if (closed) return !!line;
     beep(!!line);
-    if (!line) { close(); return; }
+    if (!line) { close(); return false; }
     last.hidden = false; last.firstChild.textContent = line.name; last.lastChild.textContent = line.detail;
     last.classList.remove("new"); void last.offsetWidth; last.classList.add("new");
+    return true;
   };
   const stoppedHint = "انتهى وقت القراءة. امسح الكود مرة أخرى.";
   const readAgain = () => { actions.hidden = false; again.hidden = false; hint.textContent = stoppedHint; };
@@ -681,6 +695,9 @@ function openCameraScan(ask = {}) {
     // reading is stopped before it is replaced, so no reader is ever left decoding a stream nobody owns
     if (closed || starting) return;
     starting = true;
+    // the card closed, or the phone locked and opened again, while the browser was asking for the camera: this opening is not
+    // the one that counts, and two of them side by side would read every box twice (the second reader, on 967)
+    const now = ++attempt, gone = () => closed || now !== attempt;
     again.hidden = true;
     hint.textContent = idle;
     reading?.stop();
@@ -690,8 +707,8 @@ function openCameraScan(ask = {}) {
       // the square code on a medicine box is about a centimetre: a picture as fine as the camera gives, up to this size
       try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
       catch {
+        if (gone()) return;                    // nothing to say on a card that is already closed
         starting = false;
-        if (closed) return;                    // nothing to say on a card that is already closed
         // no HTTPS, or no camera permission: the card stays with the ways to carry on by hand
         hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
         actions.hidden = false;
@@ -700,7 +717,7 @@ function openCameraScan(ask = {}) {
       // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
       // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
       // camera light on with nothing on the screen
-      if (closed) { starting = false; got.getTracks().forEach((t) => t.stop()); return; }
+      if (gone()) { got.getTracks().forEach((t) => t.stop()); return; }
       stream = got;
       video.srcObject = stream;
       const track = stream.getVideoTracks()[0];
@@ -708,7 +725,7 @@ function openCameraScan(ask = {}) {
       light.setAttribute("aria-pressed", "false");
     }
     try { await video.play(); } catch { /* a preview that will not play is not a refused camera */ }
-    if (closed) { starting = false; release(); return; }
+    if (gone()) return;                        // whoever ended it has let the camera go
     const mine = await globalThis.PharmBarcode.watch(video, {
       ...(many ? { many: true, timeoutMs: 30000, held, part } : {}),
       onCode: many ? took : (code, format) => { close(); onCode(code, format); },
@@ -721,9 +738,9 @@ function openCameraScan(ask = {}) {
       },
       onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
     });
+    if (gone()) { mine.stop(); return; }
     reading = mine;                            // the one reader this card owns, kept so close() can always stop it
     starting = false;
-    if (closed) { reading.stop(); return; }
     if (reading.stopped) readAgain();
   };
   d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
@@ -754,8 +771,7 @@ function takeCameraCode(code, format, onCode) {
     toast(check.reason === "empty" ? "الكود فارغ، امسحه مرة أخرى" : "الكود ناقص — امسحه مرة أخرى أو اكتبه", true);
     return false;
   }
-  onCode(v);
-  return true;
+  return onCode(v) ?? true;                  // what the screen answers of it (the sale: a promise of the line), or that it was taken
 }
 // On a phone a table whose buttons, boxes or marks stand outside the glass is read as cards, each cell with the name of its
 // column (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift, the quantity of a return were beside the
@@ -1162,31 +1178,6 @@ function farPage(why) {
   $("#farTry").addEventListener("click", (e) => withBusy(e.currentTarget, linkAsk));
   linkBar();
 }
-window.addEventListener("offline", linkLost);
-window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
-
-// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
-// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
-// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
-const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
-const STAND = {
-  key: "pharm-stand",
-  keep() {
-    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
-    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
-  },
-  last(hours) {
-    try {
-      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
-      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
-    } catch { return null; }
-  },
-  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
-  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
-};
-document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
-
 // A write whose answer asks for approval after the person left its screen. The box belongs to the screen that asked:
 // opened on another one it asks the owner to approve a form nobody is looking at, and approving it would send that
 // write again from the screen he is on. The server refused it before running it: the permission check raises the 403
@@ -1295,6 +1286,31 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   return data;
 }
+
+window.addEventListener("offline", linkLost);
+window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
+
+// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
+// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
+// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
+const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
+const STAND = {
+  key: "pharm-stand",
+  keep() {
+    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
+    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
+  },
+  last(hours) {
+    try {
+      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
+      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
+    } catch { return null; }
+  },
+  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
+  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
 
 // One request per press: the button is off while its request runs (a double click or a second Enter does nothing).
 async function withBusy(btn, fn) {
@@ -9403,7 +9419,7 @@ async function viewHikmaClaim() {
     const a = R.account;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
-      ${!R.saved ? "" : R.saved.total === R.total && R.saved.invoices === R.invoices && R.saved.date_from === R.from && R.saved.date_to === R.to
+      ${!R.saved ? "" : R.saved.same
         ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>`
         : `<p class="t-err err"><b>⚠ الأرقام دي لسه ماتسجلتش: المسجل ${money(R.saved.total)} ج. راجعها واضغط «حدّث المطالبة».</b></p>`}
       ${R.no_cost_lines ? `<p class="t-err err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية. راجعها قبل ما تبعت المطالبة.</p>` : ""}
@@ -11125,14 +11141,9 @@ function drawPos(tabs) {
     onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v)),
     onManual: () => q.focus(),
     above: () => $("#posCart"),
-    said: () => {
-      const sid = SALE?.id, was = new Map((SALE?.lines || []).map((l) => [l.id, l.qty_base]));
-      return async () => {
-        for (let work; (work = pendingPosAdds(sid)).length;) await Promise.all(work);
-        const l = SALE?.id === sid && SALE.lines.find((x) => x.qty_base !== was.get(x.id));
-        return l ? { name: itemText(l.item), detail: `${qtyText(l.qty_base, l.item)} · ${money(l.net)} ج` } : null;
-      };
-    },
+    said: (l) => (l?.item ? { name: itemText(l.item), detail: `${qtyText(l.qty_base, l.item)} · ${money(l.net)} ج` } : null),
+    waits: (work) => { if (SALE) trackPosAdd(work); },
+    busy: () => (POS.completing ? "البيع يتم الآن، ولم تُسجَّل هذه العلبة: امسحها بعد إتمامه" : null),      // as the scanner's code is kept out then
   }));
   $("#posAll").addEventListener("change", (e) => {
     try { localStorage.setItem("posAll", e.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
@@ -11277,7 +11288,7 @@ function drawPos(tabs) {
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
     if (at && at !== q && at.matches?.("input, select, textarea")) at.blur();
-    trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
+    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
       // a code nobody has: show it in the search box with the results, so the cashier sees what was read
       if (r === false && q.isConnected && !q.value) { q.value = code; q.focus(); q.select(); }
       return r;
@@ -11690,6 +11701,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   $("#posQ").focus();
   renderSale();
   if (added) posChoose(added.id);
+  return added;
 }
 
 // UX-27 PR2 (owner 26/11): a discount is typed in EGP or in percent, in two fields side by side; the screen

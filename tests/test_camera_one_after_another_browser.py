@@ -61,7 +61,8 @@ const { chromium } = require('playwright');
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   const p = await ctx.newPage(), out = {};
   await p.addInitScript(() => {               // the sound and the light of a phone, written down
-    window.__beeps = []; window.__light = [];
+    window.__beeps = []; window.__light = []; window.__read = 0;
+    navigator.vibrate = (x) => { if (x === 30) window.__read += 1; return true; };       // 30: a code was read
     const make = AudioContext.prototype.createOscillator;
     AudioContext.prototype.createOscillator = function () { const o = make.call(this), start = o.start.bind(o);
       o.start = (t) => { window.__beeps.push(Math.round(o.frequency.value)); return start(t); }; return o; };
@@ -76,6 +77,52 @@ const { chromium } = require('playwright');
     localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); }, [user, pw]);
   const until = (fn, arg) => p.waitForFunction(fn, arg, { timeout: 45000, polling: 50 });
   const last = () => p.evaluate(() => document.querySelector('dialog.scan-dialog [data-last]').innerText.replace(/\s+/g, ' ').trim());
+  if (where === 'pays at once') {                 // two boxes read, and «إتمام البيع» before the first of them was answered
+    await p.route((u) => u.pathname === '/api/items' && u.searchParams.get('scan') === '1', async (r) => { await new Promise((k) => setTimeout(k, 2500)); await r.continue(); });
+    await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
+    await p.tap('#posCam'); await until(() => window.__read >= 2);
+    out.answered = await p.evaluate(() => window.__beeps.length);
+    await p.tap('#posDone'); await until(() => window.__read >= 3);
+    out.third = await p.evaluate(() => [document.querySelector('#toast').innerText, window.__beeps.slice(-2)]);
+    await until(() => document.querySelector('#saleDone')); await p.waitForTimeout(400);
+    out.next = await p.evaluate(async () => (await (await fetch('/api/sales/drafts')).json()).drafts.map((d) => d.lines));
+    out.done = await p.evaluate(() => document.querySelector('#saleDone').innerText.replace(/\s+/g, ' ').trim());
+    console.log(JSON.stringify(out)); await b.close(); return;
+  }
+  if (where === 'slow') {
+    await p.route((u) => u.pathname === '/api/items' && u.searchParams.get('scan') === '1', async (r) => { await new Promise((k) => setTimeout(k, 2500)); await r.continue(); });
+    await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
+    await p.tap('#posCam'); await until((n) => window.__beeps.length >= n, 1);
+    await until(() => !document.querySelector('dialog.scan-dialog')); await p.waitForTimeout(300);
+    out.beeps = await p.evaluate(() => window.__beeps);
+    out.says = await p.evaluate(() => document.querySelector('#posRes').innerText);
+    out.toast = await p.evaluate(() => document.querySelector('#toast').innerText);
+    out.lines = await p.evaluate(async () => (await (await fetch('/api/sales/drafts')).json()).drafts.map((d) => d.lines));
+    console.log(JSON.stringify(out)); await b.close(); return;
+  }
+  if (where === 'locked') {                      // the phone locked and opened again while the browser still asks for the camera
+    await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
+    await p.evaluate(() => { const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.__tracks = [];
+      navigator.mediaDevices.getUserMedia = async (c) => { await new Promise((k) => setTimeout(k, 900)); const s = await ask(c); window.__tracks.push(...s.getVideoTracks()); return s; };
+      window.__hide = (v) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }; });
+    await p.tap('#posCam'); await p.waitForTimeout(150);
+    await p.evaluate(() => window.__hide(true)); await p.waitForTimeout(100); await p.evaluate(() => window.__hide(false));
+    await until(() => window.__tracks.length === 2); await until((n) => window.__beeps.length >= n, 1); await p.waitForTimeout(1500);
+    out.live = await p.evaluate(() => window.__tracks.filter((t) => t.readyState === 'live').length);
+    out.beeps = await p.evaluate(() => window.__beeps); out.line = await last();
+    await p.tap('dialog.scan-dialog [data-stop]'); out.after = await p.evaluate(() => window.__tracks.filter((t) => t.readyState === 'live').length);
+    console.log(JSON.stringify(out)); await b.close(); return;
+  }
+  if (where === 'wrong box') {                   // he read the wrong box: the button brings the camera back, with nothing added yet
+    await p.goto(base + '/#/purchases/' + invoice); await p.waitForSelector('#qaCam'); await p.waitForTimeout(400);
+    await p.tap('#qaCam'); await until(() => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#qa').dataset.qaItem);
+    out.first = await p.evaluate(() => document.querySelector('#qaQ').value);
+    await p.tap('#qaCam'); out.back = await p.evaluate(() => !document.querySelector('dialog.scan-dialog').hidden);
+    // the code itself stands in the box until its item is found
+    await until((was) => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#qa').dataset.qaItem && document.querySelector('#qaQ').value !== was, out.first);
+    out.second = await p.evaluate(() => document.querySelector('#qaQ').value);
+    console.log(JSON.stringify(out)); await b.close(); return;
+  }
   if (where === 'sale') {
     await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
     const cart = await p.evaluate(() => document.querySelector('#posCart').getBoundingClientRect().top);
@@ -145,6 +192,49 @@ class TestOneBoxAfterAnotherBeforeTheCamera(APICase):
         self.assertEqual((out["box"]["top"], out["box"]["width"]), (0, 390))
         self.assertLessEqual(out["box"]["bottom"], out["cart"], "the camera covers the invoice")
         self.assertEqual(out["track"], "ended", "the camera stayed on after he left the screen")
+
+    def test_a_phone_locked_while_the_camera_was_opening_has_one_camera(self):
+        path = film(self.tmp / "locked.mjpeg", [(A, 900)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "locked")
+        self.assertEqual((out["live"], out["beeps"], out["line"], out["after"]), (1, [1760], "CAMERA ITEM ONE 1 وحدة · 15.00 ج", 0))
+
+    def test_the_button_brings_the_camera_back_before_the_line_is_added(self):
+        """It did nothing while the camera waited behind the line, so a wrong box, or a code of no item, left him with no camera
+        until he left the invoice (the second reader, on 967)."""
+        invoice = Purchasing(self.db, self.s).create_manual(self.ctx, supplier_id=catalog.create_supplier(self.db, self.ctx, name="Synthetic Supplier"))
+        path = film(self.tmp / "wrong.mjpeg", [(None, 20), (A, 120), (None, 20), (B, 900)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "wrong box", invoice)
+        self.assertEqual((out["first"], out["back"], out["second"]), ("CAMERA ITEM ONE", True, "CAMERA ITEM TWO"))
+
+    def test_a_box_read_before_the_one_before_it_was_answered(self):
+        """A Wi-Fi of two and a half seconds: the second code is read while the first is still being asked for. Each has its own note,
+        and a box that is on no item is never given the note of the one before it."""
+        path = film(self.tmp / "slow.mjpeg", [(None, 30), (A, 45), (None, 10), (UNKNOWN, 60), (None, 600)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "slow")
+        self.assertEqual(out["beeps"], [1760, 330, 262])
+        self.assertIn("الكود ليس على صنف", out["says"])
+        self.assertEqual(out["lines"], [1])
+
+    def test_a_box_that_waits_for_its_turn_is_on_the_invoice_he_pays(self):
+        """The second reader, on 967: the second code was in the camera's own line and not among the invoice's work, so the payment
+        went out with the first box alone."""
+        path = film(self.tmp / "pays.mjpeg", [(None, 30), (A, 45), (None, 10), (B, 60), (A, 45), (None, 900)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "pays at once")
+        self.assertEqual(out["answered"], 0, "the press has to come before the first answer, or nothing is tried here")
+        self.assertIn("35.50", out["done"])
+        # a third box, shown while the sale was being completed, is on neither invoice, and he is told so at once
+        self.assertIn("امسحها بعد إتمامه", out["third"][0])
+        self.assertEqual((out["third"][1], out["next"]), ([330, 262], [0]))
+        self.assertEqual([tuple(r) for r in self.db.all("SELECT s.status, s.total, (SELECT count(*) FROM sale_lines l WHERE l.sale_id=s.id) FROM sales s WHERE s.status='completed'")],
+                         [("completed", 3550, 2)])
+
+    def test_a_box_waiting_behind_a_question_is_told(self):
+        path = film(self.tmp / "behind.mjpeg", [(None, 30), (UNKNOWN, 45), (None, 10), (A, 60), (None, 600)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "slow")
+        self.assertEqual(out["beeps"], [330, 262])
+        self.assertIn("الكود ليس على صنف", out["says"])
+        self.assertIn("امسحها مرة أخرى", out["toast"])
+        self.assertEqual(out["lines"], [0])
 
     def test_the_purchase_invoice(self):
         invoice = Purchasing(self.db, self.s).create_manual(self.ctx, supplier_id=catalog.create_supplier(self.db, self.ctx, name="Synthetic Supplier"))

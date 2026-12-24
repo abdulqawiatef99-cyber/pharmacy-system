@@ -156,7 +156,9 @@ const fs = require('fs');
   const [base, user, pw, runnerPath, plan] = process.argv.slice(1);
   const src = fs.readFileSync(runnerPath, 'utf8');
   const b = await chromium.launch();
-  const p = await b.newPage();
+  // the shell's own worker takes the page a moment after it opens, and a request that passes it then is not seen by p.route now
+  // and then (3 pages of 60; none of 40 without it): the slowed upload arrived at once, and the suite was red (24/12/2026)
+  const p = await b.newPage({ serviceWorkers: 'block' });
   const errors = [];
   p.on('pageerror', (e) => errors.push(String(e)));
   await p.goto(base + '/');

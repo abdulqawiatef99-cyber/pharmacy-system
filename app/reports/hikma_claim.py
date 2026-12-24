@@ -380,9 +380,10 @@ def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple
         value += x["value"]
         cost += x["cost"]
         g = lines.setdefault(x["item_id"], {"item_id": x["item_id"], "name": x["name"], "code": x["code"], "qty": 0,
-                                            "value": 0, "cost": Decimal(0), "no_cost": False})
+                                            "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
         g["qty"] += x["qty"]
         g["value"] += x["value"]
+        g["gross"] += x["gross"]
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     return value, cost, list(lines.values())
@@ -832,6 +833,11 @@ def _row_figures(row) -> dict:
             "net": row["net"], "total": row["total"], "previous_returns": row["previous_returns"],
             "pharmacy": snap.get("pharmacy"), "hospital": snap.get("hospital"), "note": row["note"]} \
         | ({"counter_store": {k: line.get(k) for k in ("value", "cost", "due", "back")}} if line else {})
+
+
+def _is_recorded(row, now: dict) -> bool:
+    """The recorded claim says these figures, every one it kept: its total alone is reached by other invoices too."""
+    return row["invoices"] == now["invoices"] and _row_figures(row) == _audit_figures(now, row["note"])
 
 
 def _stamp() -> str:
@@ -1329,17 +1335,17 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     no_cost += sum(1 for x in old_rows if x["no_cost"])
     if on:                       # the counter line is the claim's too: its items with no cost are warned the same way
         no_cost += sum(1 for l in counter_store["lines"] if l.get("no_cost"))
+    now = {"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv, "total": due, "advance": adv,
+           "invoices": len(sales), "pharmacy": out["pharmacy"], "hospital": out["hospital"],
+           "previous_returns": {"value": back_v, "cost": back_c, "due": back_due}, "counter_store": counter_store}
     return {"branch": branch, "title": st["title"], "customer_id": cid, "from": d1.isoformat(), "to": d2.isoformat(),
             "pharmacy": out["pharmacy"], "hospital": out["hospital"],
             "previous_returns": {"rows": back, "value": back_v, "cost": back_c, "due": back_due,
                                  "by_owner": {owner: pv[owner][0] for owner in OWNERS},
                                  "reversed": sorted(in_period)},
-            "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "invoices", "note", "created_at")} if issued else None,
-            "fingerprint": _fingerprint({"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv,
-                                         "total": due, "advance": adv, "invoices": len(sales),
-                                         "pharmacy": out["pharmacy"], "hospital": out["hospital"],
-                                         "previous_returns": {"value": back_v, "cost": back_c, "due": back_due},
-                                         "counter_store": counter_store}),
+            "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "note", "created_at")}
+            | {"same": _is_recorded(issued, now)} if issued else None,
+            "fingerprint": _fingerprint(now),
             "counter_store": counter_store,
             "due": due, "advance": adv, "net": due - adv, "next_advance": adv, "total": due - adv + adv,
             "invoices": len(sales), "no_cost_lines": no_cost,
