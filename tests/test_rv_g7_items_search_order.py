@@ -34,6 +34,7 @@ global.loadCats = async () => [];
 // order it was written for, not the code column.
 for (const f of ["colTools", "wireCols", "applyCols", "toast", "printLabels", "markChip", "unitName", "fmtStock", "codeCell"]) global[f] = () => "";
 global.canW = () => false;
+global.FROM_ITEM = false; global.ITEMS_LEFT = null; global.listSearch = () => {};       // what he searched for before an item's card, and Enter in the search
 global.esc = (s) => String(s ?? "");
 global.money = (x) => String(x);
 global.hintHtml = () => "";
