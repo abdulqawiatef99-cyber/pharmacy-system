@@ -508,6 +508,7 @@ def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: in
     if not is_owner(ctx):
         raise Forbidden(msg("money.opening_adjust_owner_only"), code="approval_required",
                         details={"permission": OWNER_DECISION, "label": "تسوية الرصيد الافتتاحي"})
+    ctx.require("cash.see_expected")         # the answer shows the balance: refused before anything is written, as in create_account and count
     target = _amount(correct_balance, allow_zero=True, signed=True)
     why = _note(reason, required=True, what="اكتب سبب التسوية")
     with db.transaction():
