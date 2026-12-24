@@ -51,9 +51,9 @@ class TestARefusedLineStays(APICase):
         r = out["refused"]
         self.assertIn("ZANOMEP", r["boxes"][0].upper())
         self.assertEqual((r["boxes"][1:], r["cursor"], r["red"], r["lines"]), (["3", "1328", "20"], "qaExp", ["qaExp"], 0), r)
-        self.assertRegex(r["said"].upper(), r"^ماتضافش: ZANOMEP 20 MG 14 CAP.*\. .*تاريخ صلاحية")
+        self.assertRegex(r["said"].upper(), r"^لم يُضف: ZANOMEP 20 MG 14 CAP.*\. .*تاريخ صلاحية")
         self.assertEqual((out["next"]["boxes"], out["next"]["cursor"], out["next"]["lines"]), (r["boxes"], "qaExp", 0))
-        self.assertIn("العلبة دي ماتضافتش", out["next"]["toast"])
+        self.assertIn("لم تُضف هذه العلبة", out["next"]["toast"])
         self.assertEqual((out["fixed"]["lines"], out["fixed"]["said"], out["fixed"]["red"], out["fixed"]["cursor"]), (1, "", [], "qaQ"))
         a = out["again"]
         self.assertIn("ZANVIT", a["boxes"][0].upper())

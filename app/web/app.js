@@ -3917,7 +3917,7 @@ function bindQuickAdd() {
   });
   picker.addEventListener("purchase-scan", ({ detail }) => {
     if (picker.dataset.refused) {                                // the line before it is not in the invoice yet: this scan would have wiped it
-      toast(`العلبة دي ماتضافتش: السطر اللي قبلها لسه مرفوض. صلّحه، أو اضغط على خانة الصنف لو هتسيبه`, true);
+      toast("لم تُضف هذه العلبة: السطر الذي قبلها ما زال مرفوضًا. صحّحه، أو اضغط على خانة الصنف لتتركه", true);
       return;
     }
     q.focus();
@@ -4643,7 +4643,7 @@ function lineRefused(e) {
   const picker = $("#qa");
   if (!picker) return;
   const box = $(`#${QA_BOX[e.details?.field || (/^public_price/.test(e.code) ? "public_price" : "")]}`, picker);
-  $("#qaErr", picker).textContent = `ماتضافش: ${$("#qaQ", picker).value}. ${e.message}`;
+  $("#qaErr", picker).textContent = `لم يُضف: ${$("#qaQ", picker).value}. ${e.message}`;
   picker.dataset.refused = "1";
   if (!box || box.disabled) return;
   box.setAttribute("aria-invalid", "true");
