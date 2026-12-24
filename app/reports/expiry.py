@@ -93,16 +93,17 @@ class _Sum:
         self.cost = Decimal(0)
         self.no_cost_lots = 0
 
-    def add(self, r: dict, cost: Decimal | None, with_cost: bool) -> None:
+    def add(self, r: dict, worth: Decimal | None, with_cost: bool) -> None:
+        """worth: what the lot's units cost, in pounds."""
         self.lots += 1
         self.qty += r["qty"]
         self.value += r["value"]
         self.items.add(r["item_id"])
         if with_cost:
-            if cost is None or cost == 0:         # no recorded cost (or a stored 0.00): said apart, never added as 0
+            if not worth:                         # no recorded cost (or a stored 0.00): said apart, never added as 0
                 self.no_cost_lots += 1
             else:
-                self.cost += cost * r["qty"] * 100
+                self.cost += worth * 100
 
     def out(self, with_cost: bool) -> dict:
         d = {"lots": self.lots, "items": len(self.items), "qty": self.qty}
@@ -116,6 +117,18 @@ class _Sum:
         return d
 
 
+def _worth_of(db: Database, ctx: Context):
+    """What a lot's units cost, in pounds: at the item's average, or at the lot's own layers once the cost is each box's own
+    (ADR-032). None: not known."""
+    from ..inventory import layers
+    if layers.on(db, ctx.org_id):
+        shelf = layers.Shelf(db, ctx.org_id, ctx.branch_id)
+        return lambda r: shelf.worth(r["item_id"], r["batch_id"], r["qty"])
+    costs = {r["item_id"]: (Decimal(r["avg_cost"]) if r["avg_cost"] is not None else None) for r in db.all(
+        "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (ctx.org_id, ctx.branch_id))}
+    return lambda r: None if costs.get(r["item_id"]) is None else costs[r["item_id"]] * r["qty"]
+
+
 def expiry_overview(db: Database, ctx: Context, today: date | None = None, months: int | None = None) -> dict:
     """Totals for the whole shelf, no row limit: expired, each coming month, and stock with no expiry date."""
     ctx.require("inventory.read")
@@ -123,10 +136,7 @@ def expiry_overview(db: Database, ctx: Context, today: date | None = None, month
     months = _months(db, ctx, months)
     end = horizon_end(today, months)
     with_cost = ctx.can("costs.read")
-    costs = {}
-    if with_cost:
-        costs = {r["item_id"]: (Decimal(r["avg_cost"]) if r["avg_cost"] is not None else None) for r in db.all(
-            "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (ctx.org_id, ctx.branch_id))}
+    worth_of = _worth_of(db, ctx) if with_cost else lambda r: None
     # every month of the view is listed, the empty ones too: «0» is an answer, a missing month is a question
     keys, y, m = [], today.year, today.month
     for _ in range(months + 1):
@@ -138,15 +148,15 @@ def expiry_overview(db: Database, ctx: Context, today: date | None = None, month
         cond, args = _where(group, today, end, None)
         for raw in db.all(_COLS + _FROM + cond, (*_base(ctx), *args)):
             r = _row(raw, today)
-            cost = costs.get(r["item_id"])
+            worth = worth_of(r)
             if group == "expired":
-                expired.add(r, cost, with_cost)
+                expired.add(r, worth, with_cost)
             elif group == "near":
-                by_month[r["expiry_date"][:7]].add(r, cost, with_cost)
+                by_month[r["expiry_date"][:7]].add(r, worth, with_cost)
             else:
-                no_expiry.add(r, cost, with_cost)
+                no_expiry.add(r, worth, with_cost)
                 if r["is_drug"]:
-                    no_expiry_drugs.add(r, cost, with_cost)
+                    no_expiry_drugs.add(r, worth, with_cost)
     near = _Sum()
     for s in by_month.values():
         near.lots += s.lots
@@ -192,12 +202,10 @@ def expiry_list(db: Database, ctx: Context, group: str, *, month: str | None = N
     rows = [_row(r, today) for r in db.all(_COLS + _FROM + cond + _ORDER[group] + " LIMIT ? OFFSET ?",
                                             (*params, limit, offset))]
     if ctx.can("costs.read"):
-        costs = {r["item_id"]: r["avg_cost"] for r in db.all(
-            "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (ctx.org_id, ctx.branch_id))}
+        worth_of = _worth_of(db, ctx)
         for r in rows:
-            c = costs.get(r["item_id"])
-            c = Decimal(c) if c is not None else None
-            r["value_cost"] = cost_piasters(c * r["qty"] * 100) if c else None
+            worth = worth_of(r)
+            r["value_cost"] = cost_piasters(worth * 100) if worth else None
     return {"group": group, "month": month, "today": today.isoformat(), "until": end.isoformat(),
             "total": total, "offset": offset, "limit": limit, "rows": rows,
             "has_more": offset + len(rows) < total}

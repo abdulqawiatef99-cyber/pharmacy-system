@@ -2593,6 +2593,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qp = req.query_params
         return J(await off_loop(fin.profit, db, ctx_of(req), qp.get("from", ""), qp.get("to", "")))
 
+    @handler
+    async def cost_per_lot_report(req):
+        """«التكلفة: كل علبة بخصمها» (ADR-032): both ways of costing side by side; reads only."""
+        from ..reports import cost_per_lot
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await off_loop(cost_per_lot.report, db, ctx))
+
+    @handler
+    async def cost_per_lot_switch(req):
+        """The owner's switch: {enabled: true | false}. It takes effect on the first day of a month."""
+        from ..inventory import layers
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(layers.choose, db, ctx, b.get("enabled")))
+
     def backup_health() -> dict:
         """The last good automatic backup and whether it is late: red when the last run failed, or the last good
         one (a run that found no changes counts) is older than two intervals. `green` is the home card's own
@@ -5945,6 +5962,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/expenses", expenses_add, methods=["POST"]),
         Route("/api/expenses/{id}/decide", expenses_decide, methods=["POST"]),
         Route("/api/reports/profit", profit_report),
+        Route("/api/reports/cost-per-lot", cost_per_lot_report),
+        Route("/api/settings/cost-per-lot", cost_per_lot_switch, methods=["PUT"]),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
         Route("/api/reports/expiry", reports_expiry),

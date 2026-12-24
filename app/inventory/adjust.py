@@ -18,7 +18,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database, new_id
-from . import service as inv
+from . import layers, service as inv
 
 REASONS = {
     "expired": "منتهي الصلاحية",
@@ -130,10 +130,16 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
     event = new_id()      # one removal, however many lots it takes: the loss report values it as one (ref_line_id)
     plan = plan_take(db, ctx, item_id, qty, batch_id=batch_id, reason=reason, branch_id=branch_id,
                      pharmacy_only=pharmacy_only)
+    per_lot, left_at = layers.on(db, ctx.org_id), []
     for b, n in plan:
-        inv.post_movement(db, ctx, item_id=item_id, qty_delta=-n, batch_id=b, movement_type=mtype, unit_cost=cost,
-                          ref_type=ref_type, ref_id=ref_id, ref_line_id=event, note=note or label(reason), reason=reason,
-                          branch_id=branch_id)
+        mid = inv.post_movement(db, ctx, item_id=item_id, qty_delta=-n, batch_id=b, movement_type=mtype, unit_cost=cost,
+                                ref_type=ref_type, ref_id=ref_id, ref_line_id=event, note=note or label(reason), reason=reason,
+                                branch_id=branch_id)
+        if per_lot:                        # each box at its own invoice's cost (ADR-032)
+            left_at += layers.left_at(db, ctx.org_id, mid) or [(n, cost)]
+    if per_lot:
+        value = sum((Decimal(c) * q for q, c in left_at if c is not None), Decimal(0))
+        return int((value * 100).to_integral_value(ROUND_HALF_UP))
     return int((cost * qty * 100).to_integral_value(ROUND_HALF_UP)) if cost is not None else 0
 
 
@@ -236,8 +242,11 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
                                code="surplus_requires_batch")
         if qty_delta > 0:
             cost = avg_cost(db, ctx.org_id, ctx.branch_id, item_id)
-            inv.post_movement(db, ctx, item_id=item_id, qty_delta=qty_delta, batch_id=batch_id, movement_type="adjustment",
-                              unit_cost=cost, ref_type="manual_adjust", note=note or label(reason), reason=reason)
+            mid = inv.post_movement(db, ctx, item_id=item_id, qty_delta=qty_delta, batch_id=batch_id, movement_type="adjustment",
+                                    unit_cost=cost, ref_type="manual_adjust", note=note or label(reason), reason=reason)
+            if layers.on(db, ctx.org_id):              # found on a lot: at that lot's own cost, as its layer is written
+                written = db.one("SELECT unit_cost FROM stock_movements WHERE id=? AND org_id=?", (mid, ctx.org_id))["unit_cost"]
+                cost = Decimal(written) if written is not None else None
             value = int((cost * qty_delta * 100).to_integral_value(ROUND_HALF_UP)) if cost is not None else 0
             known_cost = cost
         else:
@@ -351,11 +360,14 @@ def loss_report(db: Database, ctx: Context, date_from: str, date_to: str) -> dic
         " AND coalesce(m.ref_type,'')<>'pack_fix'"          # a pack-size correction keeps the value (U3-1 review P1)
         " ORDER BY m.created_at", (ctx.org_id, local_day_bounds(d1)[0], local_day_bounds(d2)[1]))
     out, by, exact = [], {}, {}
+    several = layers.several(db, ctx.org_id, [r["id"] for r in rows if r["qty_delta"] < 0])
     for r in rows:
         d = dict(r)
         event = d.pop("ref_line_id") or d["id"]      # the removal this movement belongs to (take()), or itself
         del d["id"]
         cost = Decimal(r["unit_cost"]) * r["qty_delta"] * 100 if r["unit_cost"] else None
+        if cost is not None and (r["id"] in several):    # it took from several layers: their sum, not the rounded mean
+            cost = -several[r["id"]] * 100
         d["value"] = int(cost.to_integral_value(ROUND_HALF_UP)) if cost is not None else None
         key = "supplier_return" if r["movement_type"] == "supplier_return" else (r["reason"] or "count")
         d["reason_label"] = "مرتجع للمورد" if key == "supplier_return" else ("تسوية جرد" if key == "count" else label(key))
