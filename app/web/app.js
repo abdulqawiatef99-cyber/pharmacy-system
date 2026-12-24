@@ -584,6 +584,7 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
 //     that the question is seen.
 //   waits: (work) => void. Told of each code the moment it is read, with a promise that ends when it is dealt with (false: it
 //     did not reach the invoice): a code that waits for its turn is work of the invoice already, and «إتمام البيع» waits for it.
+//   busy: () => why no code is taken at this moment, in words, or nothing. Such a box is not kept: it is shown again.
 //   steps: the code opens boxes to fill (a purchase line): the card steps aside and comes back by itself after the line.
 let CAM = null;
 const beep = (good) => {                          // heard in a pocket and in a noisy shop: one high note, or two low ones
@@ -599,7 +600,7 @@ const beep = (good) => {                          // heard in a pocket and in a 
   if (!good) try { navigator.vibrate?.([90, 60, 90]); } catch { /* the same */ }
 };
 function openCameraScan(ask = {}) {
-  const { title = "امسح الباركود", said = null, waits = null, steps = false, above = null } = ask;
+  const { title = "امسح الباركود", said = null, waits = null, busy = null, steps = false, above = null } = ask;
   let { onCode, onManual } = ask;
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
   if (CAM) { CAM.next(); return CAM; }        // opening or running: the press changes nothing; waiting behind a purchase line: it comes back
@@ -656,6 +657,8 @@ function openCameraScan(ask = {}) {
   const took = (code, format) => {
     held = code;
     if (steps) { d.hidden = true; reading?.stop(); if (!onCode(code, format)) { beep(false); d.hidden = false; run(); return; } beep(true); return; }
+    const why = busy?.();
+    if (why) { beep(false); toast(why, "warn", 8000); return; }
     turn = turn.then(() => one(code, format));
     waits?.(turn);
   };
@@ -10837,6 +10840,7 @@ function drawPos(tabs) {
     above: () => $("#posCart"),
     said: (l) => (l?.item ? { name: itemText(l.item), detail: `${qtyText(l.qty_base, l.item)} · ${money(l.net)} ج` } : null),
     waits: (work) => { if (SALE) trackPosAdd(work); },
+    busy: () => (POS.completing ? "البيع يتم الآن، ولم تُسجَّل هذه العلبة: امسحها بعد إتمامه" : null),      // as the scanner's code is kept out then
   }));
   $("#posAll").addEventListener("change", (e) => {
     try { localStorage.setItem("posAll", e.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
