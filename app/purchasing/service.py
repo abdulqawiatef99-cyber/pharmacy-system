@@ -763,6 +763,7 @@ class Purchasing:
         if version is not None and inv["version"] != version:
             raise Conflict(msg("purchase.stale_version_other_user"), code="stale_version",
                            details={"current_version": inv["version"]})
+        ctx.still_as_shown(inv_id, inv["version"])
         return dict(inv)
 
     def _bump(self, inv_id: str) -> None:

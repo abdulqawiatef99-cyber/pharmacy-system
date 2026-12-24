@@ -160,6 +160,7 @@ class Context:
     approver_id: str | None = None
     approver_permissions: frozenset[str] = field(default_factory=frozenset)
     approver_discount_bp: int = 0
+    approved_on: tuple[str, int] | None = None  # the open invoice the approval box told of, and its version then
     auth_method: str = "password"
     register_id: int | None = 1                 # internal calls use the main register unless scoped explicitly
     register_device_hash: str | None = field(default=None, repr=False)
@@ -177,6 +178,13 @@ class Context:
 
     def allowed(self, perm: str) -> bool:
         return perm in self.permissions or perm in self.approver_permissions
+
+    def still_as_shown(self, invoice: str, version: int) -> None:
+        """Called under the write lock by whoever changes an open invoice: an approval is for the invoice as its box told of it.
+        Changed since, by this screen or another, it is asked for again (OWASP Transaction Authorization 2.6 and 2.8)."""
+        if self.approved_on is not None and self.approved_on[0] == invoice and self.approved_on[1] != version:
+            from .messages import msg
+            raise Forbidden(msg("approval.changed_since"), code="approval_mismatch")
 
     @property
     def discount_limit_bp(self) -> int:

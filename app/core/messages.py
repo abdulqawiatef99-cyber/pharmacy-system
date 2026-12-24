@@ -1131,6 +1131,10 @@ MESSAGES.update({
         "ar": "الموافقة المطلوبة لعملية أخرى: افتح العملية التي تحتاج الموافقة وأعد الطلب",
         "en": "That approval belongs to another operation: open the operation that needs approval and request it again",
     },
+    "approval.changed_since": {
+        "ar": "تغيّرت الفاتورة بعد ظهور طلب الموافقة: اطلبها من جديد على ما في الفاتورة الآن",
+        "en": "The invoice changed after the approval was asked for: ask for it again on what the invoice holds now",
+    },
     "approval.mismatch": {
         "ar": "الموافقة لعملية مختلفة: أعد طلب الموافقة من العملية نفسها",
         "en": "The approval is for a different operation: request it again from the operation itself",

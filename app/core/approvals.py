@@ -46,6 +46,7 @@ class Challenge:
     permission: str
     intent: Intent | None          # None for a read (GET): bound to its method, path and permission only
     until: float
+    shown: tuple[str, int] | None = None      # the open invoice its box tells of, and its version then
     pin_confirmed: bool = False
 
 
@@ -57,6 +58,7 @@ class Grant:
     perms: frozenset[str]
     until: float
     intent: Intent | None
+    shown: tuple[str, int] | None = None
     used: bool = False
 
 
@@ -89,11 +91,12 @@ def clear() -> None:
         _challenges.clear()
 
 
-def challenge(ctx: Context, session: str, action: str, permission: str, intent: Intent | None) -> str:
+def challenge(ctx: Context, session: str, action: str, permission: str, intent: Intent | None,
+              shown: tuple[str, int] | None = None) -> str:
     now = time.monotonic()
     with _lock:
         return _store(_challenges, Challenge(_subject(ctx, session), action, permission, intent,
-                                             now + CHALLENGE_TTL), now)
+                                             now + CHALLENGE_TTL, shown), now)
 
 
 def eligible(ctx: Context, perm: str) -> bool:
@@ -155,12 +158,12 @@ def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, 
         intent = origin.intent
         key = _digest(previous) if previous else None
         old = _grants.get(key)
-        if (old and not old.used and old.until > now and (old.subject, old.approver_id, old.action, old.intent)
-                == (subject, approver_id, action, intent)):
+        if (old and not old.used and old.until > now and (old.subject, old.approver_id, old.action, old.intent, old.shown)
+                == (subject, approver_id, action, intent, origin.shown)):
             perms |= old.perms
             del _grants[key]
         ttl = INVOICE_TTL if intent is None and re.fullmatch(r"GET /api/sales/[^/]+", action) else TTL_SECONDS
-        grant = Grant(subject, approver_id, action, frozenset(perms), now + ttl, intent)
+        grant = Grant(subject, approver_id, action, frozenset(perms), now + ttl, intent, origin.shown)
         if intent is not None and (perm == CASH_REFUND
                                    or (perm == COURIER_OVERRIDE and action in COURIER_OVERRIDE_ACTIONS)):
             _challenges[_digest(challenge_token)] = replace(origin, pin_confirmed=True)
@@ -186,7 +189,7 @@ def apply(ctx: Context, session: str, token: str, action: str, access_of,
         if intent is not None and not grant.used:
             _grants[key] = replace(grant, used=True)
         authorized = replace(ctx, approver_id=grant.approver_id, approver_permissions=perms,
-                             approver_discount_bp=access["max_discount_bp"] if DISCOUNT in grant.perms else 0)
+                             approver_discount_bp=access["max_discount_bp"] if DISCOUNT in grant.perms else 0, approved_on=grant.shown)
         return authorized, grant.used
 
 

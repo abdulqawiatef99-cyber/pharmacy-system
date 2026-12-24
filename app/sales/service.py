@@ -679,6 +679,7 @@ class Sales:
         # before any write: an open invoice is changed by its own seller, or by someone with sales.totals (a
         # supervisor taking the till over). sales.return_others does not open someone else's draft (Codex audit 4).
         self._may_edit(ctx, dict(s))
+        ctx.still_as_shown(sid, s["version"])
         return dict(s)
 
     def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
