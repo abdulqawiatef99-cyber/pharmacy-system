@@ -16819,11 +16819,14 @@ async function viewExpiredReturns() {
   const bill = (r) => `${r.invoice_no ? `<span>فاتورة</span> <bdi>${esc(r.invoice_no)}</bdi> · ` : ""}${r.invoice_date ? day(r.invoice_date) : ""}`;
   const paper = (r) => `${r.supplier ? esc(r.supplier) : `<span class="t-warn">المورد غير معروف</span>`}<div class="muted small">${bill(r)}</div>`;
   const short = (r) => (r.short ? `<div class="t-warn small">رصيده الآن أقل من المسجَّل</div>` : "");
+  // a lot received before its item's pack was corrected: no return of it is accepted, so it is said before anything is written or asked
+  const ZERO = `<a href="#/expired-zero">تصفير المنتهي جماعي</a>`;
+  const stuck = (r, then) => (r.blocked ? `<div class="t-warn small" data-stuck><span>لا ترجع للمورد من هنا: عُدّل عدد وحدات العبوة بعد استلامها.</span> ${then}</div>` : "");
   const post = (path, body) => api(path, { method: "POST", body: body || {} });
   const load = async () => { D = await api("/api/expired-returns"); if ($("#erBody")) draw(); };
   const act = (sel, fn) => document.querySelectorAll(sel).forEach((b) => b.addEventListener("click", (e) => withBusy(e.currentTarget, async () => { try { await fn(b); } catch (er) { fail(er); } })));
 
-  const from = (w, i) => (w.line_id ? paper(w) : `<select data-sup="${i}" aria-label="المورد" ${writes()}><option value="">المورد غير معروف: اختره</option>
+  const from = (w, i) => (w.line_id || w.blocked ? (w.line_id ? paper(w) : "—") : `<select data-sup="${i}" aria-label="المورد" ${writes()}><option value="">المورد غير معروف: اختره</option>
       ${w.offers.length ? `<option value="" disabled>مشترياته في البرنامج القديم</option>${w.offers.map((o, n) => `<option value="o${n}" ${o.only ? "selected" : ""}>${esc([o.supplier, o.invoice_no, dmy(o.invoice_date), o.same_expiry && "نفس الصلاحية"].filter(Boolean).join(" — "))}</option>`).join("")}<option value="" disabled>كل الموردين</option>` : ""}
       ${D.suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select>
       ${w.offers[0]?.only ? OLD : ""}<input data-no="${i}" maxlength="40" placeholder="رقم الفاتورة" aria-label="رقم الفاتورة" hidden>`);
@@ -16835,22 +16838,22 @@ async function viewExpiredReturns() {
       <button type="button" class="btn secondary small scan-btn" id="erCam" title="امسح بالكاميرا" aria-label="امسح بالكاميرا" ${writes()}>📷</button>
       <label class="chk"><input type="checkbox" id="erAll" ${writes()}> الكل</label></div>
     <table class="phone-rows mt"><thead><tr><th>الصنف</th><th>الكمية</th><th>الصلاحية</th><th>المورد والفاتورة</th><th>رقم التشغيلة على العلبة</th></tr></thead><tbody>
-      ${D.waiting.map((w, i) => `<tr data-er="${i}"><td><label class="chk"><input type="checkbox" data-pick="${i}" ${writes()}> <span>${itemHtml(w)}</span></label></td>
-        <td>${esc(fmtStock(w.qty, it(w)))}${w.qty > 1 && !writes() ? `<div><button type="button" class="link small" data-less="${i}">الموجود أقل؟</button></div>` : ""}</td>
+      ${D.waiting.map((w, i) => `<tr data-er="${i}"><td><label class="chk"><input type="checkbox" data-pick="${i}" ${w.blocked ? "disabled" : writes()}> <span>${itemHtml(w)}</span></label>${stuck(w, `<span>صفّرها من</span> ${ZERO}`)}</td>
+        <td>${esc(fmtStock(w.qty, it(w)))}${w.qty > 1 && !writes() && !w.blocked ? `<div><button type="button" class="link small" data-less="${i}">الموجود أقل؟</button></div>` : ""}</td>
         <td>${day(w.expiry_date)} ${w.before_decision ? `<span class="badge">قبل بدء القرار</span>` : left(w.days_left)}</td><td>${from(w, i)}</td>
-        <td><span class="on-phone">رقم التشغيلة على العلبة</span><input data-box="${i}" maxlength="40" value="${esc(w.box_batch || "")}" aria-label="رقم التشغيلة على العلبة" ${writes()}></td></tr>`).join("")}</tbody></table>
+        <td><span class="on-phone">رقم التشغيلة على العلبة</span><input data-box="${i}" maxlength="40" value="${esc(w.box_batch || "")}" aria-label="رقم التشغيلة على العلبة" ${w.blocked ? "disabled" : writes()}></td></tr>`).join("")}</tbody></table>
     <p class="row mt"><button type="button" class="btn" id="erPut" disabled>سجّل المختار في سجل المنتهي (0)</button></p>` : `<p class="muted">✓ لا يوجد منتهٍ له رصيد خارج السجل.</p>`}</section>`;
   const groups = () => { const g = new Map(); for (const r of D.register) { const k = r.supplier_id || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(r); } return [...g].sort((a, b) => !a[0] - !b[0]); };
   const step2 = () => `<section class="panel mt"><h2>2. اطلب من المورد (${D.register.length})</h2>
     ${D.register.length ? groups().map(([id, rows]) => `<div class="panel mt"><div class="row between"><h3>${id ? esc(rows[0].supplier) : "المورد غير معروف"}</h3>
       ${id && may ? `<button type="button" class="btn" data-ask="${esc(id)}" ${D.enabled ? "" : "disabled"}>اعمل الطلب واطبعه (${rows.length} صنف)</button>` : id ? "" : `<span class="muted">أخرجها من السجل، وسجّلها من جديد بموردها</span>`}</div>
-      <table class="phone-rows"><tbody>${rows.map((r) => `<tr><td>${itemHtml(r)}</td><td>${esc(fmtStock(r.qty_base, it(r)))}${short(r)}</td><td><span>تشغيلة</span> <bdi>${esc(r.box_batch)}</bdi> · ${day(r.expiry_date)}</td><td>${bill(r)}</td>
+      <table class="phone-rows"><tbody>${rows.map((r) => `<tr><td>${itemHtml(r)}</td><td>${esc(fmtStock(r.qty_base, it(r)))}${short(r)}${stuck(r, `<span>أخرجها من السجل، ثم صفّرها من</span> ${ZERO}`)}</td><td><span>تشغيلة</span> <bdi>${esc(r.box_batch)}</bdi> · ${day(r.expiry_date)}</td><td>${bill(r)}</td>
         <td><button type="button" class="btn small secondary" data-out="${esc(r.id)}" ${D.enabled && put ? "" : "disabled"}>أخرجه من السجل</button></td></tr>`).join("")}</tbody></table></div>`).join("")
     : `<p class="muted">لا يوجد في السجل ما ينتظر طلبًا.</p>`}</section>`;
   const took = (q) => `<form data-form="${esc(q.id)}" class="mt" hidden><div class="row"><label class="f"><span>تاريخ إيصال الشركة</span> ${dmyField("data-day", D.today)}</label>
       <label class="f">رقم الإيصال <input data-receipt maxlength="40"></label></div>
       <p class="muted">اكتب قيمة العلبة كما في الإيصال. فاضية تعني سعر الفاتورة، وصفر يعني أن الشركة استلمتها ولم تحسبها.</p>
-      <table class="phone-rows"><thead><tr><th>الصنف</th><th>المطلوب</th><th>استلمت كام علبة</th><th>قيمة العلبة</th></tr></thead><tbody>${q.rows.map((r) => `<tr data-row="${esc(r.id)}" data-pack="${r.pack_size || 1}"><td>${itemHtml(r)}</td><td>${esc(fmtStock(r.qty_base, it(r)))}${short(r)}</td>
+      <table class="phone-rows"><thead><tr><th>الصنف</th><th>المطلوب</th><th>استلمت كام علبة</th><th>قيمة العلبة</th></tr></thead><tbody>${q.rows.map((r) => `<tr data-row="${esc(r.id)}" data-pack="${r.pack_size || 1}"><td>${itemHtml(r)}</td><td>${esc(fmtStock(r.qty_base, it(r)))}${short(r)}${stuck(r, "<span>اكتب صفرًا في استلامها.</span>")}</td>
         <td><span class="on-phone">استلمت كام علبة</span><input type="number" min="0" step="1" max="${Math.floor(r.qty_base / (r.pack_size || 1))}" value="${Math.floor(r.qty_base / (r.pack_size || 1))}" data-took aria-label="عدد العلب المستلمة"></td>
         <td><span class="on-phone">قيمة العلبة</span><input inputmode="decimal" data-worth placeholder="بسعر الفاتورة" aria-label="قيمة العلبة"></td></tr>`).join("")}</tbody></table>
       ${q.rows.some((r) => r.qty_base % (r.pack_size || 1)) ? `<p class="muted">الشركة تستلم علبًا كاملة. ما يبقى من شرائط يرجع إلى قائمة المنتهي.</p>` : ""}
@@ -16891,7 +16894,7 @@ async function viewExpiredReturns() {
     const boxes = [...document.querySelectorAll("[data-pick]")], go = $("#erPut");
     const count = () => { const n = boxes.filter((b) => b.checked).length; if (go) { go.disabled = !n; go.textContent = `سجّل المختار في سجل المنتهي (${n})`; } };
     boxes.forEach((b) => b.addEventListener("change", count));
-    $("#erAll")?.addEventListener("change", (e) => { boxes.forEach((b) => { if (!b.closest("tr").hidden) b.checked = e.currentTarget.checked; }); count(); });      // of what is in sight
+    $("#erAll")?.addEventListener("change", (e) => { boxes.forEach((b) => { if (!b.closest("tr").hidden && !b.disabled) b.checked = e.currentTarget.checked; }); count(); });      // of what is in sight, and may be chosen
     // the list by name as it is typed; and a box that is scanned finds its row itself, its square code writing the maker's number
     const row = (i) => $(`[data-er="${i}"]`), q = $("#erQ");
     const only = () => { const t = q.value.trim().toLowerCase(); D.waiting.forEach((w, i) => { row(i).hidden = !!t && !`${w.name_en || ""} ${w.name_ar || ""}`.toLowerCase().includes(t); }); };
@@ -16912,7 +16915,7 @@ async function viewExpiredReturns() {
       b.parentElement.innerHTML = `<label class="f"><span>الموجود</span> (${esc(unitName(w))})<input type="number" min="1" max="${w.qty}" step="1" value="${w.qty}" data-qty="${i}"></label>`;
       const box = $(`[data-qty="${i}"]`); box.focus(); box.select(); pick(i); });
     // a supplier named by hand has an invoice number of his own to write; one offered brings its own. What is filled in is chosen with it
-    const pick = (i) => { const b = $(`[data-pick="${i}"]`); if (!b.checked) { b.checked = true; count(); } };
+    const pick = (i) => { const b = $(`[data-pick="${i}"]`); if (!b.checked && !b.disabled) { b.checked = true; count(); } };
     document.querySelectorAll("[data-sup]").forEach((s) => s.addEventListener("change", () => { pick(s.dataset.sup); $(`[data-no="${s.dataset.sup}"]`).hidden = !s.value || /^o\d+$/.test(s.value); }));
     document.querySelectorAll("[data-box]").forEach((t) => t.addEventListener("input", () => { if (t.value.trim()) pick(t.dataset.box); }));
     act("#erPut", async () => {
