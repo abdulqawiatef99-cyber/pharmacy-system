@@ -1511,7 +1511,8 @@ class Sales:
             per_lot = not hospital and layers.on(self.db, ctx.org_id)      # each box at its own cost (ADR-032), once opened
             if hospital:
                 from ..inventory.hospital_store import lot_cost as hospital_lot_cost
-            for l in tied_first(preview["lines"]):
+            leaving = tied_first(preview["lines"])
+            for n, l in enumerate(leaving):
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
                 if item["hidden"]:
                     # Codex audit 4 (P1-5): the hidden right is rechecked here, inside the posting transaction. A
@@ -1519,7 +1520,7 @@ class Sales:
                     # taken away; an approver who holds items.hidden still passes it, as when the line is added.
                     ctx.require("items.hidden")
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
-                passed = self._passed_over(ctx, s, l, preview["lines"])      # his choice left a nearer expiry on the shelf
+                passed = self._passed_over(ctx, s, l, leaving[n + 1:])      # his choice left a nearer expiry on the shelf
                 cost_row = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=?"
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
                 for a in plan:
@@ -1665,17 +1666,17 @@ class Sales:
                             "sale", sid)
         return self.get(ctx, sid)
 
-    def _passed_over(self, ctx: Context, s: dict, l: dict, lines: list) -> str | None:
+    def _passed_over(self, ctx: Context, s: dict, l: dict, after: list) -> str | None:
         """A line sold from a lot he chose while one that expires sooner stays on the shelf: written in the audit, and the words
-        for the item's movement. What the invoice's other lines take of the nearer lot does not stay. Called before the
-        line's own units leave."""
+        for the item's movement. What the lines that leave after it (`after`) take of the nearer lot does not stay, tied to it or
+        not; what left before it is out of the shelf already. Called before the line's own units leave."""
         if l["lot_key"] is None:
             return None
         lots = self._sellable(ctx, s["branch_id"], l["item_id"])
         own = next((b for b in lots if b["batch_key"] == l["lot_key"]), None)
         taken = {}
-        for o in lines:
-            for a in o["allocations"] if o["item_id"] == l["item_id"] and o["id"] != l["id"] and o["lot_key"] is None else ():
+        for o in after:
+            for a in o["allocations"] if o["item_id"] == l["item_id"] else ():
                 taken[a["batch_id"] or ""] = taken.get(a["batch_id"] or "", 0) + a["qty"]
         near = next((b for b in lots if own and b["expiry_date"] and (not own["expiry_date"] or b["expiry_date"] < own["expiry_date"])
                      and b["qty"] > taken.get(b["batch_key"], 0)), None)
@@ -2067,7 +2068,8 @@ class Sales:
         """The allocations this line has just written, as one row for each cost its units left at (ADR-032): the lots stay in their
         order and every other column as it was. The reports, the claim and the return read these rows. Returns [(units, EGP a
         unit)] of the line."""
-        rows = [dict(r) for r in self.db.all("SELECT * FROM sale_allocations WHERE sale_line_id=? ORDER BY rowid", (line_id,))]
+        rows = [dict(r) for r in self.db.all("SELECT a.* FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id"
+                                             " WHERE a.sale_line_id=? AND l.org_id=? AND l.sale_id=? ORDER BY a.rowid", (line_id, ctx.org_id, sale_id))]
         moved = {r["batch_id"]: layers.left_at(self.db, ctx.org_id, r["id"]) for r in self.db.all(
             "SELECT id, batch_id FROM stock_movements WHERE org_id=? AND ref_type='sale' AND ref_id=? AND ref_line_id=?",
             (ctx.org_id, sale_id, line_id))}
@@ -2076,7 +2078,8 @@ class Sales:
         for n, row in enumerate(own):
             if n < len(rows):                          # over the rows written, first: a return takes the newest row before the others
                 row["id"] = rows[n]["id"]
-                self.db.execute(f"UPDATE sale_allocations SET {', '.join(f'{c}=:{c}' for c in row)} WHERE id=:id", row)
+                self.db.execute(f"UPDATE sale_allocations SET {', '.join(f'{c}=:{c}' for c in row)} WHERE id=:id AND sale_line_id IN"
+                                " (SELECT id FROM sale_lines WHERE org_id=:_org AND sale_id=:_sale)", {**row, "_org": ctx.org_id, "_sale": sale_id})
             else:
                 row["id"] = new_id()
                 self.db.execute(f"INSERT INTO sale_allocations ({', '.join(row)}) VALUES ({', '.join(f':{c}' for c in row)})", row)
