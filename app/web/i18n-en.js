@@ -319,6 +319,7 @@ window.I18N_EN = {
 "فتح الميزة": "Turn the feature on",
 "✓ سُجّل 0 في سجل المنتهي": "✓ 0 recorded in the expired register",
 "✓ طلب رقم 0": "✓ Request no. 0",
+"✓ طلب رقم 0 بأول 0 سطر، وباقي 0: اضغط تاني لطلب جديد": "✓ Request no. 0 with the first 0 lines; 0 are left: press again for another request",
 "أُلغي الطلب، ورجعت أصنافه إلى السجل": "The request is cancelled and its items are back in the register",
 "✓ سُجّل الاستلام: مرتجع رقم 0": "✓ Receipt recorded: return no. 0",
 "✓ سُجّل: الشركة لم تستلم شيئًا": "✓ Recorded: the supplier took nothing",

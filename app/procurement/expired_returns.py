@@ -223,7 +223,9 @@ def board(db: Database, ctx: Context) -> dict:
     ctx.require("inventory.read")
     ctx.require("purchases.read")
     from ..inventory.expired_bulk import _expired_rows
+    from ..purchasing.service import lot_receipts
     from ..reports import expiry as exp
+    from .returns import MAX_LINES
     today, names = local_today(), _names(db, ctx)
     kept, waiting = held(db, ctx), []
     for lot in _expired_rows(db, ctx, today):
@@ -238,21 +240,27 @@ def board(db: Database, ctx: Context) -> dict:
     coming = [dict(r) for r in db.all(exp._COLS + exp._FROM + cond + exp._ORDER["near"], (*exp._base(ctx), *args))]
     rows = _rows(db, ctx, " AND r.request_id IS NULL")
     asked = _requests(db, ctx, today)
+    of_line: dict[str, dict[str, int]] = {}                                             # lot: what stands of each invoice's units
     for r in (*rows, *(x for q in asked if not q["closed"] for x in q["rows"])):      # somebody wrote them off, or counted fewer, since
-        r["short"] = r["balance"] < sum(kept.get(r["batch_id"], {}).values())
-    return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "rules": RULES, "waiting": waiting, "register": rows, "requests": asked,
+        mine, line = kept.get(r["batch_id"], {}), r["purchase_line_id"]
+        if line and r["batch_id"] not in of_line:
+            of_line[r["batch_id"]] = {x["line_id"]: x["on_shelf"] for x in lot_receipts(db, ctx, ctx.branch_id, r["item_id"], r["batch_id"]) if x["line_id"]}
+        r["short"] = r["balance"] < sum(mine.values()) or bool(line) and of_line[r["batch_id"]].get(line, 0) < mine.get(line, 0)
+    return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "rules": RULES, "longest": MAX_LINES, "waiting": waiting, "register": rows, "requests": asked,
             "coming": [{k: r[k] for k in ("item_id", "name_en", "name_ar", "pack_size", "base_unit_name", "expiry_date", "qty")} for r in coming],
             "share": _share(db, ctx, today, {x["supplier_id"] for x in (*waiting, *rows, *asked) if x["supplier_id"]}, names),
             "suppliers": sorted(({"id": i, "name": n} for i, n in names.items()), key=lambda s: s["name"] or "")}
 
 
 def to_ask(db: Database, org_id: str, today: date) -> tuple[int, str | None]:
-    """For the bell: how many expired lots can still be asked for in time and are not in the register, and the last day of the nearest."""
+    """For the bell: how many expired lots can still be asked for in time and have units that are not in the register, and the last day of
+    the nearest."""
     from ..core.expiry_rules import LAST_DAY
     last = f"date(b.expiry_date,'+{RULES['request_days']} days')"
     r = db.one(f"SELECT count(*) n, min({last}) first FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.qty>0"
                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND {LAST_DAY}<? AND {last}>=?"
-               " AND NOT EXISTS (SELECT 1 FROM expired_register r WHERE r.org_id=sb.org_id AND r.branch_id=sb.branch_id AND r.batch_id=sb.batch_key AND r.undone_at IS NULL)",
+               " AND sb.qty>(SELECT coalesce(sum(r.qty_base),0) FROM expired_register r LEFT JOIN expired_requests q ON q.id=r.request_id AND q.org_id=r.org_id"
+               "  WHERE r.org_id=sb.org_id AND r.branch_id=sb.branch_id AND r.batch_id=sb.batch_key AND r.undone_at IS NULL AND q.closed_at IS NULL)",
                (org_id, today.isoformat(), max(today.isoformat(), RULES["starts"])))
     return r["n"], r["first"]
 

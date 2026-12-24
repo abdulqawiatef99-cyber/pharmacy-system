@@ -332,7 +332,29 @@ class TestTheRequest(Expired):
         self.assertEqual(self.owed(self.sup) - before, -18000)
         self.assertEqual([(w["invoice_id"], w["qty"]) for w in self.board()["waiting"] if w["item_id"] == lot], [(first, 2)])
 
+    def test_a_row_whose_own_units_are_gone_is_marked_and_not_paid_by_another_invoice(self):
+        """Codex on 974: two units of the invoice of 80.00 were put apart, then a count took a unit of the lot (the oldest), and his receipt was
+        written in part on the other invoice's units, at 60.00."""
+        lot = self.item("Zan Stale Row")
+        self.buy(lot, 2, 8000), self.buy(lot, 2, 6000)
+        batch = self.expire(lot)
+        [r] = er.set_aside(self.db, self.ctx, [self.line(next(w for w in self.board()["waiting"] if w["item_id"] == lot))])["rows"]
+        mine = lambda rows: next(x["short"] for x in rows if x["item_id"] == lot)      # noqa: E731
+        self.assertFalse(mine(self.board()["register"]))
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=lot, qty_delta=-1, batch_id=batch, movement_type="adjustment")
+        self.assertTrue(mine(self.board()["register"]))
+        q, before = self.ask(r), self.owed(self.sup)
+        self.rows[lot] = r
+        self.assertTrue(mine(self.board()["requests"][0]["rows"]))
+        e = self.refused("return_line_short", self.take, q, {lot: 2})
+        self.assertIn("Zan Stale Row", str(e))
+        self.assertEqual((e.details["left"], self.balance(lot), self.owed(self.sup), self.board()["requests"][0]["closed"]), (1, 3, before, False))
+        self.take(q, {lot: 1})                                                       # the one that is still its own
+        self.assertEqual(self.owed(self.sup) - before, -8000)
+
     def test_a_request_is_never_longer_than_one_return(self):
+        self.assertEqual(self.board()["longest"], 200)
         self.refused("request_too_long", er.ask, self.db, self.ctx, self.sup, [str(n) for n in range(201)])
 
     def test_he_took_nothing(self):

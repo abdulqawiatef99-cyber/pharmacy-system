@@ -108,11 +108,18 @@ def run(db: Database, today: date | None = None) -> int:
                 notified[r["item_id"]] = today.isoformat()
             if len(told) > SPIKES_APART:
                 # one line for all of them: forty stood over a drawer that was short and a discount (the owner's day, 23/12/2026).
-                # The names are all in it, the one that runs out first on top
+                # The names are all in it, the one that runs out first on top; as many notices as they need, for each is told once a week
                 told.sort(key=lambda t: (t[3] is None, t[3] if t[3] is not None else 0, t[1] or ""))
-                notify.emit(db, ctx, "sales_spike", "warning", f"{len(told)} صنف زاد بيعهم كثيرًا عن المعتاد",
-                            "الأقرب للنفاد أولًا: " + "، ".join(f"{n}" + (f" ({d:.0f} يوم)" if d is not None else "") for _i, n, _t, d in told), "report", "spikes")
-                sent += 1
+                pages = ["الأقرب للنفاد أولًا: "]
+                for _i, name, _t, days in told:
+                    one = f"{name}" + (f" ({days:.0f} يوم)" if days is not None else "")
+                    if len(pages[-1]) + len(one) + 2 > notify.BODY:
+                        pages.append("")
+                    pages[-1] += ("، " if pages[-1] and not pages[-1].endswith(": ") else "") + one
+                for n, page in reversed(list(enumerate(pages, 1))):                  # the first of them last, so that it stands on top
+                    notify.emit(db, ctx, "sales_spike", "warning", f"{len(told)} صنف زاد بيعهم كثيرًا عن المعتاد" + (f" ({n} من {len(pages)})" if len(pages) > 1 else ""),
+                                page, "report", "spikes")
+                    sent += 1
             else:
                 for item_id, name, text, _days in told:
                     notify.emit(db, ctx, "sales_spike", "warning", f"بيع {name} زاد كثيرًا عن المعتاد", text, "item", item_id)

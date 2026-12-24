@@ -1,10 +1,10 @@
 """What the owner is not shown (the tester's day as the owner, 23/12/2026): who sold an odd invoice, the same hour of last week, a purchase that waits, one
 line of the bell for forty, the last day to ask a supplier; and a new screen that opened at the foot of the one before it. Invented data only."""
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
-from app.core import accounts, daily, notify
+from app.core import accounts, clock, daily, notify
 from app.core.clock import local_today
 from app.procurement import expired_returns as er
 from app.reports import service as reports
@@ -57,6 +57,23 @@ class TestTheFirstScreen(Owner):
                 self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z", sid))
         with patch.object(reports, "local_day_bounds", return_value=("2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z")):      # whatever hour the test runs at
             self.assertEqual(reports.home(self.db, self.ctx)["sales_week_ago"], 10000)
+
+    def test_the_same_hour_over_a_change_of_the_hour(self):
+        """Codex on 975: seven days taken off in UTC are an hour off the pharmacy's clock in the week after the clocks change."""
+        class Evening(datetime):
+            at = None
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.at.astimezone(tz)
+        if clock.pharmacy_tz() is None:
+            self.skipTest("no time zone by name on this machine")
+        for at, day, same in ((datetime(2026, 4, 26, 15, tzinfo=timezone.utc), date(2026, 4, 19), "2026-04-19T16:00:00.000Z"),          # 18:00 on both
+                              (datetime(2026, 11, 1, 16, tzinfo=timezone.utc), date(2026, 10, 25), "2026-10-25T15:00:00.000Z"),
+                              (datetime(2026, 12, 20, 16, tzinfo=timezone.utc), date(2026, 12, 13), "2026-12-13T16:00:00.000Z")):
+            Evening.at = at
+            with patch.object(clock, "datetime", Evening):
+                self.assertEqual(clock.same_time_on(day), same)
 
     def test_a_purchase_that_waits_for_his_word_is_said(self):
         it = self.item("Zan Waits")
@@ -117,6 +134,17 @@ class TestTheBell(Owner):
         self.assertEqual([w.split(" (")[0] for w in n["body"].split(": ", 1)[1].split("، ")], ["Lum Delta", "Qor Gamma", "Vex Beta", "Zan Alpha"], "the one that runs out first is first")
         self.assertEqual(daily.run(self.db, TODAY + timedelta(days=1)), 0, "told once a week, as one by one")
 
+    def test_more_names_than_a_notice_holds_go_on_a_second_one(self):
+        """Codex on 975: what was over 500 letters was cut, and every item of it was kept silent for a week."""
+        names = [f"Zan {w} Forte 500mg 30 film coated tablets" for w in ("Alpha", "Beta", "Gamma", "Delta", "Sigma")]
+        self.fast(*names)
+        with patch.object(notify, "BODY", 190):
+            self.assertEqual(daily.run(self.db, TODAY), 2)
+        got = sorted(self.told("sales_spike"), key=lambda n: n["title"])
+        self.assertEqual([n["title"] for n in got], ["5 صنف زاد بيعهم كثيرًا عن المعتاد (1 من 2)", "5 صنف زاد بيعهم كثيرًا عن المعتاد (2 من 2)"])
+        self.assertEqual([len([w for w in names if w in n["body"]]) for n in got], [3, 2])
+        self.assertTrue(got[0]["body"].startswith("الأقرب للنفاد أولًا: ") and names[-1] in got[0]["body"], got[0]["body"])
+
     def test_the_last_day_to_ask_the_supplier(self):
         it = self.item("Zan Ended")
         self.buy(it, 2, 8000)
@@ -136,7 +164,10 @@ class TestTheBell(Owner):
             due = day + timedelta(days=15)
             self.assertIn(f"1 منها لم تُطلب من المورد بعد، وآخر يوم لأقربها {due:%d/%m/%Y}", n["body"])
             [w] = er.board(self.db, self.ctx)["waiting"]
-            er.set_aside(self.db, self.ctx, [{"batch_id": w["batch_id"], "qty_base": w["qty"], "line_id": w["line_id"], "box_batch": "MK1"}])
+            put = lambda n: er.set_aside(self.db, self.ctx, [{"batch_id": w["batch_id"], "qty_base": n, "line_id": w["line_id"], "box_batch": "MK1"}])      # noqa: E731
+            put(1)
+            self.assertEqual(er.to_ask(self.db, self.ctx.org_id, TODAY), (1, due.isoformat()), "the other one still waits (Codex on 975)")
+            put(1)
             self.assertEqual(er.to_ask(self.db, self.ctx.org_id, TODAY), (0, None), "it is in the register: nothing to remind of")
         with patch.dict(er.RULES, starts=(day + timedelta(days=16)).isoformat()):
             self.assertEqual(er.to_ask(self.db, self.ctx.org_id, TODAY)[0], 0, "older than the decision")
