@@ -2,7 +2,8 @@
 
 He chose the customer, or wrote an address, and opened the next customer's invoice before the answer came: the answer put the first invoice
 back under his hands while the screen showed the second, and the next box went on the first customer's. An address, a quantity or a discount
-typed and left with Insert, with no Tab, was on neither."""
+typed and left with Insert, with no Tab, was on neither. And a box is for the invoice he was on when he scanned it: one scanned just before
+Insert was on no invoice, with no word, and one scanned while the new invoice was opening went on the last customer's."""
 from datetime import timedelta
 from decimal import Decimal
 
@@ -38,7 +39,7 @@ const { chromium } = require('playwright');
     await p.click('#posSide [data-kind=delivery]'); await p.waitForSelector('#posSide [data-dl=address]');
     await act(async () => { hold = late; });
     const second = await next(); await p.waitForTimeout(80); await Promise.all(held); hold = 0; held = []; await p.waitForTimeout(150);
-    await scan('6220000000048', 'CORVANOL'); out.cases[name] = { first, second, open: await open() };
+    await scan('6220000000044', 'CORVANOL'); out.cases[name] = { first, second, open: await open() };
   };
   const chosen = async () => { await p.fill('#posCust', 'هدى'); await p.waitForSelector('#posCustRes [data-cust]'); };
   await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
@@ -62,7 +63,26 @@ const { chromium } = require('playwright');
   let slowA = true; await p.route(`**/api/sales/${a}`, async (r) => { if (slowA) await new Promise((ok) => setTimeout(ok, 500)); await r.continue(); });
   await p.evaluate(([x, y]) => { document.querySelector(`[data-tab="${x}"]`).click(); document.querySelector(`[data-tab="${y}"]`).click(); }, [a, z]);
   await p.waitForFunction((y) => document.querySelector('.tab.on')?.dataset.tab === y, z); await p.waitForTimeout(900); out.tabs = [await open() === z]; slowA = false;
-  await scan('6220000000048', 'CORVANOL'); out.tabs.push(await open() === z); out.a = a; out.z = z;
+  await scan('6220000000044', 'CORVANOL'); out.tabs.push(await open() === z); out.a = a; out.z = z;
+  // a scan just before Insert, just after it and across it, while the server is slow
+  let find = 0, make = 0; await p.route('**/api/items?**', async (r) => { if (find) await new Promise((ok) => setTimeout(ok, find)); await r.continue(); });
+  await p.route('**/api/sales', async (r) => { if (make && r.request().method() === 'POST') await new Promise((ok) => setTimeout(ok, make)); await r.continue(); });
+  const said = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t && !t.hidden ? t.innerText.trim() : ''; });
+  const keys = async (code) => { await p.keyboard.type(code, { delay: 4 }); };
+  const near = async (name, act) => {
+    const first = await next(); await p.focus('#posQ'); await act(); await p.waitForFunction((f) => document.querySelector('.tab.on')?.dataset.tab !== f, first); await p.waitForTimeout(900);
+    find = make = 0; out.near[name] = { first, second: await open(), said: await said(), box: await p.inputValue('#posQ'), at: await p.evaluate(() => document.activeElement?.id) };
+  };
+  const enter = () => p.keyboard.press('Enter'), insert = () => p.keyboard.press('Insert'); out.near = {};
+  await near('scanned, then Insert', async () => { find = 500; await keys('6220000000017'); await enter(); await insert(); });
+  await near('Insert, then scanned', async () => { make = 500; await insert(); await keys('6220000000044'); await enter(); });
+  await near('Insert, then scanned, all of it slow', async () => { find = make = 400; await insert(); await keys('6220000000044'); await enter(); });
+  await near('scanned across the opening', async () => { make = 400; await insert(); await keys('62200'); await p.waitForTimeout(700); await keys('00000044'); await enter(); });
+  await near('Insert, then a name', async () => { make = 400; await insert(); await keys('corv'); });
+  await near('a finished one scanned, then Insert', async () => { find = 500; await keys('6220000000055'); await enter(); await insert(); });
+  // the new invoice never opened: what was scanned for it is on no other, and he is told
+  await p.route('**/api/sales', async (r) => { if (r.request().method() !== 'POST') return r.continue(); await new Promise((ok) => setTimeout(ok, 400)); await r.fulfill({ status: 409, json: { error: { code: 'x', message: 'تعذّر' } } }); });
+  const stay = await open(); await insert(); await keys('6220000000017'); await enter(); await p.waitForTimeout(700); out.failed = { sale: stay, open: await open(), said: await said() };
   console.log(JSON.stringify(out)); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -77,11 +97,12 @@ class TestALateAnswerKeepsItsInvoice(APICase):
         return [f"{r['n'].split()[0]} x{r['q']}{' -5%' if r['bp'] else ''}" for r in lines], {k: s[k] for k in s.keys() if s[k] and s[k] != "store"}
 
     def test_the_next_customers_invoice(self):
-        for name, code in (("Zentrovex 20mg 20 tab", "6220000000017"), ("Corvanol 5mg 30 tab", "6220000000048")):
+        for name, code, qty in (("Zentrovex 20mg 20 tab", "6220000000017", 60), ("Corvanol 5mg 30 tab", "6220000000044", 60), ("Finidrex 10mg 20 tab", "6220000000055", 0)):
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 5000}, barcodes=[code], force=True)
-            with self.db.transaction():
-                lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
-                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+            if qty:
+                with self.db.transaction():
+                    lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
+                    inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
         CashDrawer(self.db).open(self.ctx, 0)
         self.http_login()
         made = self.c.post("/api/customers", json={"name": "هدى السيد", "phone": "01000000000", "address1": "بيت تجربة"}, headers={"X-Requested-With": "pharm"})
@@ -102,3 +123,15 @@ class TestALateAnswerKeepsItsInvoice(APICase):
                 self.assertEqual(case["open"], case["second"])
         self.assertEqual(sorted(out["cases"]), sorted(want))
         self.assertEqual(out["tabs"], [True, True])
+        # the lines of the invoice he was on, of the one he asked for, and what is left in the box
+        want = {"scanned, then Insert": ([z], [], ""), "Insert, then scanned": ([], ["Corvanol x1"], ""), "Insert, then scanned, all of it slow": ([], ["Corvanol x1"], ""),
+                "scanned across the opening": ([], ["Corvanol x1"], ""), "Insert, then a name": ([], [], "corv"), "a finished one scanned, then Insert": ([], [], "")}
+        for name, case in out["near"].items():
+            with self.subTest(name):
+                self.assertEqual((self.on(case["first"])[0], self.on(case["second"])[0], case["box"]), want[name])
+                self.assertEqual(case["at"], "posQ")
+        self.assertEqual(sorted(out["near"]), sorted(want))
+        self.assertIn("لم يُضف إلى الفاتورة السابقة", out["near"]["a finished one scanned, then Insert"]["said"])
+        self.assertIn("FINIDREX", out["near"]["a finished one scanned, then Insert"]["said"])
+        self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], []))
+        self.assertIn("لم تُفتح الفاتورة", out["failed"]["said"])

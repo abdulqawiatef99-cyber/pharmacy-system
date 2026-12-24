@@ -11163,6 +11163,30 @@ async function openDraft(id) {
   return true;
 }
 
+// Another invoice by a tab, Insert or Ctrl+Tab. The invoice a box is for is settled by the scan itself: from this press on it is the one he asked for, though the last
+// one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
+function openTab(id) {
+  const box = $("#posQ");
+  const going = POS.opening = (async () => {
+    try {
+      const opened = openDraft(id);                // saves what he was typing in a box of the invoice he leaves, then asks for the other
+      if (box) { box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true })); if (!MY_PHONE()) box.focus(); }
+      if (!await opened) return null;
+      const typed = box?.isConnected ? box.value : "";        // half a code, or a name: it goes on in the new box
+      await viewPos();
+      const now = $("#posQ");
+      if (now && !MY_PHONE()) now.focus();
+      if (now && typed) { now.value = typed; now.dispatchEvent(new Event("input", { bubbles: true })); }
+      return SALE?.id || null;
+    } catch (er) { toast(er.message, true); return null; }
+    finally { if (POS.opening === going) POS.opening = null; }
+  })();
+  return going;
+}
+// a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
+const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
+const nextInvoice = async () => { let id; do id = await POS.opening; while (POS.opening); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
+
 async function viewPos(afterCheckout = false, doneId = null) {
   QUICK = null;      // stock may have changed since the last visit (a purchase approved): no stale "نفد" (11/01; «ناقص» = not in the market, update 1)
   // U4-24 (owner 23/11: no lag going back to the sale screen): back from another screen, or on another invoice tab,
@@ -11313,7 +11337,7 @@ function drawPos(tabs) {
     if (e.target.dataset.close) return;
     if (b.dataset.tab !== SALE?.id && (POS.tabs || tabs).find((d) => d.id === b.dataset.tab)?.elsewhere
       && !confirm("هذه الفاتورة مفتوحة الآن على جهاز آخر باسمك، وقد تكون لعميل آخر. هل تكملها من هذا الجهاز؟")) return;
-    if (await openDraft(b.dataset.tab)) viewPos();
+    await openTab(b.dataset.tab);
   }));
   document.querySelectorAll("[data-close]").forEach((x) => x.addEventListener("click", async (e) => {
     e.stopPropagation();
@@ -11349,7 +11373,7 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
-  let shown = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
+  let shown = [], liveSeq = 0, liveT = null, { burst = "", burstAt = 0 } = POS.keys || {};      // a code that was half typed when the invoice he asked for opened goes on in the new box
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
   // shownFor: the text the answers on the screen belong to. While he types on, the older ones stay there until the new ones come:
@@ -11375,9 +11399,9 @@ function drawPos(tabs) {
     : ME.permissions.includes("items.write") ? `<button type="button" class="btn small secondary" data-short="${i}">سجّله ناقصًا</button>` : "");
   // live = while typing: only lists results, never adds; a live answer that arrives after newer typing or an Enter
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
-  const search = async (unit, live = false, given = null) => {
-    const v = given ?? q.value.trim(); if (!v) return;
-    const mine = live ? ++liveSeq : null, saleId = SALE.id;
+  const search = async (unit, live = false, given = null, saleId = SALE?.id) => {
+    const v = given ?? q.value.trim(); if (!v || !saleId) return;
+    const mine = live ? ++liveSeq : null;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
     // a code off a barcode (given by POS.scan, or a full barcode typed in) is looked up exactly: a name that holds
@@ -11386,7 +11410,7 @@ function drawPos(tabs) {
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
-    if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
+    if (live && (SALE?.id !== saleId || mine !== liveSeq || !q.isConnected)) return;
     // gone: the item he named, with nothing left to sell. The only one he named is the answer of his Enter, whatever guesses came with it:
     // «corvanol 5», Enter, sold the 5 or opened a list of the 5 and the 50, by how fast he had typed
     const res = found.gone ? [found.gone, ...found.items] : live ? found.items : onlyNamed(found);
@@ -11404,8 +11428,10 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
-        found.hint?.kind === "gs1" ? found.hint : null);
+        found.hint?.kind === "gs1" ? found.hint : null, saleId);
     }
+    // he has opened another invoice since: there is no list to show for this one, so what was not added to it is said
+    if (SALE?.id !== saleId || !q.isConnected) { toast(`«${res.length === 1 ? itemText(res[0]) : v}» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه`, true); return false; }
     shown = res;                                            // what Enter takes is on the screen: a refused scan has answers too, and draws none
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
@@ -11463,7 +11489,7 @@ function drawPos(tabs) {
   let lastEnter = -Infinity, doing = null;
   const once = (words, work) => { doing = words; Promise.resolve(work).finally(() => { if (doing === words) doing = null; }); };
   q.addEventListener("keydown", (e) => {
-    if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; }
+    if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; POS.keys = { burst, burstAt }; }
     if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
       e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input", { bubbles: true })); return;
     }
@@ -11471,7 +11497,8 @@ function drawPos(tabs) {
     e.preventDefault();
     // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
     // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
-    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && q.value.trim() !== burst && q.value.trim().endsWith(burst)) q.value = burst;
+    // A whole code with its check digit right is never cut: the pause was the scanner's own, or the invoice he asked for opened inside it (openTab)
+    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && q.value.trim() !== burst && q.value.trim().endsWith(burst) && !wholeCode(q.value.trim())) q.value = burst;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     if (q.value && (e.repeat || q.value.trim() === doing)) return;
     clearTimeout(liveT); liveSeq++;
@@ -11493,18 +11520,21 @@ function drawPos(tabs) {
     }
     if (/^\d{3,}$/.test(v) || /^01\d{14}/.test(v)) {                  // a scan: free the field at once for the next one
       q.value = ""; delete q.dataset.searched;
-      trackPosAdd(search(e.shiftKey, false, v));
+      if (POS.opening) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
       return;
     }
+    if (POS.opening) return;                                            // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
     once(v, trackPosAdd(search(e.shiftKey)));
   });
-  POS.scan = (code) => {
+  POS.scan = (code, unit = false) => {
+    if (POS.opening) return nextInvoice().then((id) => id && POS.scan(code, unit));
     if (!q.isConnected || !SALE) return;
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
     if (at && at !== q && at.matches?.("input, select, textarea")) at.blur();
-    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
+    const sid = SALE.id;
+    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(unit, false, code, sid)).then((r) => {
       // a code nobody has: show it in the search box with the results, so the cashier sees what was read
       if (r === false && q.isConnected && !q.value) { q.value = code; q.focus(); q.select(); }
       return r;
@@ -11607,9 +11637,7 @@ async function renderQuick() {
   }));
 }
 
-async function newTab() {
-  try { if (await openDraft(null)) viewPos(); } catch (er) { toast(er.message, true); }
-}
+const newTab = () => openTab(null);
 // U4-22: a scan while the focus is in any other field of the sale screen (discount, customer, payment, a button)
 // adds the item and never types into that field. The search box reads scans itself; dialogs keep their keys
 // (the item card's barcode field is scanned on purpose).
@@ -11847,10 +11875,10 @@ function pendingPosAdds(sid) {
   return [...POS.adding].filter(([, saleId]) => saleId === sid).map(([work]) => work);
 }
 
-function trackPosAdd(work) {
-  const sid = SALE.id;
+function trackPosAdd(work, sid = SALE.id) {
   const pending = work.catch((er) => {
     if (SALE?.id === sid) { toast(er.message, true); POS.addFail = er.message; }   // kept for the finish press (D1)
+    else toast(`لم يُضف إلى الفاتورة السابقة: ${er.message}`, true);
     return false;
   }).finally(() => {
     POS.adding.delete(pending);
@@ -11894,19 +11922,22 @@ function refuseSuspended(item) {
 }
 
 // box = what the square code on the box says of itself (its expiry and batch): the server ties the line to that lot
-function addItem(item, packs, units, scanned = false, note = "", box = null) {
+// sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
+function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  return trackPosAdd(addPosLine(box ? { ...item, box } : item, packs, units, scanned, note));
+  if (!sid && POS.opening) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
+  const on = sid || SALE.id;
+  return trackPosAdd(addPosLine(box ? { ...item, box } : item, packs, units, scanned, note, on), on);
 }
 
-async function addPosLine(item, packs, units, scanned, note = "") {
-  const sid = SALE.id, body = { item_id: item.id, packs, units, client_ref: newKey() }, box = item.box;
+async function addPosLine(item, packs, units, scanned, note = "", sid = SALE.id) {
+  const body = { item_id: item.id, packs, units, client_ref: newKey() }, box = item.box;
   // its expiry, its batch, or both: a batch alone is enough to refuse a recalled box. One that could be read two ways is sent as such, and chooses no lot
   if (box?.expiry || box?.batch) body.box = { expiry: box.expiry || null, batch: box.batch || null, guessed: !!box.guessed };
   let update;
   try { update = await api(`/api/sales/${sid}/lines`, { method: "POST", body }); }
   catch (er) {
-    if (er.code !== "lot_choose") throw er;                  // one expiry at two prices: he says which box is in his hand
+    if (er.code !== "lot_choose" || SALE?.id !== sid) throw er;                  // one expiry at two prices: he says which box is in his hand
     const lot = await lotDialog(item, er.details.lots, er.message);
     if (!lot || SALE?.id !== sid) return;
     update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { ...body, box: undefined, lot: lot.key } });
@@ -12394,10 +12425,10 @@ function bindCartRows(fresh) {
   };
   // «٠» or − at 1 takes the line off, with the same POS.saving every other line change keeps
   const dropLine = (l) => {
-    const sid = SALE.id, draw = () => { if (SALE?.id === sid) { renderCart(); renderSide(); } };
-    POS.saving = askSale(`/lines/${l.id}`, { method: "DELETE" })
-      .then(() => { draw(); return true; })
-      .catch((er) => { toast(er.message, true); draw(); return false; });
+    const sid = SALE.id;                          // its answer is for this invoice (askSale)
+    POS.saving = api(`/api/sales/${SALE.id}/lines/${l.id}`, { method: "DELETE" })
+      .then((d) => { if (SALE?.id === sid) { if (!(d.version < SALE.version)) SALE = d; renderCart(); renderSide(); } return true; })
+      .catch((er) => { toast(er.message, true); if (SALE?.id === sid) renderCart(); return false; });
     return POS.saving;
   };
   made("[data-plus]").forEach((b) => b.addEventListener("click", () => stepLine(b.dataset.plus, 1)));
