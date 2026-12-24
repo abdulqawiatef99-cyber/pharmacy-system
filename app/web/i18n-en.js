@@ -4164,6 +4164,8 @@ window.I18N_EN = {
 "⚠ الفكة ناقصة 0 ج عن المطلوب": "⚠ The float is 0 EGP short of the target",
 "⚠ الفكة للشيفت الجاي ناقصة 0 ج — المطلوب 0 ج، واتسجلت على الشيفت": "⚠ The float for the next shift is 0 EGP short — 0 EGP wanted — recorded on the shift",
 "الفكة للشيفت الجاي ناقصة": "The float for the next shift is short",
+"هذا نقص في الفكة المتروكة، وليس عجزًا في الخزينة.": "This is short of the float that stays, not a shortage of the drawer.",
+"له 0 فاتورة باعها زملاؤك، يراها المالك أو المدير": "He has 0 invoices sold by colleagues: the owner or a manager sees them",
 "تأكيد الفكة الناقصة": "Confirm the short float",
 "سبب النقص — زي ما كتبته": "Reason for the shortfall — as you wrote it",
 "أكّد وكمّل التقفيل": "Confirm and finish the close",

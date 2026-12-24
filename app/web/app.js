@@ -11443,7 +11443,7 @@ async function newTab() {
 // adds the item and never types into that field. The search box reads scans itself; dialogs keep their keys
 // (the item card's barcode field is scanned on purpose).
 // asked at each key of a scan: the browser keeps this list, while a search would walk the whole of a long invoice each time
-const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open);
+const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open && !d.classList.contains("soft"));      // a «soft» card leaves the screen behind it usable
 const posScanStop = globalThis.PharmScan?.installScanDetector({
   active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && !dialogOpen(),
   skip: (el) => el?.id === "posQ",
@@ -11456,6 +11456,14 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (location.hash.startsWith("#/pos") && !$("dialog[open]")) $("#posQ")?.focus();
   }
+}, true);
+// A name typed while the cursor stands on nothing goes to the search, as a scan does (two testers, 23/12/2026: after a press of «−» or «فيزا»,
+// on coming back from another screen and after Ctrl+Delete the letters went nowhere, in silence). Letters only: digits may be a
+// scanner's, and a scan with the cursor on nothing is heard already.
+document.addEventListener("keydown", (e) => {
+  if (e.key?.length !== 1 || !/\p{L}/u.test(e.key) || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || !location.hash.startsWith("#/pos") || dialogOpen()) return;
+  const el = document.activeElement;
+  if (!el || el === document.body || el.matches("button, a, summary")) $("#posQ")?.focus();
 }, true);
 // Part 3 (owner C): selling by keyboard only. Fixed defaults in this table; changing them from Settings comes later
 // (the same table, so nothing else moves). F1 on the empty line searches, F2/F3/F6/Delete act on the chosen line
@@ -13694,7 +13702,7 @@ function askFloatReason(details, given) {
   dlg.returnValue = "";
   const kept = (given || "").trim();
   dlg.innerHTML = `<form method="dialog" class="approve"><h2>${kept ? "تأكيد الفكة الناقصة" : "الفكة للشيفت الجاي ناقصة"}</h2>
-    <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p>
+    <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p><p class="muted">هذا نقص في الفكة المتروكة، وليس عجزًا في الخزينة.</p>
     <label>${kept ? "سبب النقص — زي ما كتبته" : "سبب النقص"}<input name="why" minlength="3" maxlength="120" required></label>
     <p class="muted" data-err>اكتب 3 حروف على الأقل</p>
     <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
@@ -15735,7 +15743,8 @@ async function viewCustomer(id) {
     <section class="panel"><h2>الحساب</h2><table><thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>
       ${!c.ledger ? `<tr><td colspan="3" class="muted">حساب العميل بيظهر لمسؤول العملاء بس</td></tr>` : c.ledger.map((l) => `<tr><td>${esc(dayDmy(l.created_at))}</td><td>${esc(CL_KIND[l.kind] || l.kind)}${l.note ? ` — ${esc(l.note)}` : ""}</td>
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">لا توجد حركات</td></tr>`}</tbody></table>
-      <h2 class="mt">آخر الفواتير</h2><ul class="plain">${c.sales.map((x) => `<li><a href="#/sales/${esc(x.id)}">فاتورة ${x.sale_no}</a> — ${money(x.total)} ج — ${esc(dayDmy(x.completed_at))}</li>`).join("") || `<li class="muted">لا يوجد</li>`}</ul></section>
+      <h2 class="mt">آخر الفواتير</h2><ul class="plain">${c.sales.map((x) => `<li><a href="#/sales/${esc(x.id)}">فاتورة ${x.sale_no}</a> — ${money(x.total)} ج — ${esc(dayDmy(x.completed_at))}</li>`).join("") || (c.sales_not_shown ? "" : `<li class="muted">لا يوجد</li>`)}
+        ${c.sales_not_shown ? `<li class="muted" data-not-shown>له ${c.sales_not_shown} فاتورة باعها زملاؤك، يراها المالك أو المدير</li>` : ""}</ul></section>
   </div>`;
   $("#cSave")?.addEventListener("click", async () => {
     try { await api(`/api/customers/${id}`, { method: "PATCH", body: { name: $("#cName").value, name_alt: $("#cName2").value || null, phone: $("#cPhone").value || null, phone2: $("#cPhone2").value || null, phone3: $("#cPhone3").value || null, address1: $("#cAddr1").value || null, address2: $("#cAddr2").value || null, notes: $("#cNotes").value || null, credit_limit: toPiasters($("#cLim").value) || 0, whatsapp_ok: $("#cWa").checked,

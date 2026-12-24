@@ -531,7 +531,7 @@ class TestOneWriter(unittest.TestCase):
     def test_only_the_layers_module_writes_the_two_tables(self):
         gap = r"""(?:\s|["'])+"""
         write = re.compile(rf"\b(?:INSERT{gap}INTO|UPDATE|DELETE{gap}FROM|REPLACE{gap}INTO){gap}(?:cost_layers|cost_takes)\b", re.I)
-        found = [str(f.relative_to(ROOT)) for f in [*(ROOT / "app").rglob("*.py"), ROOT / "manage.py", ROOT / "launcher.py"]
+        found = [f.relative_to(ROOT).as_posix() for f in [*(ROOT / "app").rglob("*.py"), ROOT / "manage.py", ROOT / "launcher.py"]
                  if write.search(f.read_text(encoding="utf-8"))]
         self.assertEqual(found, ["app/inventory/layers.py"])
 
