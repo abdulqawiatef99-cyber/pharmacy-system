@@ -1,5 +1,5 @@
 """Every change of money, of stock, of a price or of a person's rights leaves one line in the log: what was done, by whom, on what and with which
-figures (AGENTS.md: a write and its record stand in one transaction). The program writes 206 kinds of line and on 24/12/2026 no test named 88 of
+figures (AGENTS.md: a write and its record stand in one transaction). The program writes 204 kinds of line and on 24/12/2026 no test named 96 of
 them: an edit that lost the line of an approved count, of a purchase that was cancelled or of money moved out of the treasury would have passed
 every test. The lines are there; this holds them, those of money and stock first. Synthetic data only."""
 import json
