@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.catalog import service as cat
 from app.core import people
+from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import run_node
 from tests.test_api import APICase
@@ -55,6 +56,8 @@ const { chromium } = require('playwright');
   out.words = {};
   for (const w of JSON.parse(words)) out.words[w] = await say(p, w);
   out.short = await say(p, 'فلا');
+  p.on('pageerror', (e) => (out.errors ||= []).push(e.message));
+  await say(p, '٠١٠٠٠٠٠٠٠٠١'); out.number = await p.$$eval('#gsBox [data-g=customers] a', (a) => a.length);      // a phone number in Arabic digits: the same on both layouts
   await say(p, 'صلاحية'); await p.keyboard.press('Enter');
   await p.waitForSelector('#rExpBox h2');
   await p.waitForSelector('#rSalesBox .totals'); await p.waitForSelector('#lossBox .totals');              // the reports above it have come too, and it is still in sight
@@ -136,6 +139,7 @@ class TestFindingTheWay(APICase):
         super().setUp()
         cat.create_item(self.db, self.ctx, {"name_en": "Zan Flash 500mg tab", "name_ar": "فلازان", "public_price": 1000})
         people.add_user(self.db, self.ctx, username="mai", full_name="مي", password=PW, role_code="assistant")
+        Sales(self.db).create_customer(self.ctx, name="عميل تجربة", phone="01000000001")
 
     def test_his_words_open_the_screen_and_the_menu_is_seen_whole(self):
         out = run_node(self, SCRIPT, OWNER_PW, PW, json.dumps(list(WORDS)))
@@ -144,6 +148,7 @@ class TestFindingTheWay(APICase):
             self.assertEqual(out["words"][word][0][0], where, (word, out["words"][word]))
         self.assertEqual(out["words"]["تحديث"][0][1], "البرنامج والنسخ الاحتياطي تحديث البرنامج")      # his word stands beside the name
         self.assertEqual(out["words"]["الدرج"], [["#/shift", "الشيفت والخزينة"]])      # an old name leads there and is not shown
+        self.assertEqual((out["number"], out.get("errors")), (1, None))        # Codex on 978: it asked itself again without end, and no customer was looked for
         self.assertEqual(out["short"], [])                              # three letters of a longer word are a medicine, not the flash disk
         self.assertEqual(out["expiry"][:2], ["#/reports/expiry", True], out["expiry"])     # the list itself, not the top of the page
         self.assertTrue(out["late"])

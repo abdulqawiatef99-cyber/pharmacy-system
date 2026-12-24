@@ -2625,7 +2625,7 @@ const gsSaid = (k, n) => {
   const said = (words) => (words || []).find((w) => { const t = gsBare(w); return `${t} `.includes(`${n} `) || (n.length > 4 && t.includes(n)); });
   return said(SCREEN_WORDS[k]) ?? (said(SCREEN_OLD[k]) ? "" : null);
 };
-function gsScreens(q, typed = q) {
+function gsScreens(q, again = false) {
   const n = gsNorm(q), bare = gsBare(q);
   if (!n || !ME) return [];
   const mine = Object.keys(SCREENS).filter((k) => canScreen(k) && !document.querySelector(`#topbar a[data-nav="${k}"][hidden]`));
@@ -2635,8 +2635,8 @@ function gsScreens(q, typed = q) {
   const places = SCREEN_PLACES().filter(([, , , right]) => ME.permissions.includes(right)).flatMap(([k, href, label]) => { const w = gsSaid(k, bare); return w != null ? [row(href, label, w)] : []; });
   const called = mine.filter((k) => !named.some((x) => x.href === `#/${k}`)).flatMap((k) => { const w = gsSaid(k, bare); return w != null ? [row(k, SCREENS[k][0], w)] : []; });
   const found = [...named, ...places, ...called].slice(0, 6);
-  // the keyboard left on the other language: the same keys are asked once more
-  return found.length || typed !== q || n.length < 3 ? found : gsScreens(spOtherLayout(q), q);
+  // the keyboard left on the other language: the same keys are asked once more, and once only (a number is the same on both)
+  return found.length || again || n.length < 3 ? found : gsScreens(spOtherLayout(q), true);
 }
 function gsRows(g, rows) {
   const st = (x) => (x === "voided" || x === "cancelled" ? "ملغاة" : x === "draft" ? "مسودة" : "");
