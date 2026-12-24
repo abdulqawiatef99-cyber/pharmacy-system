@@ -803,6 +803,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media (max-width: 700px) { .pos-book { display: none; } }
 .pos-work #posQ { min-height: 44px; padding-block: 5px; }
 .pos-work #posRes { flex: none; max-block-size: 24dvh; overflow: auto; }
+.pos-work #posRes .res-more { position: sticky; inset-block-end: 0; margin: 0; padding: 6px 10px; background: var(--panel); border-block-start: 1px solid var(--line); font-weight: 600; }
+.price-or { font-size: var(--table-small); font-weight: 600; color: var(--warn, #9a4a00); white-space: nowrap; }
 .pos-work #posRes:empty, #posSafety:empty, #qaErr:empty, #posMissed:empty { display: none; }
 /* what a scan did not add: a line each, over the bill, until he closes it; more than three are scrolled */
 #posMissed { flex: none; max-block-size: 7rem; overflow: auto; display: grid; gap: 4px; }
@@ -1244,6 +1246,14 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
   #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 auto; min-inline-size: 0; }
   #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: none; white-space: nowrap; }
+  /* the marks and notes of a line stand under its name, never beside it: they took the width, and the dots covered the strength («2.5 mg» was
+     read «…5 mg», 24/12/2026) */
+  #posCart .cart .other-price { display: inline-block; }              /* said here in words; the price's own cell has no room for a second one */
+  #posCart .cart .price-or { display: none; }
+  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price)) { flex-wrap: wrap; }
+  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price))::after { content: ""; flex-basis: 100%; order: 1; }
+  #posCart .cart tbody tr > td.c-name :is(.nline, .line-more) > :is(.badge, .chip) { order: 2; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex-basis: 8rem; }
   #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   #posCart .cart tbody tr > td.c-price { grid-area: price; }
   #posCart .cart tbody tr > td.c-exp { grid-area: exp; }

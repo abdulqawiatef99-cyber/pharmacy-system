@@ -3456,6 +3456,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
+        # named too, and left out only because the list ends: the screen says how many, or a kind of the medicine that is there is denied
+        more = sum(bool(named[r["id"]]) for r in rows[limit:]) if stock_first else 0
         rows = rows[:limit]
         told = [*rows, gone] if gone else rows
         if query.get("sale"):
@@ -3467,7 +3469,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone, "more": more})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",

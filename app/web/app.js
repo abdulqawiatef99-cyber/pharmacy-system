@@ -11138,7 +11138,8 @@ function linePrice(l) {
   const prices = l.official_prices || [];
   const text = prices.length === 1 ? money(prices[0].price) :
     prices.map((p) => `${salePriceQty(p, l.item)} × ${money(p.price)}`).join("<br>");
-  return typeof linePriceCell === "function" ? linePriceCell(l, text) : text;      // a press on it changes it, for whoever has the right
+  const cell = typeof linePriceCell === "function" ? linePriceCell(l, text) : text;      // a press on it changes it, for whoever has the right
+  return l.other_prices ? `${cell} <span class="price-or"><span>أو</span> ${l.other_prices.map((p) => money(p.price)).join(" / ")}</span>` : cell;
 }
 // One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
 // last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
@@ -11315,7 +11316,7 @@ function drawPos(tabs) {
     e.stopPropagation();
     const d = (POS.tabs || tabs).find((t) => t.id === x.dataset.close);
     const n = x.dataset.close === SALE?.id ? SALE.lines.length : d?.lines;     // the open invoice: its real count
-    if ((n || n == null) && !confirm("هذه الفاتورة بها أصناف. هل تغلقها دون بيع؟")) return;
+    if ((n || n == null) && !confirm(d?.elsewhere && x.dataset.close !== SALE?.id ? "هذه الفاتورة مفتوحة الآن على جهاز آخر باسمك وبها أصناف. هل تغلقها دون بيع؟" : "هذه الفاتورة بها أصناف. هل تغلقها دون بيع؟")) return;
     try {
       await api(`/api/sales/${x.dataset.close}/discard`, { method: "POST", body: {} });
       posPayFree(x.dataset.close);
@@ -11345,7 +11346,8 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
-  let shown = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
+  const FEW = 8, ALL = 60;                                               // how many answers are asked for; all of them when he asks for them
+  let shown = [], few = FEW, liveSeq = 0, liveT = null, burst = "", burstAt = 0;
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
   // shownFor: the text the answers on the screen belong to. While he types on, the older ones stay there until the new ones come:
@@ -11362,10 +11364,19 @@ function drawPos(tabs) {
     const can = [...$("#posRes").querySelectorAll(".res")].flatMap((el, i) => ($(`[data-add="${i}"]`, el) ? [i] : []));
     if (!can.length) return false;
     if (q.value.trim() !== shownFor) return true;
+    if (step > 0 && can.indexOf(pick) === can.length - 1 && $("#posMore")) { allAnswers(pick + 1); return true; }
     pick = can[Math.min(can.length - 1, Math.max(0, can.indexOf(pick) + step))];
     walked = true;
     markPick(true); q.focus();
     return true;
+  };
+  // «↓» on the last of them, or a press on the line under them: the rest of the names that hold what he typed
+  const allAnswers = async (at = -1) => {
+    few = ALL;
+    const kept = pick;
+    await search(false, true).catch((er) => toast(er.message, true));
+    if (!q.isConnected || q.value.trim() !== shownFor) return;
+    pick = $(`#posRes [data-add="${at}"]`) ? at : kept; walked = pick >= 0; markPick(true); q.focus();
   };
   const shortMark = (r, i) => (r.shortage_at ? `<span class="badge b-warn">⚠ في النواقص</span>`
     : ME.permissions.includes("items.write") ? `<button type="button" class="btn small secondary" data-short="${i}">سجّله ناقصًا</button>` : "");
@@ -11380,7 +11391,7 @@ function drawPos(tabs) {
     // those digits is never a match, so a code nobody registered cannot put a wrong item on the bill
     const scanOnly = given != null || /^\d{8,}$/.test(v);
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
-    const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
+    const found = await findItems(v, live ? few : FEW, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
     // gone: the item he named, with nothing left to sell. The only one he named is the answer of his Enter, whatever guesses came with it:
@@ -11426,7 +11437,9 @@ function drawPos(tabs) {
         ${packAsk(r) && canFixPack() ? `<button class="btn small secondary" data-search-pack="${i}">${PACK_QUESTIONS[packAsk(r)][0]}</button>` : ""}
         ${r.is_service ? "" : `<button class="btn small ${r.stock_qty ? "secondary" : ""}" data-alt="${i}" title="المثيل والبديل">↔ مثيل / بديل</button>`}</div>`).join("")
       + (found.hidden_no_stock ? `<p class="muted small">${found.hidden_no_stock} صنف رصيده صفر مش ظاهر — <a href="#" id="posShowZero">اعرضهم</a></p>` : "")
+      + (found.more ? `<p class="small res-more">${found.more} صنف آخر بهذا الاسم على الرف — <a href="#" id="posMore">اعرضهم</a></p>` : "")
       || `<p class="muted">لا توجد نتائج</p>`;
+    $("#posMore")?.addEventListener("click", (e) => { e.preventDefault(); allAnswers(); });
     $("#posShowZero")?.addEventListener("click", (e) => { e.preventDefault(); $("#posAll").checked = true; $("#posAll").dispatchEvent(new Event("change")); });
     $("#posRes").querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () =>
       withBusy(b, () => addItem(res[+b.dataset.add], b.dataset.kind === "pack" ? 1 : 0, b.dataset.kind === "unit" ? 1 : 0))));      // a double press is one box
@@ -11450,7 +11463,7 @@ function drawPos(tabs) {
   };
   q.addEventListener("input", () => {
     clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
-    liveSeq++;                                                          // any suggestion still on its way is for other text
+    liveSeq++; few = FEW;                                               // any suggestion still on its way is for other text
     const v = q.value.trim();
     if (v.length < 2 || /^\d+$/.test(v)) {                             // digits: a barcode scanner's Enter follows
       $("#posRes").innerHTML = ""; delete q.dataset.searched; return;
@@ -12275,6 +12288,7 @@ function renderCart(findings = null) {
           ${l.problem ? `<span class="badge b-err refusal">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}${l.last_month ? `<span class="badge b-warn refusal" role="note">آخر شهر في صلاحيته: عرّف العميل</span>` : ""}</div>
           <div class="line-more" data-of="${l.line_no} · ${esc(upperEn(l.item.name_en || l.item.name_ar || ""))}">${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${PREFS.names === "both" && l.item.name_en && l.item.name_ar ? `<bdi class="strip-only">${esc(l.item.name_ar)}</bdi>` : ""}
+          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> <span>بسعر</span> <bdi>${money(p.price)}</bdi>`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
           ${l.item.sale_note ? `<span class="badge b-info strip-only">📝 ${esc(l.item.sale_note)}</span>` : ""}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"${boxesTitle(b.boxes, l.item)}><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi>${boxesOff(b.boxes)}</span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
