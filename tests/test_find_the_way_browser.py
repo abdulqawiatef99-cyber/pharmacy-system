@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.clock import local_today
 from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import run_node
@@ -68,6 +69,13 @@ const { chromium } = require('playwright');
     await new Promise((r) => setTimeout(r, 300));
     const h = document.querySelector('#rExpBox h2').getBoundingClientRect(); return h.top > 0 && h.bottom < innerHeight;
   });
+  // a report opened by its address: the discounts of this month, and the prices of today (the line of the first screen)
+  out.period = {};
+  for (const [k, word] of [['discounts', 'خصومات'], ['prices', 'أسعار اتغيرت']]) {
+    const asked = p.waitForRequest((r) => new RegExp(`/api/reports/owner/${k}\\?`).test(r.url())); await say(p, word); await p.keyboard.press('Enter');
+    const u = new URL((await asked).url()); await p.waitForSelector(`[data-or="${k}"].on`);
+    out.period[k] = [u.searchParams.get('from'), u.searchParams.get('to'), await p.evaluate(() => document.querySelector('#orRange [data-rp].on').dataset.rp)];
+  }
   await p.click('#navMore > summary'); await p.waitForSelector('#navMore[open] .menu');
   out.owner = await menu(p);
   await p.mouse.move(out.owner.left + 40, out.owner.top + 60); await p.evaluate(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 0); });
@@ -152,6 +160,8 @@ class TestFindingTheWay(APICase):
         self.assertEqual(out["short"], [])                              # three letters of a longer word are a medicine, not the flash disk
         self.assertEqual(out["expiry"][:2], ["#/reports/expiry", True], out["expiry"])     # the list itself, not the top of the page
         self.assertTrue(out["late"])
+        today = local_today()
+        self.assertEqual(out["period"], {"discounts": [today.replace(day=1).isoformat(), today.isoformat(), "month"], "prices": [today.isoformat(), today.isoformat(), "today"]})
 
         owner = out["owner"]
         self.assertEqual([n for n, _ in owner["groups"]], ["البيع", "الفلوس", "البضاعة", "الموردين", "الموظفين", "البرنامج"])
