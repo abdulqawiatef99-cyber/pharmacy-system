@@ -774,26 +774,47 @@ function takeCameraCode(code, format, onCode) {
   }
   return onCode(v) ?? true;                  // what the screen answers of it (the sale: a promise of the line), or that it was taken
 }
-// On a phone a table whose buttons, boxes or marks stand outside the glass is read as cards, each cell with the name of its
-// column (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift, the quantity of a return were beside the
-// screen and nothing said so). A table that fits stays a table, and the printed paper is never touched (app.css .cards).
+// On a phone a table wider than the glass is read as cards, each cell with the name of its column. What decides stood beside
+// the screen and nothing said so (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift), and a figure cut in the
+// middle was read as another one (24/12/2026: a day's cash of 55,151.59 read as 51.59). A table that fits stays a table, and
+// the printed paper is never touched (app.css .cards).
 const PHONE = matchMedia("(max-width: 700px)");
-const OWN_PHONE_SHAPE = ".cart, .cards, .phone-rows, .perms, .prSoldT, .lines table, .cnt-list table, table table";
+const OWN_PHONE_SHAPE = ".cart, .phone-rows, .perms, .prSoldT, .lines, .lines table, .cnt-list table, table table, table:has(thead select)";
+const CARD_NAME = ["الصنف", "الاسم", "المورد", "العميل", "الموظف"];      // what the card is about: its name has a line of its own
 function tableCards() {
   if (!PHONE.matches) return;
-  const name = (cells) => { for (const td of cells) { const th = td.closest("table").tHead.rows[0].cells[td.cellIndex];
-    if (td.colSpan === 1 && td.dataset.label === undefined) { const t = (th?.textContent || "").trim(); td.dataset.label = (I18N.on && trString(t)) || t; } } };
-  for (const t of app.querySelectorAll("table.cards")) name(t.querySelectorAll("tbody td:not([data-label])"));       // rows drawn since
+  const say = (words) => { const t = (words || "").trim(); return (I18N.on && trString(t)) || t; }, names = CARD_NAME.flatMap((w) => [w, say(w)]);
   for (const t of app.querySelectorAll("table")) {
-    if (t.matches(OWN_PHONE_SHAPE) || t.tHead?.rows.length !== 1 || [...t.tHead.rows[0].cells].some((c) => c.colSpan > 1)) continue;
-    const out = [...t.querySelectorAll("tbody :is(button, .btn, input, select, .badge)")].some((el) => {
-      const r = el.getBoundingClientRect(); return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1); });
-    if (out) { t.classList.add("cards"); name(t.querySelectorAll("tbody td")); }
+    if (!t.classList.contains("cards")) {
+      const out = () => [...t.querySelectorAll("tbody :is(button, .btn, input, select, .badge)")].some((el) => {
+        const r = el.getBoundingClientRect(); return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1); });
+      if (t.matches(OWN_PHONE_SHAPE) || (t.scrollWidth <= t.clientWidth + 1 && !out())) continue;
+      t.classList.add("cards");
+    }
+    if (!t.querySelector(":is(tbody, tfoot) > tr > :not([data-label])")) continue;       // no row was drawn since
+    const heads = [];                        // the head over each column, one over two columns counted twice
+    for (const th of t.tHead?.rows[t.tHead.rows.length - 1]?.cells || []) {
+      for (let i = +(th.dataset.span || th.colSpan); i > 0; i--) heads.push(th);
+      const all = th.querySelector(":scope > input[type=checkbox][aria-label]");
+      if (all) th.dataset.label = say(all.getAttribute("aria-label"));       // «اختر الكل» stays over the cards, with its words
+    }
+    const about = heads.findIndex((th, i) => i < 3 && names.includes(th.textContent.trim()));       // after a tick or a day at most
+    for (const row of t.querySelectorAll(":scope > :is(tbody, tfoot) > tr")) {
+      let at = 0;
+      for (const cell of row.cells) {
+        const here = at, span = +(cell.dataset.span || cell.colSpan);
+        at += span;
+        if (cell.dataset.label !== undefined) continue;
+        const name = cell.scope === "row" || (row.parentElement === t.tFoot ? here === 0 : here === about && span === 1);
+        if (name) cell.classList.add("card-name"); else if (cell.textContent.trim().length > 40) cell.classList.add("card-wide");
+        cell.dataset.label = name || span > 1 ? "" : say(heads[here]?.textContent.replace(/[▲▼]/g, ""));
+      }
+    }
   }
 }
 let cardsWait = 0;
 const cardsSoon = () => { if (PHONE.matches && !cardsWait) cardsWait = requestAnimationFrame(() => { cardsWait = 0; tableCards(); }); };
-new MutationObserver(cardsSoon).observe(app, { childList: true, subtree: true });
+new MutationObserver(cardsSoon).observe(app, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });      // a part that opens is looked at then
 PHONE.addEventListener("change", cardsSoon);
 const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-info search-hint">القسم: <bdi>${esc(h.section)}</bdi></p>`
@@ -848,6 +869,10 @@ document.addEventListener("invalid", (e) => {
   const shown = el.classList.contains("spHide") ? el.parentElement?.querySelector(".spIn") || el : el;
   shown.focus?.();
 }, true);
+
+// Enter in a form whose screen does not listen to it yet, its answer still on the way: the browser sent the form by itself, the program was opened again
+// and what was typed was gone (24/12/2026). No form of the program is ever sent by the browser; the ones of a box (method=dialog) only close it
+document.addEventListener("submit", (e) => { if (e.target.getAttribute("method") !== "dialog") e.preventDefault(); });
 
 // The one sentence a write says when the approval box it needed was left behind on another screen (approvalLeftScreen
 // below). It is a note, not a failure, so toast() keeps it yellow even when a screen's catch asks for a red one.
@@ -1318,6 +1343,14 @@ const STAND = {
 document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
 
 // One request per press: the button is off while its request runs (a double click or a second Enter does nothing).
+// A box belongs to the screen it was opened on, and leaves with it as «إلغاء». The phone's «back» took the sale away and left the price's box
+// standing over the first screen: «غيّر السعر» there changed an invoice he no longer saw, and a return confirmed there was never written (24/12/2026)
+function leavesWithScreen(d) {
+  const go = () => d.close("cancel");
+  window.addEventListener("hashchange", go);
+  d.addEventListener("close", () => window.removeEventListener("hashchange", go), { once: true });
+  return d;
+}
 async function withBusy(btn, fn) {
   if (btn?.disabled) return;
   if (btn) btn.disabled = true;
@@ -2639,10 +2672,16 @@ function gsScreens(q, again = false) {
     return gsNorm(ar).includes(n) || (!!en && en.toLowerCase().includes(n)); }).map((k) => row(k, SCREENS[k][0]));
   const places = SCREEN_PLACES().filter(([, , , right]) => ME.permissions.includes(right)).flatMap(([k, href, label]) => { const w = gsSaid(k, bare); return w != null ? [row(href, label, w)] : []; });
   const called = mine.filter((k) => !named.some((x) => x.href === `#/${k}`)).flatMap((k) => { const w = gsSaid(k, bare); return w != null ? [row(k, SCREENS[k][0], w)] : []; });
-  const found = [...named, ...places, ...called].slice(0, 6);
+  const found = Object.assign([...named, ...places, ...called].slice(0, 6), { unsure: again || !named.length });      // no screen has it in its own title
   // the keyboard left on the other language: the same keys are asked once more, and once only (a number is the same on both)
   return found.length || again || n.length < 3 ? found : gsScreens(spOtherLayout(q), true);
 }
+// Enter opens the first answer, so what he named stands before what only resembles it: a screen by its own title, a medicine, a customer or a supplier of
+// whom he typed the beginning of a word, on either keyboard. «gli» is a medicine's beginning and the keys of «لمه», inside «الرسائل والمهام»: that screen
+// opened; and «أمل عبد» opened a medicine that sounds like it, with three customers of that very name under it (24/12/2026).
+const gsNamed = (q, g, rows) => { if (g === "screens") return !rows.unsure;
+  const typed = [gsNorm(q), gsNorm(spOtherLayout(q))].filter(Boolean);
+  return ["items", "customers", "suppliers"].includes(g) && rows.some((r) => { const name = ` ${gsNorm(`${r.label || ""} ${r.sub || ""}`)}`; return typed.some((t) => name.includes(` ${t}`)); }); };
 function gsRows(g, rows) {
   const st = (x) => (x === "voided" || x === "cancelled" ? "ملغاة" : x === "draft" ? "مسودة" : "");
   return (rows || []).map((r) => ({
@@ -2663,6 +2702,8 @@ function gsDraw(q, loading) {
   if (!q.trim()) { gsClose(); return; }
   const groups = GS_GROUPS.map(([g, title]) => [g, title, g === "screens" ? gsScreens(q) : gsRows(g, GS.data[g])])
     .filter(([, , rows]) => rows.length);
+  GS.wait = loading && !groups.some(([g, , rows]) => gsNamed(q, g, rows));       // the names are not here yet: Enter asks for them before it opens such a screen
+  groups.sort(([a, , x], [b, , y]) => gsNamed(q, b, y) - gsNamed(q, a, x));
   box.innerHTML = groups.map(([g, title, rows]) => `<div class="gs-g" data-g="${g}"><div class="gs-h">${esc(title)}</div>
     ${rows.map((r) => `<a href="${esc(r.href)}" role="option"><b>${esc(r.label)}</b>${r.sub ? ` <span class="muted small">${esc(r.sub)}</span>` : ""}</a>`).join("")}</div>`).join("")
     || `<p class="muted small gs-none">${loading ? "بدوّر…" : "مفيش نتايج"}</p>`;
@@ -2723,7 +2764,7 @@ function gsMount() {
       e.preventDefault(); e.stopPropagation();
       const pick = () => { const a = document.querySelectorAll("#gsBox a")[GS.at]; if (a && !$("#gsBox").hidden) gsGo(a.getAttribute("href")); };
       // Enter before the answer came: ask now and open the first result
-      if (!document.querySelector("#gsBox a") && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
+      if ((!document.querySelector("#gsBox a") || (GS.wait && !GS.at)) && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
       else pick();
     }
   });
@@ -3836,6 +3877,15 @@ function bindQuickAdd() {
   });
   price.addEventListener("input", warnPrice);
   let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
+  // the answer Enter takes, marked ↵ as on the sale screen; ↑ and ↓ take it further, and none is marked among guesses. The arrows did nothing
+  // here: «ايبوب» ↓ Enter sold the 600 at the sale and wrote the 400 in the purchase (24/12/2026)
+  let at = -1;
+  const mark = (reveal = false) => $("#qaRes").querySelectorAll("[data-qa]").forEach((b, i) => {
+    b.parentElement.classList.toggle("on", i === at);
+    $(".enter", b)?.remove();
+    if (i === at) b.insertAdjacentHTML("beforeend", `<span class="enter"> ↵</span>`);
+    if (reveal && i === at) b.parentElement.scrollIntoView({ block: "nearest" });
+  });
   const resultLabel = (r) => `${r.code ? codeHtml(r) + " " : ""}${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
@@ -3846,6 +3896,8 @@ function bindQuickAdd() {
     if (request !== seq || !q.isConnected || v !== q.value.trim()) return;
     res = found.items;
     resultsFor = scan ? "" : v;
+    // one he named, never a guess (item.guess, app/sales/named.py): «voltaren» wrote another spray in the invoice
+    at = scan || /^\d+$/.test(v) ? -1 : res.findIndex((r) => !r.guess);
     const code = found.hint?.kind === "gs1" ? found.hint : null;
     const pickResult = (it) => {
       pick(it);
@@ -3866,13 +3918,14 @@ function bindQuickAdd() {
     } else if (res.length === 1 && (/^\d{6,}$/.test(v) || (/^\d{3,5}$/.test(v) && res[0].code === v))) {
       pick(res[0]);
       return;
-    } else if (select && res.length && !/^\d+$/.test(v)) {
-      pick(res[0]);
+    } else if (select && at >= 0 && res.filter((r) => !r.guess).length === 1) {      // of several he sees them first, as at the sale
+      pick(res[at]);
       return;
     }
-    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
+    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.length && res.every((r) => r.guess) ? '<p class="muted">اختر الصنف بالسهم ↓ أو بالماوس</p>' : "") + (res.map((r, i) => `<span class="row nowrap"><button type="button"
       class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
+    mark();
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
     .catch((err) => { if (current()) toast(err.message, true); });
@@ -3908,8 +3961,19 @@ function bindQuickAdd() {
     timer = setTimeout(() => runSearch(false), 250);
   });
   // a phone: the box he types a name in goes up under the bar, and its answers open right under it, over the keyboard
-  q.addEventListener("focus", () => { if (PHONE.matches) picker.scrollIntoView({ block: "start" }); });
+  q.addEventListener("focus", () => {
+    if (picker.dataset.refused) {                                // he leaves the refused line for another item: what was wrong does not follow him to it
+      delete picker.dataset.refused;
+      $("#qaErr", picker).textContent = "";
+      picker.querySelectorAll("[aria-invalid=true]").forEach((x) => { x.value = ""; x.removeAttribute("aria-invalid"); });
+    }
+    if (PHONE.matches) picker.scrollIntoView({ block: "start" });
+  });
   picker.addEventListener("purchase-scan", ({ detail }) => {
+    if (picker.dataset.refused) {                                // the line before it is not in the invoice yet: this scan would have wiped it
+      toast("لم تُضف هذه العلبة: السطر الذي قبلها ما زال مرفوضًا. صحّحه، أو اضغط على خانة الصنف لتتركه", true);
+      return;
+    }
     q.focus();
     q.value = detail;
     $("#qaQty").value = "1";
@@ -3917,13 +3981,18 @@ function bindQuickAdd() {
     runSearch(true, true);
   });
   q.addEventListener("keydown", (e) => {
+    const v = q.value.trim(), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && !item && res.length && $("[data-qa]", $("#qaRes"))) {
+      e.preventDefault();
+      if (resultsFor === v) { at = Math.min(res.length - 1, Math.max(0, at + step)); mark(true); }      // never an answer to other words
+      return;
+    }
     if (e.key !== "Enter") return;
     e.preventDefault();
     if (item) { entryFields()[0]?.focus(); return; }
     clearTimeout(timer);
-    const v = q.value.trim();
-    if (resultsFor === v && res.length && !/^\d+$/.test(v)) pick(res[0]);
-    else runSearch(true);
+    if (resultsFor !== v || !res.length || /^\d+$/.test(v) && at < 0) runSearch(true);
+    else if (at >= 0) pick(res[at]);
   });
   const openCard = (trigger) => {
     clearTimeout(timer); seq++;
@@ -3961,6 +4030,8 @@ function bindQuickAdd() {
     return missing.length > 0;
   };
   picker.addEventListener("input", (e) => {
+    if (picker.dataset.refused && !picker.querySelector("[aria-invalid=true]")) $("#qaErr", picker).textContent = "";      // it named no box: any correction answers it
+    delete picker.dataset.refused;
     if (e.target.getAttribute("aria-invalid") !== "true") return;
     const pair = { qaDisc: "#qaNet", qaNet: "#qaDisc" }[e.target.id];
     [e.target, pair && $(pair, picker)].forEach((x) => x?.removeAttribute("aria-invalid"));
@@ -4185,10 +4256,10 @@ function renderLine(l) {
       <div class="muted small" data-line-item-info>${esc(purchaseItemInfo(l.item))}</div>`;
   } else {
     const c = l.candidates || [];
-    match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" ${draft ? "" : "disabled"}>
+    match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" aria-label="الصنف الصحيح" ${draft ? "" : "disabled"}>
       <option value="">— اختر الصنف الصحيح —</option>
-      ${c.map((x) => `<option value="${esc(x.item_id)}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%)</option>`).join("")}
-    </select>` : `<span class="badge b-err">غير موجود</span>`}
+      ${c.map((x) => `<option value="${esc(x.item_id)}" data-near="${x.score}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%${x.reasons?.[0] === "barcode" ? "، بالباركود" : ""})</option>`).join("")}
+    </select>${draft ? ` <button type="button" class="btn small" data-link="${esc(l.id)}" ${c.some((x) => x.item_id === l.item_id) ? "" : "disabled"}>✓ هو ده</button>` : ""}` : `<span class="badge b-err">غير موجود</span>`}
     </div>`;
   }
   const warning = draft ? purchasePriceWarning(l.item?.public_price, moneyInput(l.public_price)) : "";
@@ -4606,11 +4677,36 @@ async function savePurchase(path, body, method, keepPicker) {
     // nobody answered: what he typed stays in its boxes, and the invoice itself says afterwards whether it had arrived
     if (FAR.includes(e.code)) { LINK.then.push(() => purchaseBack(path, body, method, keepPicker, current)); return; }
     PG_FOCUS = null;                       // a failed save keeps no pending move (review P2)
+    if (method === "POST" && /\/lines$/.test(path) && body.picked) {
+      if (e.code === "stale_version") {                    // changed on another device meanwhile: the invoice as it is now, and his line still in its boxes
+        const now = await api(`/api/purchases/${CUR.invoice.id}`).catch(() => null);
+        if (!current()) return;
+        if (now) { CUR = now; renderInvoice(true, true); }
+      }
+      lineRefused(e);
+      return;
+    }
     // review v2: a refused quantity stayed in the box while the stored value was the old one, and the panel then
     // said there was nothing to fix. Redraw from the stored invoice: the screen shows what is really saved.
     if (e.code === "stale_version") await viewInvoice(CUR.invoice.id);
     else renderInvoice(false);
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
+}
+
+// A line refused on its way into the invoice stays in its boxes as he typed it, the cursor in the wrong one, and it says which item is not in. The
+// boxes were emptied with a message that named nothing: his eyes were on the paper, he scanned the next box, and one line of two was in the invoice
+// (24/12/2026). The next scan waits for him too; pressing the item's box leaves the line.
+const QA_BOX = { qty: "qaQty", bonus_qty: "qaBonus", public_price: "qaPrice", discount_bp: "qaDisc", unit_net_price: "qaNet", distributor_margin: "qaMargin",
+  tax_amount: "qaTax", tax_included: "qaTaxMode", expiry_date: "qaExp", batch_no: "qaBatch" };
+function lineRefused(e) {
+  const picker = $("#qa");
+  if (!picker) return;
+  const box = $(`#${QA_BOX[e.details?.field || (/^public_price/.test(e.code) ? "public_price" : "")]}`, picker);
+  $("#qaErr", picker).textContent = `لم يُضف: ${$("#qaQ", picker).value}. ${e.message}`;
+  picker.dataset.refused = "1";
+  if (!box || box.disabled) return;
+  box.setAttribute("aria-invalid", "true");
+  box.focus();
 }
 
 // Is what he sent in the invoice as it stands now? A newer version alone does not say so: another device may have made it
@@ -4712,9 +4808,29 @@ app.addEventListener("change", async (e) => {
       : f === "invoice_date" ? dmySent(t)                       // its own ISO, or the text so the server answers him
         : f === "pay_amount" ? (t.value.trim() === "" ? null : exactPiasters(t.value) ?? t.value) : (t.value || null);
     await save(base, { changes: { [f]: v } });
-  } else if (t.dataset.pick && t.value) {
-    await save(`${base}/lines/${t.dataset.pick}`, { changes: { item_id: t.value } });
+  } else if (t.dataset.pick) {
+    const go = $(`[data-link="${t.dataset.pick}"]`);
+    if (go) { go.disabled = !t.value; if (go.dataset.armed) confirmInline(go); }
   }
+});
+
+// The item of a line read from a supplier's file is linked by «✓ هو ده» (or Enter in the list), and by nothing else. The list itself linked: the
+// right guess could not be taken from it, for choosing it again changes nothing, and one ↓ linked the medicine under it, for good (24/12/2026)
+async function linkGuess(go) {
+  const pick = $(`[data-pick="${go.dataset.link}"]`), chosen = pick?.selectedOptions[0], row = go.closest("tr").rowIndex;
+  if (!CUR || !pick.value || go.disabled || PG_SAVING) return;
+  if (+chosen.dataset.near < 0.8 && !confirmInline(go)) {
+    toast(`الصنف ده شبه الاسم المكتوب ${Math.round(chosen.dataset.near * 100)}% بس. لو هو نفس الصنف اضغط تاني، والبرنامج هيفتكره للمورد`, "warn");
+    return;
+  }
+  if (await save(`/api/purchases/${CUR.invoice.id}/lines/${go.dataset.link}`, { changes: { item_id: pick.value } }))
+    [...app.querySelectorAll("[data-link]")].find((b) => b.closest("tr").rowIndex > row && !b.disabled)?.focus();      // the next guess waits for the same press
+}
+app.addEventListener("click", (e) => { const go = e.target.closest?.("[data-link]"); if (go) linkGuess(go); });
+app.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !e.target.matches?.("select[data-pick]")) return;
+  e.preventDefault();
+  $(`[data-link="${e.target.dataset.pick}"]`)?.click();
 });
 
 // «ضريبة الأصناف» (design ب.3, owner 09/12/2026): each line's tax at ITS item's rate over the whole line's net,
@@ -5255,7 +5371,8 @@ function mountQuickPrice(root, c, after) {
 const packs = (q, it) => (it.pack_size > 1 ? fmtStock(q, it) : `${q} ${esc(unitName(it))}`);
 async function viewItem(id) {
   if (id === "new") return viewItemEdit(null);
-  const c = await api(`/api/items/${id}/card`), cats = await loadCats();
+  // asked for together and before the card is drawn: waited for in the middle, the reasons left every button and form under them deaf until they came
+  const [c, cats, R] = await Promise.all([api(`/api/items/${id}/card`), loadCats(), ME.permissions.includes("inventory.adjust") ? stockReasons() : null]);
   const low = c.min_stock && c.stock_qty != null && c.stock_qty <= c.min_stock;
   const maxM = Math.max(1, ...c.monthly.map((m) => m.qty));
   const today = isoDay(new Date()), soon = isoDay(new Date(Date.now() + 90 * 864e5));
@@ -5324,7 +5441,7 @@ async function viewItem(id) {
   document.querySelectorAll(".bars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
   if ($("#altBox")) altPanel(id, $("#altBox"));
   if ($("#adjForm")) {
-    const f = $("#adjForm"), R = await stockReasons();
+    const f = $("#adjForm");
     // review 14/12/2026 F6: units found on the shelf go on a lot with their date, typed here (increase, no lot chosen)
     const newLot = () => { const on = f.mode.value === "in" && !f.b.value; f.querySelectorAll("[data-adj-new]").forEach((x) => { x.hidden = !on; }); };
     const sync = () => { const up = f.mode.value === "in"; f.why.innerHTML = reasonOpts(R.adjust, up ? "found" : "expired", up); f.q.disabled = f.mode.value === "zero"; newLot(); };
@@ -6025,7 +6142,7 @@ function drawSitting(box, r, cats) {
   $("#sugBack")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
     try {
       const back = await api("/api/categories/suggest/undo", { method: "POST", body: { run: r.last.run } });
-      toast(`✓ رجع ${back.back} صنف مكانه${back.kept ? `، و${back.kept} اتنقلوا بعدها فاتسابوا` : ""}`); await again();
+      toast(`✓ رجع ${back.back} صنف مكانه${back.his ? `، و${back.his} اخترت قسمهم بإيدك فضلوا فيه` : ""}${back.kept ? `، و${back.kept} اتنقلوا بعدها فاتسابوا` : ""}`); await again();
     } catch (err) { toast(err.message, true); }
   }));
   box.querySelectorAll("[data-apply]").forEach((b) => b.addEventListener("click", async () => {
@@ -6044,12 +6161,12 @@ function drawSitting(box, r, cats) {
     const cell = tr.lastElementChild, was = cell.innerHTML, step = (n) => { if (tr.dataset.sold !== "0" && !tr.dataset.was) { filed += n; $("#sugSold").outerHTML = how(); } };
     tr.querySelectorAll("button, select").forEach((x) => { x.disabled = true; });
     try {
-      await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: to, sitting: true } });
+      await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: to, sitting: true, hand: true } });
       cell.innerHTML = `<span class="ok">✓ ${esc(name)}</span> <button type="button" class="btn small secondary" data-undo>رجّع</button>`;
       step(1);
       cell.querySelector("[data-undo]").addEventListener("click", async () => {
         try {
-          await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: tr.dataset.was || null, sitting: true } });
+          await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: tr.dataset.was || null, sitting: true, hand: true } });
           cell.innerHTML = was; step(-1); wire(tr);
         } catch (err) { toast(err.message, true); }
       });
@@ -6433,6 +6550,9 @@ async function viewCountSession(id, knownPage = null) {
   // from: the same screen is drawn again from that answer, never «حالة الجرد غير معروفة» with a list under it
   let firstPage = knownPage, readError = null;
   if (!firstPage) {
+    // what stands on the glass until this page answers is another screen's: a code scanned in the box of the count he left drew its item here, and the
+    // quantity was written in that count (QUALITY, 24/12/2026: a phone's late answers). It takes nothing more, and he sees it
+    for (const el of app.querySelectorAll("button, input, select, textarea")) el.disabled = true;
     try { firstPage = await api(`/api/counts/${id}/items?offset=0&limit=${COUNT_PAGE}`); }
     catch (err) { readError = err; }
     if (!current()) return;
@@ -6448,15 +6568,15 @@ async function viewCountSession(id, knownPage = null) {
     : `<p class="badge b-err">تعذر قراءة حالة الجرد: ${esc(readError?.message || "")}</p>
       <p><button class="btn secondary small" id="cntRetry" type="button">إعادة المحاولة</button></p>`;
   app.innerHTML = `
-  <section class="panel">
-    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
+  <section class="panel${entry ? " cnt-work" : ""}">
+    <div class="row between cnt-head"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
     <div id="cntSteps"></div>
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
-    <div class="row">
+    <div class="row cnt-scan">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window || globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>` : noEntryNote}
-    <div class="row between mt">
+    <div class="row between mt cnt-prog">
       <span id="cntProg" class="badge b-info" hidden></span>
       ${entry ? `<button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>` : ""}
     </div>
@@ -6505,13 +6625,14 @@ async function viewCountSession(id, knownPage = null) {
     $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
   };
   const chooseItem = (it) => {
+    if (!current()) return;                  // asked for on the count he left
     // review P2-3: no form on a closed count, and none while its state is unknown
     if (!entry) return toast(closed ? "الجرد مقفول: لا يوجد تسجيل فيه" : "حالة الجرد غير معروفة: اضغط «إعادة المحاولة»", true);
     foundMode = false;
     COUNT_ITEM = it;
     const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;   // ADR-021: same pair as a sale line
     $("#cntPick").innerHTML = "";
-    $("#cntItem").innerHTML = `<div class="panel"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
+    $("#cntItem").innerHTML = `<div class="panel cnt-form"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
       <div class="muted">${esc(it.strength_norm || "")} ${esc(it.dosage_form || "")} — العبوة ${it.pack_size} ${esc(unitName(it))} — موقع ${esc(it.location || "—")}</div>
       <div class="row mt">${mix
         ? `<label class="f">${esc(packName(it))} <input id="cntQtyP" type="number" min="0" step="1" inputmode="numeric"></label>
@@ -6643,16 +6764,29 @@ async function viewCountSession(id, knownPage = null) {
     return ps > 1 && !COUNT_ITEM?.is_service
       ? countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps) : typedWhole($("#cntQty").value);
   };
+  // an item he has counted before in the same place: the second number replaced the first with no word, nine boxes and then the three he found on another
+  // shelf were three (the testers' day, 24/12/2026). He says which it is, and each button says what the count will hold
+  const countedBefore = (had, qty) => new Promise((done) => {
+    const d = document.createElement("dialog"), it = COUNT_ITEM, say = (n) => `<b>${esc(fmtStock(n, it))}</b>`;
+    // the cursor stands on the name: a second Enter, or the scanner's, chooses nothing. A lot written with its batch is one line: only its number changes
+    d.innerHTML = `<form method="dialog" class="cnt-twice"><h2 tabindex="-1" autofocus>${bidi(upperEn(it.name_en || it.name_ar))}</h2>
+      <p><span>هذا الصنف جُرد من قبل في المكان نفسه:</span> ${say(had)}<br><span>كتبت الآن:</span> ${say(qty)}</p>
+      ${foundMode ? "" : `<button class="btn" value="add"><span>أضِفها، والمجموع:</span> ${say(had + qty)}</button>`}<button class="btn secondary" value="replace"><span>استبدلها، فيبقى:</span> ${say(qty)}</button><button class="btn secondary" value="">رجوع</button></form>`;
+    app.append(d);
+    const away = () => d.close("");
+    window.addEventListener("hashchange", away);
+    d.addEventListener("close", () => { window.removeEventListener("hashchange", away); d.remove(); done(d.returnValue); }, { once: true });
+    d.showModal();
+  });
   let saving = false;
   const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
     const qty = typedCount();
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
-    if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
-    saving = true;
-    const current = onThisScreen();       // the count in front of the cashier now: a POST answers after a move too
+    if (!current() || (saving && !recount && !confirmRepeat)) return;      // QA-29: a double click sends one entry
+    saving = true;                        // current(): this count is still the one in front of him, for a POST answers after a move too
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
-        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
+        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, ask_before_replace: !recount, confirm_repeat: confirmRepeat,
         reason, confirm_big_difference: confirmBig,
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
       // the entry is saved even if the cashier moved to another count meanwhile: the screen in front of him is
@@ -6667,7 +6801,13 @@ async function viewCountSession(id, knownPage = null) {
       // a failure that lands after the cashier left this count is not his to answer either: no question on another
       // count's screen, and no retry that would post this screen's item and quantity to the count he left
       if (!current() || !COUNT_ITEM) return;
-      if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
+      if (err.code === "counted_before") {
+        const says = await countedBefore(err.details.qty, qty);
+        if (!current() || !COUNT_ITEM || !says) return;
+        $("#cntAdd").checked = says === "add"; saving = false;
+        return await save(says === "replace", confirmRepeat, reason, confirmBig);
+      }
+      if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${fmtStock(err.details.qty, COUNT_ITEM) || err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
       // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
       // a counted figure above 10,000 needs a written reason, and one far from the system's needs a confirmation
@@ -6682,6 +6822,7 @@ async function viewCountSession(id, knownPage = null) {
     // a barcode (from the scanner or the camera) answers only with the item it is; a name typed by hand searches
     const scanOnly = /^\d{8,}$/.test(v) || /\(\d{2}\)/.test(v);
     const found = await findItems(v, 8, "", false, scanOnly), res = found.items;
+    if (!current()) return;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
     if (!res.length) return toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
       : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
@@ -8809,7 +8950,7 @@ function confirmReturnScreen(s, lines, q) {
         <button class="btn secondary" value="back">رجوع</button></div></form>`;
     document.body.append(d);
     d.addEventListener("close", () => { const ok = d.returnValue === "ok"; d.remove(); resolve(ok); }, { once: true });
-    d.showModal();
+    leavesWithScreen(d).showModal();
   });
 }
 // what the cashier confirmed, without the preview's temporary return ids: the same body on a retry keeps the same
@@ -8840,7 +8981,6 @@ async function viewExchange() {
     <div id="exList" class="mt"></div></section><div id="exSale"></div>`;
   $("#exF").q.focus();
   let sale = null, draft = null, findings = [];
-  CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);   // card devices (Codex P2 on #396)
   const H = (t) => `<span class="muted small">${t}</span>`;
   // what comes back of each line, in units: boxes and strips are typed apart, each beside its own word (a strip was returned as a box)
   const typedBack = () => {
@@ -8893,6 +9033,7 @@ async function viewExchange() {
     try {
       one = (await api(`/api/returns/find?q=${encodeURIComponent($("#exF").q.value)}`)).sales.find((x) => x.id === id);
       full = await api(`/api/sales/${id}`);
+      CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);   // card devices (Codex P2 on #396). Asked for here: the search listens from the first moment
     } catch (e) { if (shown === id) shown = null; throw e; }
     if (shown !== id) return;                   // another one was pressed since
     sale = one;
@@ -11774,7 +11915,7 @@ async function posBranchStock(l) {
   d.innerHTML = `<form method="dialog"><h2>${esc(itemText(r.item))}</h2><table><tbody>${r.branches.map((b) => `<tr><td>${esc(b.name)}${b.here ? " (هنا)" : ""}</td>
     <td class="num"><b>${esc(fmtStock(b.qty, { pack_size: r.item.pack_size }))}</b></td></tr>`).join("")}</tbody></table>
     <p class="muted small">كل أجهزة الفرع بتشوف نفس الرصيد.</p><button class="btn">تمام</button></form>`;
-  document.body.appendChild(d); d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); }); d.showModal();
+  document.body.appendChild(d); d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); }); leavesWithScreen(d).showModal();
 }
 document.addEventListener("keydown", async (e) => {
   if (!location.hash.startsWith("#/pos") || dialogOpen()) return;
@@ -11866,7 +12007,7 @@ function drawerDialog() {
     try { await api("/api/print/drawer", { method: "POST", body }); toast("✓ أُرسل أمر فتح الدرج للطابعة"); }
     catch (er) { toast(er.message, true); }
   });
-  d.showModal();
+  leavesWithScreen(d).showModal();
   f.reason.focus();
 }
 
@@ -11895,7 +12036,7 @@ function qtyDialog(it, qty = 0, title = "الكمية", avail = null) {
       if (!mix) out = { qty: q, packs: 0, units: q };
     });
     d.addEventListener("close", () => { d.remove(); done(out); $("#posQ")?.focus(); });
-    d.showModal();
+    leavesWithScreen(d).showModal();
     (mix ? f.p : f.u).select();
   });
 }
@@ -12123,7 +12264,7 @@ function lotDialog(item, lots, why = "") {
       rows[(Math.max(0, rows.indexOf(document.activeElement)) + step + rows.length) % rows.length].focus();
     });
     d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); done(out); });
-    d.showModal();
+    leavesWithScreen(d).showModal();
     rows[Math.max(0, lots.findIndex((b) => b.chosen))].focus();
   });
 }
@@ -12188,7 +12329,7 @@ function priceDialog(l) {
     if (now) posInvoiceCard(now);
   });
   d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); });
-  d.showModal();
+  leavesWithScreen(d).showModal();
   f.p.focus(); f.p.select();
 }
 // what became of the lot a line is tied to, when it can no longer be sold from it
@@ -12323,6 +12464,7 @@ function regAlert(notes) {
 }
 
 function renderCart(findings = null) {
+  if (!$("#posCart")) return;                   // an answer that came after he left the screen: it is drawn when he is back
   const s = SALE, canDisc = ME.max_discount_bp > 0 || ME.role === "owner";
   const restoreTyped = keepTypedQty();
   const restoreLines = keepInvoiceScroll("#posCart .invoice-lines");
@@ -12602,6 +12744,7 @@ function renderSale() {
 }
 
 function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
+  if (!$("#posSide")) return;
   // a customer marked «آجل فقط»: his invoice is credit by itself; another method only after a written reason
   // (Object.assign goes through POS's setters, so the open invoice's own entry changes, as with the lines it replaced)
   if (SALE?.customer?.credit_only && !posPay().why && (POS.split || POS.method !== "credit")) Object.assign(POS, { split: false, parts: [], method: "credit", channel: null });
@@ -12946,7 +13089,8 @@ function newCustomerDialog() {
     } catch (er) { err.hidden = false; err.textContent = `✕ ${er.message}`; ok.disabled = false; }
   });
   d.addEventListener("cancel", (ev) => { ev.preventDefault(); if (!ok.disabled) done(); });
-  d.showModal();
+  d.addEventListener("close", () => d.remove());
+  leavesWithScreen(d).showModal();
   (isPhone || !typed ? nameIn : phoneIn).focus();
 }
 
@@ -14639,7 +14783,7 @@ async function viewSupplier(id) {
     <label class="chk"><input type="checkbox" name="chq"> بشيك</label>
     <label class="f">رقم الشيك / التحويل <input name="r" placeholder="مطلوب للشيك"></label>
     <label class="f grow">ملاحظة <input name="n"></label></div>
-    <p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
+    <p id="supPayLeft" aria-live="polite"></p><p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
   ${a.balance != null ? `<section class="panel" id="ssRep"><div class="row between"><h2>كشف حساب لفترة (للتقفيل مع المورد)</h2>${reportTools("sst")}</div>${rangeBar("ssRange", "last")}<div id="ssBox"></div></section>` : ""}
   <div class="grid2">
     <section class="panel"><h2>الفواتير</h2><table><thead><tr><th>الرقم</th><th>التاريخ</th><th>الحالة</th><th>الإجمالي</th></tr></thead><tbody>
@@ -14650,14 +14794,19 @@ async function viewSupplier(id) {
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td><td>${esc(l.by_name || "")}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا توجد حركات</td></tr>`}</tbody></table></section>` : ""}
   </div>`;
   document.querySelectorAll("[data-inv]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/purchases/${tr.dataset.inv}`; }));
-  const sp = $("#supPay");
+  const sp = $("#supPay"), owed = a.balance == null ? null : Math.max(0, a.balance);
+  // the sum with its commas and what it leaves him, said as it is typed: 50,000 for 5,000 is seen before it is recorded
+  const say = (paid, off) => { $("#supPayLeft").innerHTML = !paid ? "" : `<b>ستدفع الآن ${money(paid)} ج</b>${owed == null ? "" : ` · المستحق له ${money(owed)} ج · ${off > owed ? `الدفعة أكبر منه بـ ${money(off - owed)} ج` : `الباقي له بعد الدفعة ${money(owed - off)} ج`}`}`; };
   const hint = () => {
     const pct = sp.dm.value === "pct", a = toPiasters(sp.a.value) || 0, d = sp.d.value;
     $("#supDisc").hidden = !sp.dm.value;
     $("#supDiscL").textContent = pct ? "النسبة %" : "الخصم (ج)";
-    if (!sp.dm.value || !a || !d) { $("#supPayHint").textContent = ""; return; }
+    say(a, a);
+    $("#supPayHint").textContent = "";
+    if (!sp.dm.value || !a || !d) return;
     const disc = pct ? discountOf(a, toBp(d)) : toPiasters(d);
     const [paid, off] = pct ? [a - disc, a] : [a, a + disc];
+    say(paid, off);
     $("#supPayHint").textContent = `المدفوع: ${money(paid)} ج · الخصم: ${money(disc)} ج · يقل من حساب المورد: ${money(off)} ج`;
   };
   sp?.querySelectorAll("input, select").forEach((x) => x.addEventListener("input", hint));
@@ -14673,10 +14822,15 @@ async function viewSupplier(id) {
     // percent: the amount typed is what is cleared from the supplier's balance; the program works out the discount
     if (f.dm.value === "pct") Object.assign(body, { settle: toPiasters(f.a.value), discount_bp: toBp(f.d.value) || 0 });
     else Object.assign(body, { amount: toPiasters(f.a.value), discount: f.dm.value === "amt" ? toPiasters(f.d.value) || 0 : 0 });
-    await withBusy(f.querySelector("button:not([type=button])"), async () => {
-      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body });
+    await withBusy(f.querySelector("button:not([type=button])"), async function send(more = {}) {
+      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body: { ...body, ...more } });
         toast(r.discount ? `✓ اتدفع: ${money(r.paid)} ج · الخصم: ${money(r.discount)} ج` : "✓ تم تسجيل الدفعة"); viewSupplier(id); }
-      catch (err) { toast(err.message, true); }
+      catch (err) {
+        if (err.code !== "payment_twice") return toast(err.message, true);
+        const why = (prompt(`${err.message}:`) || "").trim();          // the same sum within a day: another payment only when he says why
+        if (!why) return toast("لم تُسجّل الدفعة مرة ثانية", true);
+        await send({ second_of: err.details.payment_id, second_why: why });
+      }
     });
   });
   if (a.balance == null) return;
@@ -14707,12 +14861,14 @@ async function viewSupplier(id) {
 // A proposal is only shown: the return sends a value only when the person typed it, and the server prices the
 // others at this supplier's own purchase price. A failed ask clears the old figure instead of keeping it.
 const SR = { gen: 0, busy: false };
+// The page asks these two by itself, so neither ever opens the approval box: whoever has no right to the price met the owner's PIN box
+// at every item, with the cursor in it, and the number of boxes he typed went in as the PIN (24/12/2026).
 async function srPropose(l, supplier) {
   if (l.typed) return;                                       // a typed value is the person's, never replaced
   const gen = SR.gen, ask = (l.ask = (l.ask || 0) + 1);
   let v = null;
   try {
-    v = (await api(`/api/supplier-returns/suggest?item=${l.item.id}&batch=${l.batch_id || ""}&supplier=${encodeURIComponent(supplier || "")}`)).unit_value;
+    v = (await api(`/api/supplier-returns/suggest?item=${l.item.id}&batch=${l.batch_id || ""}&supplier=${encodeURIComponent(supplier || "")}`, { quiet403: true })).unit_value;
   } catch { /* unknown here: the server prices it */ }
   if (gen === SR.gen && ask === l.ask && !l.typed) l.unit_value = v;   // typed meanwhile: the person's value stays
 }
@@ -14729,7 +14885,7 @@ async function srCap(l) {
   l.cap = null; l.capSup = null;                               // nothing of the old supplier or batch is read meanwhile
   let cap = null;
   try {
-    cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(batch)}`);
+    cap = await api(`/api/supplier-returns/cap?supplier=${encodeURIComponent(sup)}&item=${encodeURIComponent(l.item.id)}&batch=${encodeURIComponent(batch)}`, { quiet403: true });
   } catch { cap = null; }
   if (gen !== SR.gen || ask !== l.capAsk || $("#srSup")?.value !== sup || (l.batch_id || "") !== batch) return;
   l.cap = cap; l.capSup = cap ? sup : null;
@@ -14930,6 +15086,7 @@ async function viewSupplierReturns(arg) {
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
       const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
       if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
+      SR.busy = true;                                              // one press is one return, however long its answer takes
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,
@@ -14939,8 +15096,13 @@ async function viewSupplierReturns(arg) {
             ...(l.zero_reason && !l.box_value ? { zero_reason: l.zero_reason } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
-        location.hash = "#/supplier-returns";
+        // the empty form, with this return first in the list under it. The address is this screen's own, so going to it drew nothing: the
+        // lines stayed with the button under the cursor, and Enter four seconds later wrote the same return again (24/12/2026)
+        if (location.hash !== "#/supplier-returns") { location.hash = "#/supplier-returns"; return; }
+        await viewSupplierReturns();
+        $("#srNew input")?.focus();                                 // the next return begins with its supplier
       } catch (err) {
+        SR.busy = false;
         const at = lines[err.details?.line];                        // by its place: one item and lot may stand on two lines
         if (at && err.code === "zero_reason_required") {           // bought, and typed 0: why does it go back for nothing
           const why = (prompt(err.message) || "").trim();
@@ -16400,7 +16562,7 @@ function firstCards(h, diff) {
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
-  cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
+  supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
