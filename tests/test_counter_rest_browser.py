@@ -71,6 +71,13 @@ class TestWords(Counter):
                 r = search.search(self.db, self.ctx, q, 8, scan=scan)
                 self.assertEqual([i["id"] for i in r["items"]], [self.zan], (q, scan))
 
+    def test_an_arabic_name_typed_with_the_keyboard_on_english(self):
+        for en, ar in (("Concorix 5 Tab", "كونكوريكس 5 اقراص"), ("Kavolin 10 Tab", "كافولين 10 اقراص"), ("K V Jelly", "كي في جيل"), ("Depalix, 200 Tab", "ديباليكس 200")):
+            catalog.create_item(self.db, self.ctx, {"name_en": en, "name_ar": ar, "pack_size": 1, "public_price": 1000})
+        first = lambda q: search.search(self.db, self.ctx, q, 8)["items"][0]["name_en"]      # noqa: E731
+        self.assertEqual(first(";,k;,v"), "Concorix 5 Tab")                 # «كونكور»: it gave the names that hold a k and a v
+        self.assertEqual((first("k v"), first("depalix, 200"), first("concorix")), ("K V Jelly", "Depalix, 200 Tab", "Concorix 5 Tab"))
+
     def test_the_refusal_names_what_ran_out(self):
         items = [self.zan, self.stock("Vexal Syrup", 1), self.stock("Qorin Cream", 1)]
         a, b = self.s.create(self.ctx), self.s.create(self.ctx)

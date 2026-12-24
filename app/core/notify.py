@@ -11,6 +11,9 @@ from .permissions import Context
 SEVERITIES = ("info", "warning", "error")
 
 
+BODY = 500              # the letters a notice holds; what is over is cut
+
+
 def emit(db: Database, ctx: Context, kind: str, severity: str, title: str, body: str | None = None,
          entity_type: str | None = None, entity_id: str | None = None) -> str:
     if severity not in SEVERITIES:
@@ -18,7 +21,7 @@ def emit(db: Database, ctx: Context, kind: str, severity: str, title: str, body:
     nid = new_id()
     db.execute("INSERT INTO notifications (id, org_id, branch_id, kind, severity, title, body, entity_type,"
                " entity_id, actor_id, approver_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-               (nid, ctx.org_id, ctx.branch_id, kind, severity, title[:200], (body or "")[:500] or None,
+               (nid, ctx.org_id, ctx.branch_id, kind, severity, title[:200], (body or "")[:BODY] or None,
                 entity_type, entity_id, ctx.user_id, ctx.approver_id))
     return nid
 

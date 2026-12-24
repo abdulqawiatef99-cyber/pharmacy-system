@@ -214,7 +214,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/expired-request/", "/expired-register", "/early-request", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -573,7 +573,6 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..core import phone_link
     phone = phone_link.PhoneLink()                # the square code that opens the program on a phone
     accounts.sync_system_roles(db)
-    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -583,6 +582,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..catalog import card as item_card
     item_card.ensure_default_categories(db)
     from ..sales import channels as pay_channels
+    from ..sales.named import Typed
     pay_channels.ensure_defaults(db)
     from ..finance import expenses as fin
     fin.ensure_defaults(db)
@@ -852,12 +852,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
         """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
         summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
-        payload = None
-        if not reads and req.headers.get("content-type", "").partition(";")[0].lower() == "application/json":
-            try:
-                payload = json.loads(await _read_body(req))
-            except (ValueError, UnicodeError):
-                pass
+        try:
+            payload = None if reads else await body(req)          # read as the action itself reads it, whatever it is called
+        except DomainError:                                       # a file, or no request at all
+            payload = None
         if isinstance(payload, dict):
             for field in ("amount", "public_price", "qty", "version"):
                 if type(payload.get(field)) is int:
@@ -2054,6 +2052,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(await run_in_threadpool(eb.set_enabled, db, ctx, b.get("enabled")))
         ctx.require(eb.PERMISSION)
         return J({"enabled": eb.enabled(db, ctx.org_id)})
+
+    @handler
+    async def expired_returns_api(req):
+        """Decision 715 of 2026: the expired go back to the supplier. The whole screen (GET), what is put apart (POST), the switch (PUT)."""
+        from ..procurement import expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "GET":
+            return J({"early": await off_loop(er.early, db, ctx)} if req.query_params.get("early") == "1" else await off_loop(er.board, db, ctx))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if req.method == "PUT":
+            return J(await run_in_threadpool(er.set_enabled, db, ctx, b.get("enabled")))
+        return J(await run_in_threadpool(er.set_aside, db, ctx, b.get("lines")))
+
+    @handler
+    async def expired_returns_undo(req):
+        from ..procurement import expired_returns as er
+        return J(await run_in_threadpool(er.undo, db, await run_in_threadpool(ctx_of, req), req.path_params["id"]))
+
+    @handler
+    async def expired_request_api(req):
+        """One request to one supplier: made, cancelled, or closed by his receipt."""
+        from ..procurement import expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        rid, action = req.path_params.get("id"), req.path_params.get("action")
+        if not rid:
+            return J(await run_in_threadpool(er.ask, db, ctx, b.get("supplier_id"), b.get("rows"), b.get("requested_on")))
+        if action == "cancel":
+            return J(await run_in_threadpool(er.cancel, db, ctx, rid))
+        if action == "received":
+            return J(await run_in_threadpool(er.received, db, ctx, rid, b.get("received_on"), b.get("receipt_no"), b.get("lines")))
+        raise NotFound(msg("backup.bad_action"))
+
+    @handler
+    async def expired_request_page(req):
+        """A4: the request to the supplier, and the notice to the Authority's branch on a sheet of its own; or the letter to a supplier
+        whose days have passed (?late=1)."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = ctx_of(req)
+        org, q = expired_papers.pharmacy(db, ctx.org_id), er.paper(db, ctx, req.path_params["id"])
+        late = req.query_params.get("late") == "1" and q["days_left"] < 0 and not q["closed"]
+        page = expired_papers.reminder_page(org, q, local_today().isoformat()) if late else expired_papers.request_page(org, q)
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def early_request_page(req):
+        """A4: what will not sell before its date, asked of the supplier it came from while it is still good."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        rows = await off_loop(er.early_of, db, ctx, req.query_params.get("supplier", ""))
+        page = expired_papers.early_page(expired_papers.pharmacy(db, ctx.org_id), rows[0]["supplier"], rows, local_today().isoformat())
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def expired_register_page(req):
+        from ..procurement import expired_papers, expired_returns as er
+        ctx, qp = ctx_of(req), req.query_params
+        a, b = qp.get("from", ""), qp.get("to", "")
+        return Response(expired_papers.register_page(expired_papers.pharmacy(db, ctx.org_id), er.register(db, ctx, a, b), a, b), media_type="text/html; charset=utf-8")
 
     @handler
     async def batch_expiry_correct(req):
@@ -3371,26 +3434,33 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock, gone = 0, None
+        if stock_first:
+            typed = Typed(query.get("q", ""), res["hint"])
+            named = {r["id"]: 1 if query.get("scan") == "1" else typed.rank(r) for r in rows}      # a code off a barcode is that item, whatever its name
+            for r in rows:
+                r["guess"] = not named[r["id"]]            # Enter never takes it by itself
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
-            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # What he typed names an item that has nothing left to sell, better than any that has: «cetirizine» with only
             # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
             # named is sent beside the answers, and the screen marks none of them for Enter.
-            typed = normalize_text(query.get("q", ""))
-            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
-            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
-                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
+            if query.get("meta") == "1" and len(typed.code) >= 3:
+                # alone too, where the finished ones are left out: its last price and «ناقص» without another press
+                most, some = max((named[r["id"]] for r in rows if has(r)), default=0), any(map(has, rows))
+                gone = max((r for r in rows if named[r["id"]] > most and (only_stock or r["expired_qty"] or some)),
+                           key=lambda r: named[r["id"]], default=None)
                 rows = [r for r in rows if r is not gone]
-            rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
+            rows = sorted(rows, key=lambda r: (not has(r), -named[r["id"]]))       # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
         rows = rows[:limit]
+        told = [*rows, gone] if gone else rows
         if query.get("sale"):
-            Sales(db).quote_items(ctx, query["sale"], rows)
+            Sales(db).quote_items(ctx, query["sale"], told)
         # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
         if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
-            add_last_prices(db, ctx.org_id, rows, store)
+            add_last_prices(db, ctx.org_id, told, store)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
@@ -6208,6 +6278,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/expired-returns", expired_returns_api, methods=["GET", "POST", "PUT"]),
+        Route("/api/expired-returns/{id}/undo", expired_returns_undo, methods=["POST"]),
+        Route("/api/expired-requests", expired_request_api, methods=["POST"]),
+        Route("/api/expired-requests/{id}/{action}", expired_request_api, methods=["POST"]),
+        Route("/expired-request/{id}", expired_request_page),
+        Route("/expired-register", expired_register_page),
+        Route("/early-request", early_request_page),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
         Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),
