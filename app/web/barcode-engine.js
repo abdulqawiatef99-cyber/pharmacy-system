@@ -214,13 +214,15 @@ function plausible(raw, format = "") {
 // camera, and closes it when this stop() is called. Nothing here keeps trying for ever: with no code by
 // timeoutMs the reader stops and says so, so a camera that cannot see the code never freezes the screen.
 //   many: one box after another without stopping. A box held before the camera is one box however long it is held: its
-//   code is taken again only after the camera has been without it for againMs. The time limit starts again at each code.
+//   code is taken again only after the camera has been without it for againMs. A box that stood beside it (on the counter
+//   behind, when the hand shakes) waits too: it is taken when the one before it has been away that long and it is the one
+//   in the middle. The time limit starts again at each code.
 //   held: the code read just before this reading began: the same box, still before the camera, is not a new one.
 //   part: () => {x, y, w, h}, what the person sees of the picture.
 async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, formats = FORMATS, everyMs = 150,
   many = false, againMs = 1200, held = null, part } = {}) {
   let stopped = false, timer = null, deadline = null;
-  const seen = new Map();                                // the boxes in sight, and when each was seen last
+  const seen = new Map(), beside = new Set();            // the boxes handed over, and when each was seen last; those that only stood beside one
   if (held) seen.set(boxOf(held), Date.now());
   const stop = () => {
     if (stopped) return;
@@ -243,8 +245,11 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
       if (codes.length) {
         // the box nearest the middle; of its two codes the square one, which knows the expiry and the batch too
         const mine = boxOf(codes[0].raw), code = codes.find((c) => c.format === "data_matrix" && boxOf(c.raw) === mine) || codes[0];
-        const now = Date.now(), again = many && now - (seen.get(mine) ?? -Infinity) < againMs;
-        for (const c of codes) seen.set(boxOf(c.raw), now);     // a second box in the picture is not a new one when the hand shakes
+        const now = Date.now(), here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
+        const again = many && (here(mine) || (beside.has(mine) && [...seen.keys()].some(here)));
+        for (const box of new Set(codes.map((c) => boxOf(c.raw)))) {
+          if (here(box) || (box === mine && !again)) { seen.set(box, now); beside.delete(box); } else { seen.delete(box); beside.add(box); }
+        }
         if (!again) {
           if (many) limit(); else stop();
           try { navigator.vibrate?.(30); } catch { /* a phone that does not vibrate still reads the code */ }
