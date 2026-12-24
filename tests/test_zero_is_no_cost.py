@@ -9,6 +9,7 @@ Three items each time: one with an empty cost, one at 0.00, one bought at 30.00;
 """
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal
@@ -17,7 +18,7 @@ from unittest.mock import patch
 from app.catalog import service as cat
 from app.core import audit
 from app.finance import expenses
-from app.inventory import adjust, expired_bulk, service as inv
+from app.inventory import adjust, expired_bulk, layers, service as inv
 from app.inventory.counting import Counting
 from app.reports import deadstock_program, first_screen, invoices, owner, sales_split
 from app.reports.service import stock_report
@@ -138,6 +139,30 @@ class TestTheShelfByHand(ThreeItems):
         c.approve(self.ctx, sid, zero_uncounted=True, zero_reason="lost", reason="مش على الرف خالص", uncounted_item_ids=[i for i, _ in items],
                   uncounted_confirmation=v["uncounted_confirmation"])
         self.assertIn("60.00 ج بالتكلفة للسطور اللي ليها تكلفة، ومش شامل 2 بدون تكلفة مسجلة", self.notices()[-1])
+
+    def test_a_lot_at_nothing_beside_a_dear_one_with_the_cost_of_each_box_open(self):
+        """The item has a mean and these boxes have none: the count's list says what its approval writes, and a loss by hand is not silent."""
+        self.assertEqual(layers.choose(self.db, self.ctx, True)["state"], "kept")
+        with self.db.transaction():
+            self.db.execute("UPDATE org_settings SET value=? WHERE org_id=? AND key=?",
+                            (json.dumps({"from": local_today().replace(day=1).isoformat()}), self.ctx.org_id, layers.KEY))
+        i, lot = self.shelf("beside")[1]
+        with self.db.transaction():
+            dear = inv.get_or_create_batch(self.db, self.ctx, i, "DEAR", (local_today() + timedelta(days=600)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=i, qty_delta=2, batch_id=dear, movement_type="purchase", unit_cost=Decimal(40))
+        self.assertEqual(adjust.avg_cost(self.db, self.ctx.org_id, self.ctx.branch_id, i), Decimal(20))
+        c = Counting(self.db)
+        sid = c.create(self.ctx, title="جرد تجربة", scope="items", item_ids=[i])
+        c.record(self.ctx, sid, item_id=i, qty=1, batch_id=lot)
+        c.record(self.ctx, sid, item_id=i, qty=1, batch_id=dear)
+        v = c.variances(self.ctx, sid)
+        self.assertEqual(([r["value"] for r in v["lines"]], v["summary"]["uncosted_lines"]), (["-40.00", None], 1))
+        c.approve(self.ctx, sid, shortage_reason="lost")
+        r = adjust.loss_report(self.db, self.ctx, self.day, self.day)
+        self.assertEqual((r["total"], r["groups"][0]["unknown_cost"]), (-4000, 1))
+        self.assertIn("40.00 ج بالتكلفة للسطور اللي ليها تكلفة، ومش شامل 1 بدون تكلفة مسجلة", self.notices()[-1])
+        adjust.adjust(self.db, self.ctx, i, qty_delta=-1, batch_id=lot, reason="damaged")
+        self.assertIn("(بدون تكلفة مسجلة)", self.notices()[-1])
 
     def test_the_expired_written_off_together(self):
         lots = [lot for _, lot in self.shelf("expired", expiry=local_today() - timedelta(days=40))]

@@ -263,7 +263,7 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         if expired:
             notify.emit(db, ctx, "expired_stock_accepted", "warning",
                         f"زيادة رصيد على تشغيلة منتهية: {name} ({day_read(held["expiry_date"])})", note, "batch", batch_id)
-        if inv.no_cost(known_cost):              # a recorded 0.00 is said as no cost, by the notices below too
+        if inv.no_cost(known_cost) or not value and layers.on(db, ctx.org_id):       # 0.00, the item's or these very boxes' (ADR-032), is no cost
             known_cost = None
         if value < 0 or known_cost is None:
             worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
