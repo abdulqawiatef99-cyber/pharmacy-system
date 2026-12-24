@@ -1660,6 +1660,7 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
 .slQty { width: 5em; min-width: 0; }
 #slReview { scroll-margin-top: 130px; }
+#rExpBox, #erBody h2 { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
 
 /* «عرض التصريف»: number boxes that fit a phone */
 .clQty, .clNum { width: 6em; min-width: 0; }

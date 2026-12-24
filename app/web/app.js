@@ -1781,12 +1781,35 @@ async function screenEnter(hash) {
 // the quick-add boxes of a purchase invoice, in the order they sit on the screen
 const QA_FIELDS = ["qaQty", "qaExp", "qaDisc", "qaNet", "qaBonus", "qaBatch", "qaPrice", "qaMargin", "qaTax", "qaTaxMode"];
 
+// a new place opens at its top, and «back» or «forward» at the place he left in the one it brings (the owner's day, 23/12/2026: from the foot of the
+// bell an invoice opened at its foot, on «إلغاء الفاتورة»). The browser puts the place back before the list is drawn, on a page still
+// too short for it, so it is put again when the list has grown. What a screen remembers of itself is put back after this.
+const SPOTS = new Map();           // the history's own key of a place -> how far down he was
+let TRAVERSE = false, SPOT = 0;
+window.navigation?.addEventListener?.("navigate", (e) => {
+  SPOTS.set(window.navigation.currentEntry?.key, Math.round(scrollY));
+  TRAVERSE = e.navigationType === "traverse";
+  SPOT = (TRAVERSE && SPOTS.get(e.destination?.key)) || 0;
+});
+function openAtPlace() {
+  if (!window.navigation || navigation === 1) return;
+  const y = SPOT, mine = navigation, stop = () => { o.disconnect(); clearTimeout(late); for (const k of ["wheel", "touchstart", "keydown"]) removeEventListener(k, stop, true); };
+  const o = new MutationObserver(() => {
+    if (mine !== navigation) return stop();
+    if (y && document.documentElement.scrollHeight < y + innerHeight) return;          // the list is still coming
+    stop(); window.scrollTo(0, y);
+  });
+  const late = setTimeout(stop, 4000);
+  o.observe(app, { childList: true, subtree: !!y });
+  for (const k of ["wheel", "touchstart", "keydown"]) addEventListener(k, stop, { capture: true, passive: true });      // his own hand on the page comes first
+}
 async function route() {
   if (TAB_BLOCKED) return;                     // a blocked tab on a pharmacy PC (owner 04/12): no screen behind it
   // opened again from its icon, with no address: the screen he left on this phone up to two hours ago
   const stood = !navigation && !location.hash ? STAND.last(2) : null;
   if (stood) history.replaceState(null, "", stood.hash);
   navigation++;
+  openAtPlace();
   LINK.page = "";
   routeRan();
   const hash = routeHash(), current = onThisScreen();
@@ -2786,9 +2809,11 @@ window.addEventListener("mousedown", (e) => { if (e.button === 1 && QUIET.links.
 window.addEventListener("hashchange", () => { const m = $("#navMore"); if (m) m.open = false; });
 document.addEventListener("click", (e) => { const m = $("#navMore"); if (m?.open && !m.contains(e.target)) m.open = false; });
 $("#fbBtn")?.addEventListener("click", (e) => { e.preventDefault(); openFeedback(); });
+// a line of the first screen or of the bell that speaks of the expiry opens its list, not the top of the reports
+document.addEventListener("click", (e) => { if (e.target?.closest?.("[data-to-expiry]")) WANT_EXPIRY = true; });
 // the near-expiry strip is a link to the expiry list; already on the reports screen it just goes down to the list
 $("#alertBar")?.addEventListener("click", (e) => {
-  if (location.hash === "#/reports") { e.preventDefault(); $("#rExpBox")?.scrollIntoView({ block: "center" }); return; }
+  if (location.hash === "#/reports") { e.preventDefault(); $("#rExpBox")?.scrollIntoView({ block: "start" }); return; }
   WANT_EXPIRY = true;
 });
 $("#logout").addEventListener("click", async () => {
@@ -8971,6 +8996,7 @@ async function viewSale(id) {
   app.innerHTML = `
   <section class="panel"><div class="row between"><h1>فاتورة بيع ${s.sale_no ?? ""} ${s.status === "voided" ? `<span class="badge b-err">ملغاة</span>` : ""}</h1>
     <div class="row"><button type="button" class="btn secondary" data-print="receipt" data-id="${esc(s.id)}">طباعة</button><a href="#/sales">رجوع للفواتير</a></div></div>
+    ${s.completed_at ? `<p class="muted" data-sold>${[`${esc(dayDmy(s.completed_at))} ${hhmm(s.completed_at)}`, esc(s.sold_by || ""), esc(s.sold_at || "")].filter(Boolean).join(" · ")}</p>` : ""}
 
     <div class="totals"><div>الإجمالي<b>${moneyParts(s.subtotal)}</b></div><div>الخصم<b>${money(s.discount_total)}</b></div>
       ${s.delivery_fee ? `<div>رسوم التوصيل<b>${money(s.delivery_fee)}</b></div>` : ""}
@@ -9364,14 +9390,14 @@ async function viewHikmaClaim() {
       : "سطر «حق المستشفى» مقفول: مبيعات مخزن المستشفى اللي اتدفعت عند الكاشير مش محسوبة، والتحويل اللي عليه «الفلوس ماوصلتش» بيتحسب مدفوع."}</p>
       ${st.can_switch ? `${on ? "" : `<p class="t-warn small">قبل ما تشغّله: أي مطالبة مسجلة قبل كده فيها فاتورة من مخزن المستشفى اتدفعت عند الكاشير، أو تحويل عليه «الفلوس ماوصلتش»، هتظهر «اتغيرت» في «قارن». ده الفرق اللي السطر بيحسبه، مش غلطة.</p>`}
         <button class="btn small ${on ? "secondary" : ""}" id="hkLineTog">${on ? "اقفل سطر «حق المستشفى»" : "شغّل سطر «حق المستشفى»"}</button>` : ""}`;
-    $("#hkLineTog")?.addEventListener("click", () => withBusy($("#hkLineTog"), async () => {
+    $("#hkLineTog")?.addEventListener("click", () => { if (!confirmInline($("#hkLineTog"))) return; withBusy($("#hkLineTog"), async () => {      // every claim is counted by it: never at one press
       try {
         await api("/api/settings/hikma-claim/counter-line", { method: "PUT", body: { counter_store_line: !on } });
         toast("اتحفظ");
         await drawLine();
         if (R) $("#hkGo").click();                     // the claim on the screen is read again with the new state
       } catch (er) { toast(er.message, true); }
-    }));
+    }); });
   };
   drawLine().catch((er) => { const b = $("#hkLine"); if (b) { b.className = "small t-warn"; b.textContent = er.message; } });
   // The hospital's share of its own goods sold at the counter, on its own line, so the parts on the screen add up to
@@ -16093,7 +16119,7 @@ async function viewHome() {
       ${ME.role !== "owner" ? `<button class="btn ${att.open ? "danger" : ""}" id="attBtn">${att.open ? "سجّل انصراف" : "سجّل حضور"}</button>
         <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>${homeTasksHtml()}</section>
   <div class="totals">
-    ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن اليوم نفسه من الأسبوع الماضي` : ""}</span></div>` : ""}
+    ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن نفس الوقت من الأسبوع الماضي` : ""}</span></div>` : ""}
     <div>فواتيرك اليوم<b>${h.mine.n}</b><span>${money(h.mine.t)} ج</span></div>
     <div class="${h.shift_open ? "t-ok" : "t-warn"}">${h.shift_open ? "✓ الشيفت مفتوح" : "⚠ الشيفت مغلق"}<b>${h.shift_open ? "شغّال" : "افتحه"}</b></div>
     ${backupCard(h.backup)}
@@ -16102,7 +16128,7 @@ async function viewHome() {
     <p class="muted">النسخة: ${esc(h.restore_result.file || "")} — ${esc(stamp(h.restore_result.at))}${h.restore_result.pre_restore ? `. بياناتك اللي قبلها محفوظة في ${esc(String(h.restore_result.pre_restore).split(/[\\/]/).pop())}` : ""}</p>
     <p class="row"><a class="btn small secondary" href="#/system">البرنامج والنسخ الاحتياطي</a><button class="btn small secondary" id="homeResOk" type="button">تمام</button></p></section>` : ""}
   <section class="panel mt"><h2>يحتاج إلى انتباهك</h2>
-    <ul class="notes">${h.alerts.map((a) => `<li><span class="badge ${lvl[a.level][0]}">${lvl[a.level][1]}</span><div>${esc(a.text)} ${a.link ? `<a href="${a.link}">افتح</a>` : ""}</div></li>`).join("")
+    <ul class="notes">${h.alerts.map((a) => `<li><span class="badge ${lvl[a.level][0]}">${lvl[a.level][1]}</span><div>${esc(a.text)} ${a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>افتح</a>` : ""}</div></li>`).join("")
       || `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
     ${h.notifications_unread ? `<p class="mt"><a href="#/notifications">🔔 ${h.notifications_unread} إشعار جديد</a></p>` : ""}</section>`;
 }
@@ -16850,7 +16876,7 @@ async function viewReports() {
     mountExpiryAll().catch((err) => toast(err.message, true));
     document.querySelectorAll("#rStock [data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/items/${tr.dataset.go}`; }));
     // the bottom strip opens this screen: go straight to the expiry list it was counting
-    if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "center" }); }
+    if (WANT_EXPIRY) { WANT_EXPIRY = false; $("#rExpBox")?.scrollIntoView({ block: "start" }); }
     const today = isoDay(new Date());
     wireTools("expiry", () => ({ title: expiryTitle(s.expiry_months), subtitle: `إلى ${dmy(today)}`, el: $("#rExpBox"), sheets: [
       { name: "الصلاحية", columns: [Tx("الصنف"), Tx("التشغيلة"), Dt("الصلاحية"), N("باقي (يوم)"), N("الكمية بالوحدة"), Tx("الكمية"), M("القيمة (جمهور)")],
@@ -16982,7 +17008,8 @@ async function viewNotifications() {
         ${n.entity_type === "sale" ? ` · <a href="#/sales/${esc(n.entity_id)}">الفاتورة</a>` : ""}
         ${n.entity_type === "purchase_invoice" ? ` · <a href="#/purchases/${esc(n.entity_id)}">الفاتورة</a>` : ""}
         ${n.entity_type === "item" ? ` · <a href="#/items/${esc(n.entity_id)}">بطاقة الصنف</a>` : ""}
-        ${n.entity_type === "report" ? ` · <a href="#/reports">التقارير</a>` : ""}
+        ${n.entity_type === "report" ? ` · <a href="#/reports" ${n.entity_id === "expiry" ? "data-to-expiry" : ""}>التقارير</a>` : ""}
+        ${n.entity_type === "screen" && canScreen(n.entity_id) ? ` · <a href="#/${esc(n.entity_id)}">${esc(SCREENS[n.entity_id][0])}</a>` : ""}
         ${n.entity_type === "expense_schedule" || n.entity_type === "expense" ? ` · <a href="#/expenses">المصروفات</a>` : ""}</div></div></li>`;
     }).join("") || `<li class="muted">لا توجد إشعارات</li>`}</ul></section>`;
   $("#nRead").addEventListener("click", async () => {
