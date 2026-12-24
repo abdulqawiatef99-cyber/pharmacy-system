@@ -529,6 +529,12 @@ def retail_value(qty: int, pack_price: int, pack_size: int) -> int:
     return alloc_gross(qty, {"unit_price": unit_price(pack_price, ps), "pack_price": pack_price, "pack_size": ps})
 
 
+def _named(lines: list[dict]) -> str:
+    """The items of some lines in a sentence: three names at the most."""
+    names = list(dict.fromkeys(f"«{l['item']['name']}»" for l in lines))
+    return "، ".join(names[:3]) + ("…" if len(names) > 3 else "")
+
+
 def qty_words(qty: int, item: dict) -> str:
     """Base units in the item's own words, the screen's rule (`fmtStock`): «3 علبة + 2 شريط», «2 شريط», «0»."""
     ps = max(1, item.get("pack_size") or 1)
@@ -1412,7 +1418,7 @@ class Sales:
                 raise Conflict(msg("sale.lines_lot", name=bad[0]["item"]["name"], day=expiry_words(bad[0]["lot"]["expiry_date"])),
                                code="line_problems",
                                details={"lines": [{"line_no": l["line_no"], "problem": l["problem"]} for l in bad]})
-            raise Conflict(msg("sale.lines_unavailable"), code="line_problems",
+            raise Conflict(msg("sale.lines_unavailable", names=_named(bad)), code="line_problems",
                            details={"lines": [{"line_no": l["line_no"], "problem": l["problem"]} for l in bad]})
         past = next((l for l in preview["lines"] if l["discount_amount"] > l["gross"]), None)
         if past:                              # another till took the dearer box since it was typed: never cut to fit in silence

@@ -316,7 +316,7 @@ class Screens(DBTestCase):
         sales = (ROOT / "app/sales/service.py").read_text(encoding="utf-8")
         # v6: the key is written out at its call site, never built at run time (test_rejection_messages).
         self.assertIn('raise Conflict(msg("sale.lines_no_price")', sales)
-        self.assertIn('raise Conflict(msg("sale.lines_unavailable")', sales)
+        self.assertIn('raise Conflict(msg("sale.lines_unavailable", names=', sales)          # and it names them (the testers' day, 23/12/2026)
 
     def test_the_purchase_item_search_shows_the_code(self):
         js = (ROOT / "app/web/app.js").read_text(encoding="utf-8")

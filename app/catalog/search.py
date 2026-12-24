@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from ..core.numbers import normalize_digits
 from ..core.permissions import Context
 from ..db import Database
 from . import gs1
@@ -265,6 +266,7 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         r["items"] = [i for i in r["items"] if i.get("category_id") == section["id"]][:limit]
         r["hint"] = r["hint"] or {"kind": "section", "section": section["name"]}
         return r
+    q = normalize_digits(q)                      # a barcode or a code typed in Arabic digits is the same one (names already were)
     if scan:
         return _scan(db, ctx, q, limit)
     if not q:

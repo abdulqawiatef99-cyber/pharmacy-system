@@ -157,6 +157,14 @@ def spelling_sql(col: str) -> str:
     return f"lower(replace({expr},'ة','ه'))"
 
 
+def letters_sql(col: str) -> str:
+    """A name as it is read, in SQLite: one alef, one ya, ه for ة, every other letter where it stands (`normalize_text` of the letters)."""
+    expr = col
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ٱ", "ا"), ("ى", "ي"), ("ة", "ه"), ("ؤ", "و"), ("ئ", "ي")):
+        expr = f"replace({expr},'{a}','{b}')"
+    return f"lower({expr})"
+
+
 def _fmt_num(x: float) -> str:
     return str(int(x)) if x == int(x) else ("%.4f" % x).rstrip("0").rstrip(".")
 
