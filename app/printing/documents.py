@@ -90,7 +90,7 @@ def return_rows(org: str, x: dict, cfg: dict) -> Rows:
 
 def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     """Closing report (as the /shift-report page): sales, cash, counted money, difference, drawer, signatures."""
-    from ..sales.cash import DENOMINATIONS
+    from ..sales.cash import DENOMINATIONS, difference_word
     t = lambda iso: _when(cfg, iso)  # noqa: E731
     m = _amount
     k = r["cash_by_kind"]
@@ -131,7 +131,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     if r["counted_cash"] is not None:             # a shift still open has not been counted (the print answered 500)
         out.append(("total", "المعدود", m(r["counted_cash"])))
     if r["status"] == "closed":
-        out.append(("total", "مطابق" if not diff else ("عجز" if diff < 0 else "زيادة"), m(abs(diff or 0))))
+        out.append(("total", difference_word(diff), m(abs(diff or 0))))
         # as its page says it: a courier's cash recorded by mistake and corrected to credit after the close is no real shortage
         out.extend(("row", f"من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل", m(c["cash_amount"]))
                    for c in r.get("delivery_corrections") or [])

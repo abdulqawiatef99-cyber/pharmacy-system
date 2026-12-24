@@ -11,7 +11,8 @@ Definitions, so two people reading the report read the same thing:
 - items: the active items, plus an inactive item that still has stock on the shelf (the shelf is the shelf).
 - units: base units, the stock ledger's own number, the same one the item card shows.
 - sold in the window: completed sales in the last 90 days, net of returns, by the sales report's own money rule;
-  a return booked after the window end is put back (`kept_at`), as `_top_items` does.
+  a return booked after the window end is put back (`kept_at`), as `_top_items` does. The quantity is in the shelf's
+  unit; a part of one (a sachet of a box that the card calls one unit now) stands beside it as it was sold, never rounded.
 - dead: stock above zero and no sale in the window.
 - missing: sold in the window and stock zero or below.
 - near expiry: lots with stock whose expiry is before today + the owner's months (6 by default). A lot that has
@@ -131,6 +132,14 @@ def _packs(units: int, pack_size) -> Decimal:
     return Decimal(units) / (size if size > 0 else Decimal(1))
 
 
+def _whole(units: int, parts: dict[int, int]) -> tuple[int, list[list[int]]]:
+    """Units sold in the unit of the shelf beside them, never rounded: the whole ones, and what is left over as it was sold, [[12, 24]] for twelve
+    sachets of a box of 24 that the card calls one unit now. 24 of those are one unit more."""
+    for pack, n in parts.items():
+        units += n // pack
+    return units, [[n % pack, pack] for pack, n in sorted(parts.items()) if n % pack]
+
+
 def _shares(rows: list[dict], total: int) -> None:
     """Give each row its share of the whole in basis points, rounded so the rows add up to exactly 10000. Rounding
     each row on its own leaves 99.99% on the screen when three forms split the money evenly (review v2), so the
@@ -174,13 +183,15 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
     items = [i for i in items if not i["is_service"] and (seen_hidden or not i["hidden"])]
     sold = _sold_per_item(db, ctx, lo, hi)
     for i in items:
-        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is, when they are whole
-            sold[i["id"]]["qty"] = units_sold(sold[i["id"]]["sold"], i["pack_size"])[0]
+        if i["id"] in sold:                  # in the units of today's pack, as the shelf beside it is; a part of one stays a part of one
+            n, counted_in = units_sold(sold[i["id"]]["sold"], i["pack_size"])
+            whole, rest = divmod(n * (i["pack_size"] or 1), counted_in)
+            sold[i["id"]].update(any=bool(n), qty=whole, parts={counted_in: rest} if rest else {})
     # an item that is inactive but still on the shelf, or sold in the window with nothing left, stays in: it is in
     # the sales report, and leaving it out here would make the two disagree (review P2-6)
     items = [i for i in items
              if i["status"] == "active" or (stock.get(i["id"], {}).get("qty") or 0) != 0
-             or sold.get(i["id"], {}).get("qty")]
+             or sold.get(i["id"], {}).get("any")]
 
     cost: dict[str, Decimal] = {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(
         "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (org, branch))}
@@ -190,7 +201,7 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
 
     def group(form: str | None) -> dict:
         return groups.setdefault(form, {
-            "form": form, "items": 0, "units": 0, "sold_qty": 0, "sold_value": 0, "dead_items": 0,
+            "form": form, "items": 0, "units": 0, "sold_qty": 0, "parts": {}, "sold_value": 0, "dead_items": 0,
             "near_lots": 0, "expired_lots": 0, "missing_items": 0, "no_cost_items": 0,
             "packs": Decimal(0), "stock_piasters": Decimal(0), "dead_piasters": Decimal(0)})
 
@@ -201,14 +212,16 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
         # an item with no cost, or the 0.00 the E-Stock import stores for a zero-cost line, is not valued at zero
         priced = bool(c) and qty > 0
         exact = (c * qty * 100) if priced else Decimal(0)     # piasters, exact: rounded once per form below
-        s = sold.get(it["id"], {"qty": 0, "revenue": 0})
-        dead = qty > 0 and not s["qty"]
-        missing = bool(s["qty"]) and qty <= 0
+        s = sold.get(it["id"], {"any": False, "qty": 0, "parts": {}, "revenue": 0})
+        dead = qty > 0 and not s["any"]
+        missing = s["any"] and qty <= 0
         g = group(it["dosage_form"] or None)
         g["items"] += 1
         g["units"] += qty
         g["packs"] += _packs(qty, it["pack_size"])
         g["sold_qty"] += s["qty"]
+        for pack, n in s["parts"].items():
+            g["parts"][pack] = g["parts"].get(pack, 0) + n
         g["sold_value"] += s["revenue"]
         g["dead_items"] += int(dead)
         g["missing_items"] += int(missing)
@@ -221,19 +234,22 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
             "code": it["code"], "name": it["name_ar"] or it["name_en"] or "", "name_en": it["name_en"] or "",
             "form": it["dosage_form"] or None, "units": qty, "packs": _packs(qty, it["pack_size"]),
             "price": it["public_price"],
-            "sold_qty": s["qty"], "sold_value": s["revenue"], "dead": dead, "missing": missing,
+            "sold_qty": s["qty"], "sold_part": _whole(0, s["parts"])[1], "sold_value": s["revenue"], "dead": dead, "missing": missing,
             "near_lots": int(st.get("near_lots") or 0), "expired_lots": int(st.get("expired_lots") or 0),
             "nearest_expiry": st.get("nearest"),
             "cost": cost_piasters(c * 100) if c else None, "stock_value": cost_piasters(exact),
         })
 
     total_sold = sum(g["sold_value"] for g in groups.values())
-    out_rows = []
+    out_rows, all_parts = [], {}
     for form, g in groups.items():
+        for pack, n in g["parts"].items():
+            all_parts[pack] = all_parts.get(pack, 0) + n
+        sold_qty, sold_part = _whole(g["sold_qty"], g["parts"])
         out_rows.append({
             "form": form, "items": g["items"], "units": g["units"],
             "packs": float(g["packs"].quantize(Decimal("0.01"), ROUND_HALF_UP)),
-            "sold_qty": g["sold_qty"], "sold_value": g["sold_value"],
+            "sold_qty": sold_qty, "sold_part": sold_part, "sold_value": g["sold_value"],
             "dead_items": g["dead_items"], "near_lots": g["near_lots"],
             "expired_lots": g["expired_lots"], "missing_items": g["missing_items"],
             "no_cost_items": g["no_cost_items"],
@@ -250,6 +266,7 @@ def _collect(db: Database, ctx: Context, today: date, months: int, days: int) ->
         for k in totals:
             totals[k] += g[k]
     totals["packs"] = float(Decimal(str(totals["packs"])).quantize(Decimal("0.01"), ROUND_HALF_UP))
+    totals["sold_qty"], totals["sold_part"] = _whole(sum(g["sold_qty"] for g in groups.values()), all_parts)
     totals["sold_bp"] = 10000 if total_sold else 0
     totals["label"] = TOTAL_AR
     rows.sort(key=lambda r: (r["name"], r["code"] or ""))
@@ -317,6 +334,8 @@ ITEM_COLS = {
            ("Near expiry — lots", "int", "near_lots"), ("Expired — lots", "int", "expired_lots"),
            ("Nearest expiry", "date", "nearest_expiry")],
 }
+# beside the quantity sold, and only in a file that has one: what was sold of a unit before its card was corrected
+PART_COL = {"ar": ("مبيعات ٩٠ يوم — جزء من وحدة", "text", "sold_part"), "en": ("Sold in 90 days — part of a unit", "text", "sold_part")}
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -332,6 +351,8 @@ def _dmy(iso: str | None, lang: str = "ar") -> str:
 def _value(row: dict, key: str, lang: str = "ar"):
     if key == "sold_pct":
         return row["sold_bp"] / 100
+    if key == "sold_part":                  # 12/24: twelve of a box of 24
+        return " + ".join(f"{n}/{pack}" for n, pack in row["sold_part"])
     if key == "form":
         return form_label(row.get("form"), lang)
     if key == "label":                      # the summary sheet's form column, in the file's own language
@@ -362,6 +383,9 @@ def workbook(db: Database, ctx: Context, lang: str = "ar", *, today: date | None
 
     def sheet(cols, rows, name, total=None):
         day_format = {"format": "dd mmm yyyy"} if lang == "en" else {}
+        if any(r["sold_part"] for r in rows):
+            at = next(n for n, c in enumerate(cols) if c[2] == "sold_qty") + 1
+            cols = [*cols[:at], PART_COL[lang], *cols[at:]]
         return {"name": name, "rtl": lang != "en",
                 "columns": [{"label": c[0], "type": c[1], **(day_format if c[1] == "date" else {})}
                             for c in cols],
