@@ -255,6 +255,45 @@ class TestWhatIsApproved(Box):
             self.assertEqual(self.said(d)[1:], told)
             people.set_exception(self.db, self.ctx, self.asst, right, "grant")
 
+    def test_at_the_payment_only_what_he_chose_himself_is_told(self):
+        """Codex on 989: the owner's own six stood first and filled the box; the one that asks for the approval was not in it."""
+        sid = self.s.create(self.actx)
+        lines = [self.s.add_line(self.actx, sid, self.item(f"Row {n} syrup", 10000), units=1)["lines"] for n in range(9)][-1]
+        plain, *owners = sorted(lines, key=lambda l: l["line_no"])[:7]                      # the first is sold at its own price
+        for l in owners:
+            lot = self.s.lots(self.ctx, sid, l["id"])["lots"][0]["key"]
+            self.s.update_line(self.ctx, sid, l["id"], price=9500, lot=lot)
+
+        def box(right, mine, change):
+            people.set_exception(self.db, self.ctx, self.asst, right, "grant")
+            for l in mine:
+                draft = self.send("PATCH", f"/api/sales/{sid}/lines/{l['id']}", change(l)).json()
+            people.set_exception(self.db, self.ctx, self.asst, right, "deny")
+            return self.said(self.refused(self.send("POST", f"/api/sales/{sid}/complete", {
+                "payments": [{"method": "cash", "amount": draft["cash_total"]}], "version": draft["version"], "request_id": f"{right}{len(mine)}"}), right))[1:]
+        last = max(lines, key=lambda l: l["line_no"])
+        self.assertEqual(box("sales.price", [last], lambda l: {"price": 6500}), [("السعر المسجل", "Row 8 syrup · 100.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")])
+        told = box("sales.price", [last, *owners, plain][:7], lambda l: {"price": 6600})     # now seven are his: six by name, and one more
+        self.assertEqual((len(told), told[-1]), (13, ("وأصناف أخرى", "1")))
+        self.send("PATCH", f"/api/sales/{sid}/lines/{last['id']}", {"price": None})
+        with self.db.transaction():
+            self.db.execute("UPDATE sale_lines SET price_by=? WHERE sale_id=?", (self.owner, sid))
+        told = box("sales.pick_lot", [last], lambda l: {"lot": self.s.lots(self.ctx, sid, l["id"])["lots"][0]["key"]})
+        self.assertEqual([label for label, _ in told], ["الصلاحية المختارة", "الأقرب صلاحية"])
+        self.assertIn("Row 8 syrup", told[0][1])
+
+    def test_a_new_line_names_no_item_that_is_not_his_to_see(self):
+        """Another pharmacy's item, or a hidden one: the sale refuses it, and the words name nothing by themselves either."""
+        from app.core import approval_words
+        _, octx = self.second_tenant()
+        strange, hidden = cat.create_item(self.db, octx, {"name_en": "STRANGER item", "public_price": 7700}), self.item("Hidden Thing", 5000)
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (hidden,))
+        sid = self.s.create(self.actx)
+        for item in (strange, hidden, None, 5):
+            self.assertEqual(approval_words.describe(self.db, self.actx, "POST", f"/api/sales/{sid}/lines", {"item_id": item, "packs": 1, "lot": "x"},
+                                                     {"permission": "sales.pick_lot"}), {}, item)
+
     def test_a_purchase_a_price_and_a_payment(self):
         self.http_login()
         sup = cat.create_supplier(self.db, self.ctx, name="مورد التجربة")

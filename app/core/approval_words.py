@@ -179,18 +179,19 @@ def _lot_here(q, sale, line, key) -> list:
 
 
 def _chosen_before(q, sale) -> list:
-    """At the payment: the lines whose price or expiry he chose under a right he has no longer, each with what it is sold at. Read
-    from the invoice alone: nothing written in the payment changes them."""
+    """At the payment: the lines whose price or expiry he chose himself under a right he has no longer, each with what it is sold at.
+    What somebody else chose on the invoice asks for nothing (`Sales.complete`), and is not told. Read from the invoice alone:
+    nothing written in the payment changes them."""
     right, out = q.refusal.get("permission"), []
     for l in sale["lines"]:
-        if right == "sales.price" and l["price_set"] is not None:
+        if right == "sales.price" and l["price_set"] is not None and l["price_by"] == q.ctx.user_id:
             facts = _prices_here(q, [l])
-        elif right == "sales.pick_lot" and l["lot_key"] is not None:
+        elif right == "sales.pick_lot" and l["lot_key"] is not None and l["lot_by"] == q.ctx.user_id:
             facts = _lot_here(q, sale, l, l["lot_key"])
         else:
             continue
-        out += [(*facts[0], {"item": l["item"]["name"]}), facts[1]]
-    return out[:2 * SHOWN]
+        out.append([(*facts[0], {"item": l["item"]["name"]}), facts[1]])
+    return [*(fact for line in out[:SHOWN] for fact in line), (msg("approval.fact_more"), len(out) - SHOWN if len(out) > SHOWN else None)]
 
 
 def _complete(q):
