@@ -618,8 +618,9 @@ function openCameraScan(ask = {}) {
   const again = d.querySelector("[data-again]"), light = d.querySelector("[data-light]"), last = d.querySelector("[data-last]");
   if (many) beep.ctx?.resume?.();
   const idle = "قرّب الكود من الكادر وثبّت الهاتف";
-  let reading = null, stream = null, closed = false, handle = null, starting = false;
+  let reading = null, stream = null, closed = false, handle = null, starting = false, attempt = 0;
   const release = () => {                      // whatever stream exists, now or when the permission finally answers
+    attempt += 1; starting = false;            // an opening that is still on its way belongs to nobody any more
     reading?.stop();
     reading = null;
     if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -639,7 +640,7 @@ function openCameraScan(ask = {}) {
     d.remove();
   };
   // the phone was locked, a call came, another program was opened: the camera is let go, and taken again when he is back
-  const away = () => { if (document.hidden) { release(); starting = false; } else if (!closed && !d.hidden) run(); };
+  const away = () => { if (document.hidden) release(); else if (!closed && !d.hidden) run(); };
   const esc_ = (e) => { if (e.key === "Escape" && !d.hidden && !$("dialog[open]:not(.scan-dialog)")) { e.preventDefault(); close(); } };
   // what he sees of the camera's picture in a box of another shape (object-fit: cover): only that is read
   const part = () => {
@@ -675,6 +676,9 @@ function openCameraScan(ask = {}) {
     // reading is stopped before it is replaced, so no reader is ever left decoding a stream nobody owns
     if (closed || starting) return;
     starting = true;
+    // the card closed, or the phone locked and opened again, while the browser was asking for the camera: this opening is not
+    // the one that counts, and two of them side by side would read every box twice (the second reader, on 967)
+    const now = ++attempt, gone = () => closed || now !== attempt;
     again.hidden = true;
     hint.textContent = idle;
     reading?.stop();
@@ -684,8 +688,8 @@ function openCameraScan(ask = {}) {
       // the square code on a medicine box is about a centimetre: a picture as fine as the camera gives, up to this size
       try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
       catch {
+        if (gone()) return;                    // nothing to say on a card that is already closed
         starting = false;
-        if (closed) return;                    // nothing to say on a card that is already closed
         // no HTTPS, or no camera permission: the card stays with the ways to carry on by hand
         hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
         actions.hidden = false;
@@ -694,7 +698,7 @@ function openCameraScan(ask = {}) {
       // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
       // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
       // camera light on with nothing on the screen
-      if (closed) { starting = false; got.getTracks().forEach((t) => t.stop()); return; }
+      if (gone()) { got.getTracks().forEach((t) => t.stop()); return; }
       stream = got;
       video.srcObject = stream;
       const track = stream.getVideoTracks()[0];
@@ -702,7 +706,7 @@ function openCameraScan(ask = {}) {
       light.setAttribute("aria-pressed", "false");
     }
     try { await video.play(); } catch { /* a preview that will not play is not a refused camera */ }
-    if (closed) { starting = false; release(); return; }
+    if (gone()) return;                        // whoever ended it has let the camera go
     const mine = await globalThis.PharmBarcode.watch(video, {
       ...(many ? { many: true, timeoutMs: 30000, held, part } : {}),
       onCode: many ? took : (code, format) => { close(); onCode(code, format); },
@@ -715,9 +719,9 @@ function openCameraScan(ask = {}) {
       },
       onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
     });
+    if (gone()) { mine.stop(); return; }
     reading = mine;                            // the one reader this card owns, kept so close() can always stop it
     starting = false;
-    if (closed) { reading.stop(); return; }
     if (reading.stopped) readAgain();
   };
   d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back

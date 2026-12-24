@@ -2584,7 +2584,7 @@ MESSAGES.update({
         "en": "Windows asks on the PC's own screen: open this page on the pharmacy's PC and press the button there.",
     },
     "net.turn_on_first": {
-        "ar": "شغّل الموبايل على شبكة الصيدلية أولًا (الخطوة 1)، ثم اسمح له من ويندوز.",
+        "ar": "شغّل الهاتف على شبكة الصيدلية أولًا (الخطوة 1)، ثم اسمح له من ويندوز.",
         "en": "Turn the shop network on first (step 1), then let Windows allow it.",
     },
     "net.tls_ca_missing": {

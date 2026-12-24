@@ -87,6 +87,19 @@ const { chromium } = require('playwright');
     out.lines = await p.evaluate(async () => (await (await fetch('/api/sales/drafts')).json()).drafts.map((d) => d.lines));
     console.log(JSON.stringify(out)); await b.close(); return;
   }
+  if (where === 'locked') {                      // the phone locked and opened again while the browser still asks for the camera
+    await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
+    await p.evaluate(() => { const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.__tracks = [];
+      navigator.mediaDevices.getUserMedia = async (c) => { await new Promise((k) => setTimeout(k, 900)); const s = await ask(c); window.__tracks.push(...s.getVideoTracks()); return s; };
+      window.__hide = (v) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }; });
+    await p.tap('#posCam'); await p.waitForTimeout(150);
+    await p.evaluate(() => window.__hide(true)); await p.waitForTimeout(100); await p.evaluate(() => window.__hide(false));
+    await until(() => window.__tracks.length === 2); await until((n) => window.__beeps.length >= n, 1); await p.waitForTimeout(1500);
+    out.live = await p.evaluate(() => window.__tracks.filter((t) => t.readyState === 'live').length);
+    out.beeps = await p.evaluate(() => window.__beeps); out.line = await last();
+    await p.tap('dialog.scan-dialog [data-stop]'); out.after = await p.evaluate(() => window.__tracks.filter((t) => t.readyState === 'live').length);
+    console.log(JSON.stringify(out)); await b.close(); return;
+  }
   if (where === 'wrong box') {                   // he read the wrong box: the button brings the camera back, with nothing added yet
     await p.goto(base + '/#/purchases/' + invoice); await p.waitForSelector('#qaCam'); await p.waitForTimeout(400);
     await p.tap('#qaCam'); await until(() => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#qa').dataset.qaItem);
@@ -165,6 +178,11 @@ class TestOneBoxAfterAnotherBeforeTheCamera(APICase):
         self.assertEqual((out["box"]["top"], out["box"]["width"]), (0, 390))
         self.assertLessEqual(out["box"]["bottom"], out["cart"], "the camera covers the invoice")
         self.assertEqual(out["track"], "ended", "the camera stayed on after he left the screen")
+
+    def test_a_phone_locked_while_the_camera_was_opening_has_one_camera(self):
+        path = film(self.tmp / "locked.mjpeg", [(A, 900)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "locked")
+        self.assertEqual((out["live"], out["beeps"], out["line"], out["after"]), (1, [1760], "CAMERA ITEM ONE 1 وحدة · 15.00 ج", 0))
 
     def test_the_button_brings_the_camera_back_before_the_line_is_added(self):
         """It did nothing while the camera waited behind the line, so a wrong box, or a code of no item, left him with no camera
