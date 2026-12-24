@@ -89,7 +89,7 @@ def sales_report(db: Database, ctx: Context, date_from: str, date_to: str) -> di
     daily = [days[k] for k in sorted(days)]
     by_hour = [hours[k] for k in sorted(hours)]
     by_user = [{k: v for k, v in r.items() if k != "id"} for r in sorted(people.values(), key=lambda r: -r["total"])]
-    top = _top_items(db, ctx, p)
+    top = _top_items(db, ctx, p, late)
     totals = {k: sum(d[k] for d in daily) for k in ("n", "total", "returns", "refund_total", "discount", "rounding")}
     return {"from": d1.isoformat(), "to": d2.isoformat(), "totals": totals, "daily": daily, "by_user": by_user, "cancelled_later": of_an_earlier_day(late, lo),
             "by_hour": by_hour, "top_items": top}
@@ -118,7 +118,7 @@ def units_sold(sold: dict, pack: int | None) -> tuple[int, int]:
     return int(boxes * pack), pack
 
 
-def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[dict]:
+def _top_items(db: Database, ctx: Context, p: tuple, late: list[dict] = (), limit: int = 50) -> list[dict]:
     """Items sold in the period, net of their returns through the period end.
 
     A line with returns uses `outstanding_value`; refunds of earlier sales appear in the financial
@@ -177,6 +177,19 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
                     item["costs"].append((a["unit_cost"], restored))
         item["revenue"] += outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["line_id"],
                                              [r for r in events if r["returned_at"] < end], fixed=line_fixed(l))
+    # 4. an order that still stood when the period ended and was cancelled after it (`cancelled_later`): nothing of it came back before that
+    for x in late:
+        if x["sign"] < 0 or x["voided_at"] < end:
+            continue
+        for l in db.all("SELECT id, item_id, line_total FROM sale_lines WHERE org_id=? AND sale_id=?", (ctx.org_id, x["id"])):
+            item = of(l["item_id"])
+            item["revenue"] += l["line_total"] or 0
+            for a in db.all("SELECT qty_base, pack_size, unit_cost FROM sale_allocations WHERE sale_line_id=?", (l["id"],)):
+                item["sold"][a["pack_size"]] = item["sold"].get(a["pack_size"], 0) + a["qty_base"]
+                if a["unit_cost"] is None:
+                    item["unknown"] += 1
+                else:
+                    item["costs"].append((a["unit_cost"], a["qty_base"]))
     # equal money: by item id, so the fiftieth place does not depend on the order the database answered in
     ranked = sorted(by_item.values(), key=lambda d: (-d["revenue"], d["item_id"]))[:limit]
     names = {r["id"]: dict(r) for r in db.all(

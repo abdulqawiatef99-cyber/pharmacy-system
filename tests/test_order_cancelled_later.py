@@ -73,6 +73,18 @@ class TestEveryPlaceSaysTheSame(Order):
             self.assertEqual(self.read(day)["profit"][2:], (gross, off))
             self.assertEqual(self.read(day)["sale screen"][2], gross)
 
+    def test_a_page_that_was_read_yesterday_says_the_same_to_the_letter(self):
+        """Every figure, every person, hour and item of it, not its totals alone."""
+        sid, y = self.stage(), YESTERDAY.isoformat()
+        pages = lambda: [reports.sales_report(self.db, self.ctx, y, y), profit(self.db, self.ctx, y, y), self.s.day_summary(self.ctx, y),        # noqa: E731
+                         owner.staff_performance(self.db, self.ctx, y, y), day_review(self.db, self.ctx, y), day_totals(self.db, self.ctx, YESTERDAY)]
+        was = pages()
+        self.assertEqual([(i["qty"], i["revenue"], i["profit"]) for i in was[0]["top_items"]], [(3, 29_500, 5_500)])                             # 100.00, and the order without its fee
+        self.s.void(self.ctx, sid, "العميل لغى الأوردر")
+        self.assertEqual(pages(), was)
+        z = TODAY.isoformat()
+        self.assertEqual([(i["qty"], i["revenue"]) for i in reports.sales_report(self.db, self.ctx, y, z)["top_items"]], [(2, 20_000)])          # both days read together: it was not sold
+
     def test_the_day_counts_it_among_what_was_cancelled(self):
         """The owner follows what is cancelled: his bell's line of today and the shift's summary left out an order of yesterday."""
         sid = self.stage()
