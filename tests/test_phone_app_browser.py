@@ -106,10 +106,10 @@ PURCHASE = PHONE + r"""
 (async () => {
   const b = await open(), out = {}, [invoice] = more, ctx = await phone(b, { serviceWorkers: 'block' }), p = await ctx.newPage();
   await signIn(p, HOST); await p.goto(HOST + '/#/purchases/' + invoice); await p.reload(); await p.waitForSelector('#qaQ'); await p.waitForTimeout(500);
-  let mode = '', tries = 0;                        // gone = the save never gets there; lost = it does, and its answer is lost
+  let mode = '', tries = 0, asked = null;          // gone = the save never gets there; lost = it does, and its answer is lost
   await p.route('**/api/**', async (r) => { const u = new URL(r.request().url()).pathname, write = r.request().method() !== 'GET';
     if (!mode) return r.continue();
-    if (write) tries++;
+    if (write) { tries++; asked = { ...await r.request().allHeaders(), host: new URL(HOST).host }; }
     if (write && mode === 'lost') await r.fetch({ url: base + u, headers: { ...await r.request().allHeaders(), host: new URL(HOST).host } });
     return r.abort('internetdisconnected'); });
   const boxes = () => p.evaluate(() => ['qaQ', 'qaQty', 'qaExp', 'qaDisc'].map((i) => document.getElementById(i).value));
@@ -126,6 +126,21 @@ PURCHASE = PHONE + r"""
   const cell = '.invoice-lines [data-line][data-field=qty], [data-line][data-field=qty]';
   const edit = (v) => async () => { await p.fill(cell, v); await p.evaluate((c) => document.querySelector(c).dispatchEvent(new Event('change', { bubbles: true })), cell); };
   out.editGone = await drop('gone', edit('7')); out.editLost = await drop('lost', edit('9')); out.shown = await p.evaluate((c) => document.querySelector(c).value, cell);
+  // each kind of save is known in the invoice by what the server keeps of it, whatever way it was typed
+  const known = async (selector, v) => { const r = await drop('lost', () => p.evaluate(([c, v]) => { const e = document.querySelector(c); e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, [selector, v]));
+    return /محفوظ في الفاتورة/.test(r.words); };
+  const box = (f) => `[data-line][data-field=${f}]`;
+  out.kinds = [await known(box('expiry_date'), '629'), await known(box('batch_no'), 'ab12'), await known(box('discount_bp'), ''), await known('[data-h=invoice_no]', ' MINE-7 ')];
+  p.once('dialog', (d) => d.accept());
+  out.kinds.push(/محفوظ في الفاتورة/.test((await drop('lost', () => p.evaluate(() => document.querySelector('[data-del]').click()))).words));
+  // his correction never got there, and another device changed the invoice meanwhile: a newer version is no proof of his
+  // (he leaves the box, as a person does: an event sent by hand is followed by the browser's own when the box goes away)
+  tries = 0; mode = 'gone'; await p.fill(cell, '5'); await p.evaluate((c) => document.querySelector(c).blur(), cell);
+  await p.waitForSelector('#linkBar:not([hidden])', { timeout: 15000 }); await p.waitForTimeout(2600);
+  const at = await (await ctx.request.fetch(base + '/api/purchases/' + invoice, { headers: asked })).json();
+  const r = await ctx.request.fetch(base + '/api/purchases/' + invoice, { method: 'PATCH', headers: asked, data: { changes: { invoice_no: 'OTHER-1' }, version: at.invoice.version } });
+  mode = ''; await p.waitForSelector('#linkBar', { state: 'hidden', timeout: 15000 }); await p.waitForTimeout(900);
+  out.other = { status: r.status(), tries, words: await said(p), server: await server(), no: await p.evaluate(async (id) => (await (await fetch('/api/purchases/' + id)).json()).invoice.invoice_no, invoice) };
   await b.close(); console.log(JSON.stringify(out));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -252,6 +267,11 @@ class TestThePhoneApp(APICase):
         self.assertIn("محفوظ في الفاتورة", lost["words"])
         self.assertEqual(out["editGone"]["server"][0], 7, "a corrected quantity is sent when the PC is back")
         self.assertEqual((out["editLost"]["server"][0], out["shown"]), (9, "9"))
+        self.assertIn("محفوظ في الفاتورة", out["editLost"]["words"])
+        other = out["other"]
+        self.assertEqual((other["status"], other["no"], other["server"]), (200, "OTHER-1", [3]), other)
+        self.assertIn("تغيّرت الفاتورة في هذه الأثناء", other["words"])
+        self.assertEqual(out["kinds"], [True] * 5, "an expiry, a batch, an emptied amount, the invoice's number and a taken line are known when they arrived")
 
     def test_the_icon_is_offered_and_opens_where_he_stood(self):
         accounts.add_user(self.db, self.ctx, username="second", full_name="Second", password="Second-Pass-2026", role_code="pharmacist")
