@@ -13317,11 +13317,13 @@ const denomLabel = (d) => (d >= 100 ? `${d / 100} جنيه` : d === 50 ? "نصف
 // alerts) and the PC check (disk, database, clock, Windows). Read only; worst first.
 const HEALTH_ICON = { ok: "✓", warn: "⚠", bad: "✕" }, HEALTH_BADGE = { ok: "b-ok", warn: "b-warn", bad: "b-err" };
 async function dayHealth(el) {
-  const r = await api("/api/health/day");
-  const rows = (list) => list.map((c) => `<tr><td><span class="badge ${HEALTH_BADGE[c.status]}">${HEALTH_ICON[c.status]}</span></td><td><b>${esc(c.title)}</b></td><td>${esc(c.text)}</td></tr>`).join("");
-  const bad = [...r.day, ...r.pc].filter((c) => c.status !== "ok").length;
-  el.innerHTML = `<div class="row between"><h2>صحة اليوم والجهاز</h2><span class="badge ${bad ? "b-warn" : "b-ok"}">${bad ? `⚠ ${bad} محتاجين نظرة` : "✓ كله تمام"}</span></div>
-    <table><tbody>${rows(r.day)}</tbody></table><h3 class="mt">الجهاز</h3><table><tbody>${rows(r.pc)}</tbody></table>`;
+  const r = await api("/api/health/day"), all = [...r.day, ...r.pc];
+  const table = (list) => `<table><tbody>${list.map((c) => `<tr><td><span class="badge ${HEALTH_BADGE[c.status]}">${HEALTH_ICON[c.status]}</span></td><td><b>${esc(c.title)}</b></td><td>${esc(c.text)}</td></tr>`).join("")}</tbody></table>`;
+  const look = all.filter((c) => c.status !== "ok").sort((a, b) => (b.status === "bad") - (a.status === "bad")), well = all.filter((c) => c.status === "ok"), bad = look.length;
+  // on a phone what is well is one line, opened by a press: its rows were 1,000 px between him and the count of his drawer. What needs a look stays in sight
+  const lists = PHONE.matches ? `${bad ? table(look) : ""}${well.length ? `<details class="mt" id="shWell"><summary><span>${bad ? "✓ الباقي تمام" : "التفاصيل"}</span> (${well.length})</summary>${table(well)}</details>` : ""}`
+    : `${table(r.day)}<h3 class="mt">الجهاز</h3>${table(r.pc)}`;
+  el.innerHTML = `<div class="row between"><h2>صحة اليوم والجهاز</h2><span class="badge ${bad ? "b-warn" : "b-ok"}">${bad ? `⚠ ${bad} محتاجين نظرة` : "✓ كله تمام"}</span></div>${lists}`;
 }
 // U2-29: where a drawer difference usually comes from (the shift history, open or not)
 // «دوّر على الفرق»: مبلغ الفرق نفسه بيدل على سببه (app/finance/drawer_clues.py). كل سطر مكان يُراجَع أولًا، وليس حكمًا.
@@ -13493,6 +13495,7 @@ async function viewShift(opts = {}) {
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
       ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
+    ${PHONE.matches && ME.permissions.includes("cash.close") ? `<button type="button" class="btn mt" id="shToCount">عُدّ الخزينة وأغلق الشيفت</button>` : ""}
     ${courierLine}
     ${ME.permissions.includes("cash.close") ? `<p class="noprint"><a href="#/change-count">عدّ الفكة</a> <span class="badge b-warn" id="shChangeDue" hidden>حان موعده</span></p>` : ""}
     ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
@@ -13573,6 +13576,10 @@ async function viewShift(opts = {}) {
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
   walkCount($("#shClose"), "[data-d]");
+  $("#shToCount")?.addEventListener("click", () => {       // the figures of the day and the expense from the drawer stand above it on a phone
+    $("#shClose").scrollIntoView({ block: "start" });
+    $("#shClose [data-d]").focus({ preventScroll: true });
+  });
   wireHist();
   if ($("#shChangeDue")) api("/api/cash/change-count").then((c) => { $("#shChangeDue").hidden = !c.due; }).catch(() => { /* تذكير فقط */ });
   if ($("#shHealth")) dayHealth($("#shHealth")).catch(() => { $("#shHealth").remove(); });
@@ -15905,6 +15912,7 @@ async function viewCustomer(id) {
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
   app.innerHTML = `<section class="panel"><a href="#/customers">العملاء</a><div class="row between"><h1>${esc(c.name)}</h1>
       ${ME.permissions.includes("sales.create") ? `<button class="btn" id="cuSale">فاتورة له</button>` : ""}</div>
+    <details class="cu-data" ${PHONE.matches ? "" : "open"}><summary>بيانات العميل</summary>
     <div class="formgrid"><label class="f">الاسم بالعربي <input id="cName" value="${esc(c.name)}" ${canM ? "" : "disabled"}></label>
       <label class="f">اسم آخر (بالإنجليزية أو اسم الزوجة) <input id="cName2" value="${esc(c.name_alt || "")}" ${canM ? "" : "disabled"}></label>
       <label class="f">الهاتف <input id="cPhone" value="${esc(c.phone || "")}" inputmode="tel" ${canM ? "" : "disabled"}></label>
@@ -15918,7 +15926,7 @@ async function viewCustomer(id) {
     <label class="chk mt"><input type="checkbox" id="cWa" ${c.whatsapp_ok ? "checked" : ""} ${canM ? "" : "disabled"}> يوافق على تلقي رسائل واتساب منا (تذكير الطلب الشهري)</label>
     <div class="row mt" id="cKt">${c.contract ? `<span class="chip">🤝 تعاقد: ${esc(c.contract.name)} — محلي ${pct(c.contract.discount_local_bp)}% / مستورد ${pct(c.contract.discount_imported_bp)}%</span>` : `<span class="muted">ليس على تعاقد</span>`}
       ${ME.permissions.includes("contracts.manage") ? `<select id="cKtSel"><option value="">— بدون تعاقد —</option></select><button class="btn small secondary" id="cKtSave">اربط</button>` : ""}</div>
-    ${canM ? `<button class="btn small secondary mt" id="cSave">احفظ</button>` : ""}</section>
+    ${canM ? `<button class="btn small secondary mt" id="cSave">احفظ</button>` : ""}</details></section>
   <div class="totals"><div class="${c.balance > 0 ? "t-err" : "t-ok"}">${c.balance > 0 ? "✕ عليه" : c.balance < 0 ? "له" : "✓ لا شيء عليه"}<b>${money(Math.abs(c.balance))} ج</b><span>الحد المسموح ${money(c.credit_limit)} ج</span></div>
     <div class="${c.whatsapp_ok ? "t-ok" : ""}">${c.whatsapp_ok ? "✓ موافق على واتساب" : "لا يوافق على الرسائل"}<b>${esc(c.phone || "—")}</b></div></div>
   ${canM && c.balance > 0 ? `<form class="panel row" id="cPay"><h2 class="grow">تحصيل من الحساب</h2><label class="f">المبلغ (ج) <input name="a" type="number" step="0.01" min="0" required></label>
@@ -15939,7 +15947,7 @@ async function viewCustomer(id) {
         <input id="rQty" type="number" min="1" value="1" class="narrow" title="الكمية بالعلبة"><select id="rEvery"><option value="30">كل شهر</option><option value="15">كل 15 يومًا</option><option value="60">كل شهرين</option></select>
         <button class="btn small">أضف</button></form><div id="rRes" class="cands"></div>` : ""}
       <p class="muted">البرنامج يقترح وأنت تؤكد. لا تُرسل أي رسالة تلقائيًا: زر واتساب يفتح المحادثة والرسالة جاهزة، وأنت من يضغط إرسال. ولا تحتوي الرسالة على اسم الدواء.</p></section>
-    <section class="panel"><h2>الحساب</h2><table><thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>
+    <section class="panel" id="cAccount"><h2>الحساب</h2><table><thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>
       ${!c.ledger ? `<tr><td colspan="3" class="muted">حساب العميل بيظهر لمسؤول العملاء بس</td></tr>` : c.ledger.map((l) => `<tr><td>${esc(dayDmy(l.created_at))}</td><td>${esc(CL_KIND[l.kind] || l.kind)}${l.note ? ` — ${esc(l.note)}` : ""}</td>
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">لا توجد حركات</td></tr>`}</tbody></table>
       <h2 class="mt">آخر الفواتير</h2><ul class="plain">${c.sales.map((x) => `<li><a href="#/sales/${esc(x.id)}">فاتورة ${x.sale_no}</a> — ${money(x.total)} ج — ${esc(dayDmy(x.completed_at))}</li>`).join("") || (c.sales_not_shown ? "" : `<li class="muted">لا يوجد</li>`)}
