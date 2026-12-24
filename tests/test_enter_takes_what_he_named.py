@@ -155,7 +155,11 @@ ONCE = HEAD + r"""
   const held = async () => { for (let i = 0; i < 12; i++) { await p.keyboard.down('Enter'); await p.waitForTimeout(30); } await p.keyboard.up('Enter'); };
   await twice('search', 700, enters(2, 80)); await twice('search held', 500, held); await twice('marked', 700, enters(3, 120)); await twice('marked held', 500, held);
   await twice('marked pressed', 500, async () => { const b = p.locator('#posRes [data-add]').first(); await b.click(); await b.click({ force: true, timeout: 300 }).catch(() => {}); });
-  // the same name again, on purpose, is another box; and a box scanned twice is two
+  // the one he named, whether the list had time to come before his Enter or not
+  for (const wait of [0, 700]) { await next(); slow = 250; await p.keyboard.type('corvanol 5', { delay: 15 }); await p.waitForTimeout(wait); await p.keyboard.press('Enter'); await still(); await still(); out['named ' + wait] = await bill(); }
+  // several named: the first press of a fast hand opens the list and takes none
+  await next(); slow = 250; await p.keyboard.type('corvanol', { delay: 15 }); await p.keyboard.press('Enter'); await still(); out.several = [await bill(), await p.locator('#posRes .res').count()];
+  // the same name again, on purpose, is another box
   await next(); await type('Zentrovex'); await p.keyboard.press('Enter'); await still(); await type('Zentrovex'); await p.keyboard.press('Enter'); await still(); out.again = await bill();
 """ + TAIL
 
@@ -202,6 +206,7 @@ class TestAtTheCounter(Shelf):
         out = run_node(self, ONCE, "owner", OWNER_PW)
         self.assertEqual(out.pop("errors"), [])
         self.assertEqual(out.pop("again"), ["ZENTROVEX 20MG × 2"])
+        self.assertEqual((out.pop("named 0"), out.pop("named 700"), out.pop("several")), (["CORVANOL 5MG × 1"], ["CORVANOL 5MG × 1"], [[], 3]))
         self.assertEqual(out, dict.fromkeys(("search", "search held", "marked", "marked held", "marked pressed"), ["ZENTROVEX 20MG × 1"]))
 
     def test_a_customers_name_is_never_a_medicine(self):
