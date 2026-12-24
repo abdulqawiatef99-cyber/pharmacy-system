@@ -3395,6 +3395,12 @@ function invoiceCardButton(attribute, value, key) {
 }
 
 function lineIssues(lineId) { return CUR.issues.filter((i) => i.line_id === lineId); }
+// The reason he wrote for it, if it was accepted. The line said «⛔ … اكتب السبب» for ever, on the approved invoice too (24/12/2026); there
+// nothing is asked any more, whatever the day's own figures (the sales, the days left) say of it now.
+const acceptedWhy = (i) => (i.acknowledged || CUR.invoice.status !== "draft") && (CUR.invoice.acknowledged_issues || [])
+  .findLast((a) => a.code === i.code && (a.line_id || null) === (i.line_id || null))?.reason;
+const issueSaid = (i) => { const why = acceptedWhy(i);
+  return why ? `✓ <span>اتقبل:</span> <b>${esc(why)}</b> · <span>${esc(i.message)}</span>` : (i.level === "error" && CUR.invoice.status === "draft" ? "⛔ " : "⚠️ ") + esc(i.message); };
 
 let invoiceChromeObserver;
 function sizeInvoiceLayout() {
@@ -4185,7 +4191,7 @@ app.addEventListener("click", (e) => {
 function renderLine(l) {
   const draft = CUR.invoice.status === "draft";
   const iss = lineIssues(l.id).filter((i) => !draft || i.code !== "public_price_changed");
-  const hasErr = iss.some((i) => i.level === "error" && !i.acknowledged);
+  const hasErr = draft && iss.some((i) => i.level === "error" && !i.acknowledged);
   let match;
   if (l.item_id && l.match_status !== "suggested") {
     match = `<div><span data-line-item dir="auto">${esc(itemLabel(l.item))}</span> ${l.match_status === "confirmed" ? '<span class="badge b-ok pu-sure">مؤكد</span>' : '<span class="badge b-ok">تلقائي</span>'}</div>
@@ -4206,7 +4212,7 @@ function renderLine(l) {
   return `<tr data-purchase-line="${esc(l.id)}" class="${hasErr ? "has-err" : ""}" ${rest ? "data-rest-open" : ""}>
     <td>${l.line_no}</td>
     <td class="name"><div class="raw ${same ? "pu-same" : ""}">${esc(l.raw_name)}</div>${match}
-      <div class="pu-said"><div>${iss.map((i) => `<div class="muted">${(i.level === "error" ? "⛔ " : "⚠️ ") + esc(i.message)}</div>`).join("")}
+      <div class="pu-said"><div>${iss.map((i) => `<div class="muted">${issueSaid(i)}</div>`).join("")}
         ${draft ? `<small class="badge b-warn" id="${esc(warningId)}" data-price-warning role="status" ${warning ? "" : "hidden"}>${esc(warning)}</small>` : ""}</div></div></td>
     <td data-label="كمية">${fieldInput(l, "qty", l.qty ?? "", { step: "1" })}</td>
     <td data-label="بونص" data-rest data-purchase-bonus ${CUR.invoice.supplier_type === "warehouse" ? "hidden" : ""}>${fieldInput(l, "bonus_qty", l.bonus_qty ?? 0, { step: "1" })}</td>

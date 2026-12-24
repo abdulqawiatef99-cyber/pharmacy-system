@@ -174,6 +174,7 @@ window.I18N_EN = {
 "التقويم": "Calendar",
 "سعر الصيدلي": "Purchase price",
 "الصلاحية من الباركود": "Expiry from barcode",
+"اتقبل:": "Accepted:",
 "الباركود مش مسجل على أي صنف. سجّله من كارت الصنف.": "This barcode is unregistered. Register it from the item card.",
 "إجمالي الكمية لهذا الصنف أعلى من المعتاد. راجع الكمية واكتب سبب قبولها": "The total quantity for this item is higher than usual. Review it and enter a reason for accepting it.",
 "فيه فرق سعر كبير عن سعر الجمهور. راجع السعر واكتب سبب قبوله": "The price differs substantially from the public price. Review it and enter a reason for accepting it.",
