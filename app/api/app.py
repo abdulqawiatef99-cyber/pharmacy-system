@@ -214,7 +214,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/expired-request/", "/expired-register", "/early-request", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -2054,6 +2054,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(await run_in_threadpool(eb.set_enabled, db, ctx, b.get("enabled")))
         ctx.require(eb.PERMISSION)
         return J({"enabled": eb.enabled(db, ctx.org_id)})
+
+    @handler
+    async def expired_returns_api(req):
+        """Decision 715 of 2026: the expired go back to the supplier. The whole screen (GET), what is put apart (POST), the switch (PUT)."""
+        from ..procurement import expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "GET":
+            return J({"early": await off_loop(er.early, db, ctx)} if req.query_params.get("early") == "1" else await off_loop(er.board, db, ctx))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if req.method == "PUT":
+            return J(await run_in_threadpool(er.set_enabled, db, ctx, b.get("enabled")))
+        return J(await run_in_threadpool(er.set_aside, db, ctx, b.get("lines")))
+
+    @handler
+    async def expired_returns_undo(req):
+        from ..procurement import expired_returns as er
+        return J(await run_in_threadpool(er.undo, db, await run_in_threadpool(ctx_of, req), req.path_params["id"]))
+
+    @handler
+    async def expired_request_api(req):
+        """One request to one supplier: made, cancelled, or closed by his receipt."""
+        from ..procurement import expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        rid, action = req.path_params.get("id"), req.path_params.get("action")
+        if not rid:
+            return J(await run_in_threadpool(er.ask, db, ctx, b.get("supplier_id"), b.get("rows"), b.get("requested_on")))
+        if action == "cancel":
+            return J(await run_in_threadpool(er.cancel, db, ctx, rid))
+        if action == "received":
+            return J(await run_in_threadpool(er.received, db, ctx, rid, b.get("received_on"), b.get("receipt_no"), b.get("lines")))
+        raise NotFound(msg("backup.bad_action"))
+
+    @handler
+    async def expired_request_page(req):
+        """A4: the request to the supplier, and the notice to the Authority's branch on a sheet of its own; or the letter to a supplier
+        whose days have passed (?late=1)."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = ctx_of(req)
+        org, q = expired_papers.pharmacy(db, ctx.org_id), er.paper(db, ctx, req.path_params["id"])
+        late = req.query_params.get("late") == "1" and q["days_left"] < 0 and not q["closed"]
+        page = expired_papers.reminder_page(org, q, local_today().isoformat()) if late else expired_papers.request_page(org, q)
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def early_request_page(req):
+        """A4: what will not sell before its date, asked of the supplier it came from while it is still good."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        rows = await off_loop(er.early_of, db, ctx, req.query_params.get("supplier", ""))
+        page = expired_papers.early_page(expired_papers.pharmacy(db, ctx.org_id), rows[0]["supplier"], rows, local_today().isoformat())
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def expired_register_page(req):
+        from ..procurement import expired_papers, expired_returns as er
+        ctx, qp = ctx_of(req), req.query_params
+        a, b = qp.get("from", ""), qp.get("to", "")
+        return Response(expired_papers.register_page(expired_papers.pharmacy(db, ctx.org_id), er.register(db, ctx, a, b), a, b), media_type="text/html; charset=utf-8")
 
     @handler
     async def batch_expiry_correct(req):
@@ -6208,6 +6273,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/expired-returns", expired_returns_api, methods=["GET", "POST", "PUT"]),
+        Route("/api/expired-returns/{id}/undo", expired_returns_undo, methods=["POST"]),
+        Route("/api/expired-requests", expired_request_api, methods=["POST"]),
+        Route("/api/expired-requests/{id}/{action}", expired_request_api, methods=["POST"]),
+        Route("/expired-request/{id}", expired_request_page),
+        Route("/expired-register", expired_register_page),
+        Route("/early-request", early_request_page),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
         Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),
