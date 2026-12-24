@@ -1416,8 +1416,6 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #qa > .row > label.grow { flex: 1 1 calc(100% - 60px); min-inline-size: 0; }
   #qa > :is(#qaRes, #qaPicked, #qaErr) { order: -1; flex: 1 1 100%; margin: 0; }
   #qa .narrow { inline-size: 100%; }
-  #app .purchase-fields > label { flex: 1 1 calc(50% - 5px); }      /* two across the glass: a third of it stood empty, and an hour was cut to «:00» */
-  .purchase-fields > label > input[readonly] { padding-inline: 6px; font-size: .8125rem; }
   #qa > .row > .row > label.f { flex: 1 1 28%; }
   #qaAdd { flex: 1 1 100%; }
   .purchase-summary .totals { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
@@ -1433,6 +1431,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media screen and (max-width: 600px) {
   #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
   #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+  #app .purchase-fields > label { flex: 1 1 calc(50% - 5px); }      /* two across the glass: a third of it stood empty, and an hour was cut to «:00» */
+  .purchase-fields > label > input[readonly] { padding-inline: 6px; font-size: .8125rem; }
 }
 
 @media print {
