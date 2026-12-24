@@ -65,6 +65,32 @@ const { chromium } = require('playwright');
 })().catch((e) => { console.error(e); process.exit(1); });
 """
 
+# a lot received before its item's pack was corrected: its row says why, and nothing chooses it
+STUCK = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+  const b = await chromium.launch(), out = { errors: [] };
+  const p = await (await b.newContext({ viewport: { width: 1366, height: 768 } })).newPage();
+  p.on('pageerror', (e) => out.errors.push(e.message));
+  await p.goto(base + '/'); await p.waitForSelector('#loginForm');
+  await p.evaluate(async ([u, w]) => { await fetch('/api/auth/login', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ username: u, password: w }) });
+    const { organization, user } = await (await fetch('/api/me')).json();
+    localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); }, [user, pw]);
+  await p.goto(base + '/#/expired-returns'); await p.reload(); await p.waitForSelector('#erBody [data-stuck]');
+  out.row = await p.evaluate(() => { const r = document.querySelector('[data-stuck]').closest('tr');
+    return { text: r.innerText.replace(/\s+/g, ' '), pick: r.querySelector('[data-pick]').disabled, box: r.querySelector('[data-box]').disabled,
+      sup: !!r.querySelector('[data-sup]'), less: !!r.querySelector('[data-less]'), link: r.querySelector('[data-stuck] a').getAttribute('href') }; });
+  await p.locator('#erAll').check();
+  out.all = await p.evaluate(() => [[...document.querySelectorAll('[data-pick]')].map((e) => e.checked), document.querySelector('#erPut').innerText]);
+  // its box is scanned: the row is found and shown, and still not chosen
+  await p.fill('#erQ', '6229876543210'); await p.press('#erQ', 'Enter'); await p.waitForFunction(() => !document.querySelector('#erQ').value);
+  out.scanned = await p.evaluate(() => document.querySelector('[data-stuck]').closest('tr').querySelector('[data-pick]').checked);
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
 
 @needs_browser
 class TestTheThreeSteps(APICase, Case):
@@ -112,6 +138,27 @@ class TestTheThreeSteps(APICase, Case):
 
     def test_on_a_phone(self):
         self.steps(390, 844, True)
+
+    def test_a_lot_whose_pack_was_corrected_since_is_said_and_never_chosen(self):
+        """REVIEW on 974 (24/12/2026): half of such a lot stood as «no invoice», was written and asked for, and refused at the receipt."""
+        from app.catalog import repack
+        it = self.item("Zan Packed Tab")
+        self.buy(it, 3, 8000, lot="PK1")
+        repack.correct_pack(self.db, self.ctx, it, 2, "العلبة شريطان")
+        with self.db.transaction():
+            self.db.execute("INSERT INTO item_barcodes (org_id, item_id, barcode) VALUES (?,?,'6229876543210')", (self.ctx.org_id, it))
+            self.db.execute("UPDATE batches SET expiry_date=?, expiry_precision='day' WHERE item_id=?", ((TODAY - timedelta(days=9)).isoformat(), it))
+        er.set_enabled(self.db, self.ctx, True)
+        o = run_node(self, STUCK, "owner", OWNER_PW)
+        self.assertEqual(o["errors"], [])
+        row = o["row"]
+        self.assertEqual((row["pick"], row["box"], row["sup"], row["less"], row["link"]), (True, True, False, False, "#/expired-zero"))
+        for words in ("zan packed tab", "3 علبة", "مورد تجربة أ", "لا ترجع للمورد من هنا: عُدّل عدد وحدات العبوة بعد استلامها.", "صفّرها من", "تصفير المنتهي جماعي"):
+            self.assertIn(words, row["text"].lower())
+        picks, button = o["all"]
+        self.assertEqual((len(picks), sum(picks), button), (4, 3, "سجّل المختار في سجل المنتهي (3)"), "«الكل» takes what may be chosen")
+        self.assertFalse(o["scanned"])
+        self.assertEqual(self.db.one("SELECT count(*) n FROM expired_register")["n"], 0)
 
     def test_more_lines_than_one_request_holds_go_out_in_two(self):
         """Codex on 974: a supplier with more than 200 lines in the register had a button that was always refused. Here one request holds one."""
