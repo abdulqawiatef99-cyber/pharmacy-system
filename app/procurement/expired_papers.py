@@ -74,6 +74,20 @@ def request_page(org: dict, q: dict) -> str:
     return PAGE.format(title=e(title), body=ask + tell)
 
 
+def early_page(org: dict, supplier: str, rows: list[dict], today: str) -> str:
+    """Six months or less before the date: what the supplier is asked to agree to take. He may refuse."""
+    title = "طلب استرداد أدوية قاربت انتهاء الصلاحية"
+    body = "".join(
+        f"<tr><td>{n}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_expiry(r['expiry_date'])}</td><td class='n'>{r['packs']} علبة</td>"
+        f"<td><bdi>{e(r['invoice_no'] or '—')}</bdi></td><td class='n'>{_day(r['invoice_date'])}</td><td></td></tr>" for n, r in enumerate(rows, 1))
+    return PAGE.format(title=title, body=(
+        f'<main class="doc">{_head(org, title)}<p>السادة: <b>{e(supplier)}</b></p><p>التاريخ: {_day(today)}</p>'
+        f'<p>نرجو الموافقة على استرداد الأدوية الآتية المورَّدة منكم، والمتبقي على انتهاء صلاحيتها ستة أشهر أو أقل، وفق قرار رئيس هيئة الدواء المصرية رقم {RULES["decision"]}،'
+        ' وإفادتنا بما توافقون على استلامه وقيمته.</p>'
+        "<table><thead><tr><th>م</th><th>الصنف</th><th>رقم التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>رقم فاتورة الشراء</th><th>تاريخها</th><th>رد المورد</th></tr></thead>"
+        f'<tbody>{body}</tbody></table><div class="sign"><p>ختم الصيدلية وتوقيعها: ................</p><p>رد المورد (الاسم والتوقيع والتاريخ): ................</p></div></main>'))
+
+
 def register_page(org: dict, rows: list[dict], date_from: str, date_to: str) -> str:
     body = "".join(
         f"<tr><td>{n}</td><td class='n'>{_day(r['day'])}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_expiry(r['expiry_date'])}</td>"

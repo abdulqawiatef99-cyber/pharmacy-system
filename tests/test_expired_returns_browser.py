@@ -19,7 +19,7 @@ const { chromium } = require('playwright');
   const b = await chromium.launch(), out = { errors: [], asked: [] };
   const ctx = await b.newContext({ viewport: { width: +width, height: +height }, hasTouch: phone === '1', isMobile: phone === '1' }), p = await ctx.newPage();
   p.on('pageerror', (e) => out.errors.push(e.message));
-  p.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.startsWith('/expired-re')) out.asked.push(u.pathname.split('/')[1] + u.search); });
+  p.on('request', (r) => { const u = new URL(r.url()); if (/^\/(expired-re|early-request)/.test(u.pathname)) out.asked.push(u.pathname.split('/')[1] + u.search); });
   await p.goto(base + '/'); await p.waitForSelector('#loginForm');
   await p.evaluate(async ([u, w]) => { await fetch('/api/auth/login', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify({ username: u, password: w }) });
@@ -56,6 +56,9 @@ const { chromium } = require('playwright');
   await p.waitForFunction(() => !document.querySelector('form[data-form]')); out.took = await heads();
   out.ended = await p.evaluate(() => [...document.querySelectorAll('#erBody details')].map((d) => d.querySelector('summary').innerText));
   await go('#erReg'); await p.waitForFunction(() => /سجل/.test(document.querySelector('#printFrame')?.contentDocument?.title || ''));
+  // 4. what will not sell by its date, while it is still good
+  await go('#erEarlyGo'); await p.waitForSelector('[data-early]'); out.early = await p.evaluate(() => document.querySelector('#erEarly').innerText.replace(/\s+/g, ' ')); await wide('early');
+  await go('[data-early]'); await p.waitForFunction(() => /استرداد/.test(document.querySelector('#printFrame')?.contentDocument?.title || ''));
   await p.goto(base + '/#/expired-zero'); await p.waitForSelector('#ezBody table'); out.kept = await p.evaluate(() => document.querySelector('[data-ez-kept]')?.innerText || '');
   await p.goto(base + '/#/reports'); await p.waitForSelector('[data-exp-returns]');
   console.log(JSON.stringify(out)); await b.close();
@@ -71,12 +74,15 @@ class TestTheThreeSteps(APICase, Case):
         rules.start(), self.addCleanup(rules.stop)
         self.bought, self.moved = self.item("Zan Bought Tab"), self.item("Zan Moved Tab")
         self.buy(self.bought, 2, 8000, lot="KX1")
+        near = self.item("Zan Near Tab")
+        self.buy(near, 3, 7000, lot="NR1")
         with self.db.transaction():
             self.db.execute("INSERT INTO item_barcodes (org_id, item_id, barcode) VALUES (?,?,'6221234567890')", (self.ctx.org_id, self.moved))
             for item, lot, days in ((self.moved, "1-12", 3), (self.moved, "1-13", 4)):
                 b = inventory.get_or_create_batch(self.db, self.ctx, item, lot, (TODAY - timedelta(days=days)).isoformat())
                 inventory.post_movement(self.db, self.ctx, item_id=item, qty_delta=3, batch_id=b, movement_type="opening")
             self.db.execute("UPDATE batches SET expiry_date=?, expiry_precision='day' WHERE item_id=?", ((TODAY - timedelta(days=9)).isoformat(), self.bought))
+            self.db.execute("UPDATE batches SET expiry_date=?, expiry_precision='day' WHERE item_id=?", ((TODAY + timedelta(days=70)).isoformat(), near))
 
     def steps(self, width, height, phone):
         code = f"0106221234567890{TODAY - timedelta(days=4):17%y%m%d}10MK9"          # the square code of a box of the lot that ended four days ago
@@ -94,10 +100,12 @@ class TestTheThreeSteps(APICase, Case):
         self.assertIn("1 تشغيلة معزولة", o["kept"])
         r = self.db.one("SELECT qty_base, box_batch, invoice_no, source FROM expired_register WHERE item_id=?", (self.moved,))
         self.assertEqual(tuple(r), (2, "MK9", "B-77", "typed"))
-        self.assertEqual([a.split("?")[0] for a in o["asked"]], ["expired-request", "expired-register"])
+        self.assertEqual([a.split("?")[0] for a in o["asked"]], ["expired-request", "expired-register", "early-request"])
+        for words in ("مورد تجربة أ", "ZAN NEAR TAB", "3 علبة", "باقي 70 يوم", "T2"):
+            self.assertIn(words, o["early"])
         self.assertEqual(self.db.one("SELECT sum(qty) q FROM stock_balances WHERE item_id=?", (self.bought,))["q"], 1)
         self.assertEqual(self.db.one("SELECT reason FROM supplier_return_lines")["reason"], "expired")
-        self.assertEqual({k: v[0] <= 0 and v[1] == [] for k, v in o["wide"].items()}, {"closed": True, "register": True, "receipt": True}, o["wide"])
+        self.assertEqual({k: v[0] <= 0 and v[1] == [] for k, v in o["wide"].items()}, {"closed": True, "register": True, "receipt": True, "early": True}, o["wide"])
 
     def test_at_the_counter(self):
         self.steps(1366, 768, False)

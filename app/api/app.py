@@ -214,7 +214,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/expired-request/", "/expired-register", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/expired-request/", "/expired-register", "/early-request", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -2061,7 +2061,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..procurement import expired_returns as er
         ctx = await run_in_threadpool(ctx_of, req)
         if req.method == "GET":
-            return J(await off_loop(er.board, db, ctx))
+            return J({"early": await off_loop(er.early, db, ctx)} if req.query_params.get("early") == "1" else await off_loop(er.board, db, ctx))
         b = await body(req)
         if not isinstance(b, dict):
             raise ValidationFailed(msg("api.body_invalid"))
@@ -2101,6 +2101,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         org, q = expired_papers.pharmacy(db, ctx.org_id), er.paper(db, ctx, req.path_params["id"])
         late = req.query_params.get("late") == "1" and q["days_left"] < 0 and not q["closed"]
         page = expired_papers.reminder_page(org, q, local_today().isoformat()) if late else expired_papers.request_page(org, q)
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def early_request_page(req):
+        """A4: what will not sell before its date, asked of the supplier it came from while it is still good."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        rows = await off_loop(er.early_of, db, ctx, req.query_params.get("supplier", ""))
+        page = expired_papers.early_page(expired_papers.pharmacy(db, ctx.org_id), rows[0]["supplier"], rows, local_today().isoformat())
         return Response(page, media_type="text/html; charset=utf-8")
 
     @handler
@@ -6269,6 +6279,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/expired-requests/{id}/{action}", expired_request_api, methods=["POST"]),
         Route("/expired-request/{id}", expired_request_page),
         Route("/expired-register", expired_register_page),
+        Route("/early-request", early_request_page),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
         Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),

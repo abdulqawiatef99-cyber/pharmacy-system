@@ -14,7 +14,7 @@ from app.core.clock import local_today
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.dataimport.estock_archive import NAME
 from app.inventory import expired_bulk, service as inv
-from app.procurement import expired_papers, expired_returns as er
+from app.procurement import clearance, expired_papers, expired_returns as er
 from tests.test_cost_layers import Case
 from tests.test_procurement_estock_quotes import archive
 
@@ -40,11 +40,11 @@ class Expired(Case):
             self.db.execute("UPDATE batches SET expiry_date=?, expiry_precision='day' WHERE item_id=? AND batch_no=?", (day, item, lot))
         return self.db.one("SELECT id FROM batches WHERE item_id=? AND batch_no=?", (item, lot))["id"]
 
-    def opening(self, item, units, lot="1-12", days=5):
+    def opening(self, item, units, lot="1-12", days=5, cost=Decimal("50")):
         """Units that came with the move: no invoice of this program brought them."""
         with self.db.transaction():
             b = inv.get_or_create_batch(self.db, self.ctx, item, lot, (TODAY - timedelta(days=days)).isoformat())
-            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=units, batch_id=b, movement_type="opening", unit_cost=Decimal("50"))
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=units, batch_id=b, movement_type="opening", unit_cost=cost)
         return b
 
     def board(self, ctx=None):
@@ -111,22 +111,60 @@ class TestTheList(Expired):
         self.expire(it, days=-3), self.expire(far, days=-200)
         self.assertEqual([(c["name_en"], c["qty"]) for c in self.board()["coming"]], [("Zan Soon", 2)])
 
+    def bought_before(self, item, *rows):
+        """The old program's purchases of one item: (number, vendor, day, expiry); 84 and 85 are the two suppliers, 99 is nobody here."""
+        with closing(archive(self.archive_file, self.ctx.org_id)) as con, con:
+            con.execute("ALTER TABLE e_Purchase_header ADD COLUMN bill_number TEXT")
+            con.execute("ALTER TABLE e_Purchase_details ADD COLUMN exp_date TEXT")
+            con.execute("INSERT INTO map_items VALUES ('901', ?)", (item,))
+            con.execute("INSERT INTO map_suppliers VALUES ('84', ?), ('85', ?)", (self.sup, self.sup2))
+            for no, vendor, day, exp in rows:
+                con.execute("INSERT INTO e_Purchase_header (purchase_id, vendor_id, bill_date, bill_number) VALUES (?,?,?,?)", (no, vendor, day + " 10:00:00", "B" + no))
+                con.execute("INSERT INTO e_Purchase_details (details_id, purchase_id, product_id, amount, exp_date) VALUES (?,?,'901','2',?)", (no, no, exp + "T00:00:00"))
+
     def test_stock_of_the_move_is_offered_the_old_programs_purchases(self):
         it = self.item("Zan Moved")
         self.opening(it, 6)
         month = (TODAY - timedelta(days=5)).isoformat()[:7]
-        with closing(archive(self.archive_file, self.ctx.org_id)) as con, con:
-            con.execute("ALTER TABLE e_Purchase_header ADD COLUMN bill_number TEXT")
-            con.execute("ALTER TABLE e_Purchase_details ADD COLUMN exp_date TEXT")
-            con.execute("INSERT INTO map_items VALUES ('901', ?)", (it,))
-            con.execute("INSERT INTO map_suppliers VALUES ('84', ?), ('85', ?)", (self.sup, self.sup2))
-            for no, vendor, day, exp in (("1", "84", "2026-01-10", month + "-01"), ("2", "85", "2026-06-02", "2029-01-01"), ("3", "85", "2026-02-01", month + "-01"), ("4", "99", "2026-07-01", month + "-01")):
-                con.execute("INSERT INTO e_Purchase_header (purchase_id, vendor_id, bill_date, bill_number) VALUES (?,?,?,?)", (no, vendor, day + " 10:00:00", "B" + no))
-                con.execute("INSERT INTO e_Purchase_details (details_id, purchase_id, product_id, amount, exp_date) VALUES (?,?,'901','2',?)", (no, no, exp + "T00:00:00"))
+        self.bought_before(it, ("1", "84", "2026-01-10", month + "-01"), ("2", "85", "2026-06-02", "2029-01-01"), ("3", "85", "2026-02-01", month + "-01"), ("4", "99", "2026-07-01", month + "-01"))
         [w] = self.board()["waiting"]
+        self.assertFalse(w["offers"][0]["only"], "two suppliers brought this expiry")
         self.assertEqual((w["qty"], w["supplier_id"], w["box_batch"]), (6, None, ""), "the counter of the old program is not the maker's number")
         self.assertEqual([(o["supplier"], o["invoice_no"], o["invoice_date"], o["same_expiry"]) for o in w["offers"]],
                          [("مورد تجربة ب", "B3", "2026-02-01", True), ("مورد تجربة أ", "B1", "2026-01-10", True), ("مورد تجربة ب", "B2", "2026-06-02", False)])
+
+    def test_one_supplier_alone_with_this_expiry_is_said_to_be_so(self):
+        it = self.item("Zan Alone")
+        self.opening(it, 6)
+        month = (TODAY - timedelta(days=5)).isoformat()[:7]
+        self.bought_before(it, *((str(n), "85", f"2026-0{n}-01", month + "-01") for n in range(1, 7)), ("7", "84", "2026-08-01", "2029-01-01"))
+        [w] = self.board()["waiting"]
+        self.assertEqual([(o["supplier"], o["invoice_no"], o.get("only")) for o in w["offers"]], [("مورد تجربة ب", f"B{n}", True if n == 6 else None) for n in (6, 5, 4, 3)])
+        self.assertIsNone(w["supplier_id"], "it is offered, never written down by itself")
+
+    def test_before_the_date_what_will_not_sell_stands_under_who_brought_it_last(self):
+        it, moved, far = self.item("Zan Early", pack=2), self.item("Zan Early Moved"), self.item("Zan Early Far")
+        self.buy(it, 3, 8000), self.buy(it, 4, 7000, supplier=self.sup2), self.buy(far, 2, 8000)
+        self.expire(it, days=-60)
+        b = self.opening(moved, 5, days=-60)
+        month = (TODAY + timedelta(days=60)).isoformat()[:7]
+        self.bought_before(moved, ("1", "84", "2026-01-10", month + "-01"), ("2", "85", "2026-02-10", "2029-01-01"))
+        near = {"near": {"rows": [{"item_id": it, "batch": self.db.one("SELECT id FROM batches WHERE item_id=?", (it,))["id"], "batch_no": "L1", "expiry_date": "2027-01-31", "days_left": 60, "price": 10000, "packs": 5}]}}
+        with patch.object(clearance, "offer", return_value=near):
+            self.assertEqual([(r["supplier"], r["packs"], r["qty"], r["invoice_no"], r["box_batch"], r["value"]) for r in er.early(self.db, self.ctx)],
+                             [("مورد تجربة ب", 4, 8, "T2", "L1", 40000), ("مورد تجربة أ", 1, 2, "T1", "L1", 10000)], "the oldest boxes are the ones that sell")
+        rows = er.early(self.db, self.ctx)                                                          # the clearance offer's own count: nothing sold, nothing will be
+        self.assertEqual({(r["name_en"], r["supplier"], r["packs"], r["invoice_no"], r["from_archive"]) for r in rows},
+                         {("Zan Early", "مورد تجربة أ", 3, "T1", False), ("Zan Early", "مورد تجربة ب", 4, "T2", False), ("Zan Early Moved", "مورد تجربة أ", 5, "B1", True)})
+        self.assertEqual([r["box_batch"] for r in rows if r["batch_id"] == b], [""])
+        mine = er.early_of(self.db, self.ctx, self.sup)
+        page = expired_papers.early_page(HERE, mine[0]["supplier"], mine, TODAY.isoformat())
+        for words in ("طلب استرداد أدوية قاربت انتهاء الصلاحية", "مورد تجربة أ", "Zan Early Moved", "5 علبة", "B1", "715 لسنة 2026"):
+            self.assertIn(words, page)
+        for bad in ("", None, "x"):
+            self.refused(None, er.early_of, self.db, self.ctx, bad)
+        for right in ("costs.read", "purchases.read", "inventory.read"):
+            self.refused(None, er.early, self.db, replace(self.ctx, permissions=self.ctx.permissions - {right}))
 
     def test_the_share_of_the_month(self):
         it = self.item("Zan Share")
@@ -236,6 +274,53 @@ class TestTheRequest(Expired):
         self.take(self.ask(), {self.it: 4, self.two: 0}, value=3000)
         self.assertEqual((self.balance(self.it), self.balance(self.two), self.owed(self.sup) - before), (2, 2, -6000))
         self.assertEqual([(w["name_en"], w["qty"]) for w in self.board()["waiting"]], [("Zan Two", 2), ("Zan One", 2)])
+
+    def test_what_is_left_of_a_line_with_a_bonus_goes_back_at_the_value_on_his_paper(self):
+        it = self.item("Zan Bonus")
+        self.buy(it, 10, 8000, bonus=2)
+        self.sell(it, 9)
+        self.expire(it)
+        [w] = [w for w in self.board()["waiting"] if w["item_id"] == it]
+        [r] = er.set_aside(self.db, self.ctx, [self.line(w)])["rows"]
+        self.rows[it] = r
+        q, before = self.ask(r), self.owed(self.sup)
+        self.assertIn("بونص", str(self.refused("value_required", self.take, q, {it: 3})))
+        self.assertEqual((self.balance(it), self.owed(self.sup)), (3, before))
+        self.take(q, {it: 3}, value=6500)
+        self.assertEqual((self.balance(it), self.owed(self.sup) - before), (0, -19500))
+
+    def test_he_took_it_and_paid_nothing(self):
+        before = self.owed(self.sup)
+        done = self.take(self.ask(self.rows[self.it]), {self.it: 6}, value=0)
+        self.assertEqual((self.balance(self.it), self.owed(self.sup) - before), (0, 0))
+        told = self.db.one("SELECT body FROM notifications WHERE entity_id=?", (done["return_id"],))["body"]
+        self.assertIn("بلا قيمة: لم يحسبها المورد في إيصاله رقم R-9", told)
+
+    def test_stock_of_the_move_goes_back_at_its_cost_and_one_with_no_cost_asks_for_its_value(self):
+        known, unknown = self.item("Zan Dear Moved"), self.item("Vex Unpriced Syrup")
+        self.opening(known, 2), self.opening(unknown, 1, lot="1-13", cost=None)
+        [b, a] = sorted((w for w in self.board()["waiting"] if not w["line_id"]), key=lambda w: w["name_en"])
+        self.rows |= dict(zip((known, unknown), er.set_aside(self.db, self.ctx, [self.line(a, supplier_id=self.sup), self.line(b, supplier_id=self.sup)])["rows"]))
+        q, before = self.ask(self.rows[known], self.rows[unknown]), self.owed(self.sup)
+        self.refused("value_required", self.take, q, {known: 2, unknown: 1})
+        er.received(self.db, self.ctx, q["id"], TODAY.isoformat(), "R-1", [{"id": self.rows[known], "taken": 2}, {"id": self.rows[unknown], "taken": 1, "box_value": 0}])
+        self.assertEqual((self.balance(known), self.balance(unknown), self.owed(self.sup) - before), (0, 0, -10000))
+
+    def test_one_lot_of_two_makers_numbers_is_two_rows_and_one_return(self):
+        lot = self.item("Zan Two Numbers")
+        self.buy(lot, 3, 8000)
+        self.expire(lot)
+        for n, box in ((1, "MK1"), (2, "MK2")):
+            [w] = [w for w in self.board()["waiting"] if w["item_id"] == lot]
+            er.set_aside(self.db, self.ctx, [self.line(w, qty_base=n, box_batch=box)])
+        rows = [r for r in self.board()["register"] if r["item_id"] == lot]
+        self.assertEqual([(r["qty_base"], r["box_batch"]) for r in rows], [(1, "MK1"), (2, "MK2")])
+        q, before = self.ask(*(r["id"] for r in rows)), self.owed(self.sup)
+        done = er.received(self.db, self.ctx, q["id"], TODAY.isoformat(), "R-2", [{"id": r["id"], "taken": r["qty_base"]} for r in rows])
+        self.assertEqual((self.balance(lot), self.owed(self.sup) - before, done["return_no"]), (0, -24000, 1))
+
+    def test_a_request_is_never_longer_than_one_return(self):
+        self.refused("request_too_long", er.ask, self.db, self.ctx, self.sup, [str(n) for n in range(201)])
 
     def test_he_took_nothing(self):
         done = self.take(self.ask(), {self.it: 0, self.two: 0}, no="")

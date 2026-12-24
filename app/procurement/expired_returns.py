@@ -23,7 +23,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 
 KEY = "expired_returns"
-RULES = {"decision": "715 لسنة 2026", "starts": "2027-01-07", "request_days": 15, "take_days": 15, "share_bp": 300}
+RULES = {"decision": "715 لسنة 2026", "starts": "2027-01-07", "request_days": 15, "take_days": 15, "share_bp": 300, "early_months": 6}
 MAX_ROWS = 300
 OFFERED = 4                 # of the old program's purchases, for one lot
 
@@ -88,7 +88,8 @@ def _parts(db: Database, ctx: Context, lot: dict, kept: dict[str, int]) -> list[
 
 
 def _archive(db: Database, ctx: Context, wanted: dict[str, set[str]]) -> dict[tuple[str, str], list[dict]]:
-    """{(item, expiry month): the old program's purchases of the item, the same expiry first, then the newest}, for {item: months}."""
+    """{(item, expiry month): the old program's purchases of the item, the same expiry first, then the newest}, for {item: months}.
+    `only` on the first of them: the item was bought with this expiry from that supplier and from nobody else."""
     from ..dataimport import estock_history as eh
     from ..dataimport.estock_units import ident
     if not wanted or not eh.available(db):
@@ -125,6 +126,8 @@ def _archive(db: Database, ctx: Context, wanted: dict[str, set[str]]) -> dict[tu
                 if k not in seen:
                     seen.add(k)
                     rows.append({**{f: x[f] for f in ("supplier_id", "invoice_no", "invoice_date")}, "same_expiry": x["month"] == m})
+            if rows:
+                rows[0]["only"] = len({x["supplier_id"] for x in rows if x["same_expiry"]}) == 1
             out[item, m] = rows[:OFFERED]
     return out
 
@@ -134,6 +137,55 @@ def _day_state(expiry: str, today: date) -> dict:
     """The last day to ask the supplier. A lot whose day passes before the decision starts has none: it says nothing of those."""
     due = date.fromisoformat(expiry) + timedelta(days=RULES["request_days"])
     return {"due": due.isoformat(), "days_left": (due - today).days, "before_decision": due.isoformat() < RULES["starts"]}
+
+
+def _papers_of(db: Database, ctx: Context, parts: list[dict], names: dict[str, str]) -> None:
+    """Writes on each part its supplier's name and its invoice; and on what no invoice of this program brought, the old program's
+    purchases that may be the one."""
+    invoices = {r["id"]: {"invoice_no": r["invoice_no"], "invoice_date": r["day"]} for r in db.all(
+        f"SELECT id, invoice_no, {paper_day_sql('invoice_date', 'approved_at')} day FROM purchase_invoices"
+        " WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, json.dumps(sorted({w["invoice_id"] for w in parts if w["invoice_id"]}))))}
+    wanted: dict[str, set[str]] = {}
+    for w in parts:
+        if not w["line_id"]:
+            wanted.setdefault(w["item_id"], set()).add(w["expiry_date"][:7])
+    old = _archive(db, ctx, wanted)
+    for w in parts:
+        w.update({"invoice_no": None, "invoice_date": None, **invoices.get(w["invoice_id"], {})})
+        w["supplier"] = names.get(w["supplier_id"])
+        w["offers"] = [{**o, "supplier": names.get(o["supplier_id"])} for o in old.get((w["item_id"], w["expiry_date"][:7]), ())] if not w["line_id"] else []
+
+
+def early(db: Database, ctx: Context) -> list[dict]:
+    """With six months or less left the pharmacy may ask and the supplier may agree. Of every lot that ends by then, the whole boxes
+    our own sales will not empty in time (the clearance offer's own count, and its right), under the supplier and the invoice that
+    brought them: what is left of a lot at its end is what came last. Read only; the dearest first."""
+    ctx.require("purchases.read")
+    from .clearance import offer
+    out, names = [], _names(db, ctx)
+    for x in offer(db, ctx, months=RULES["early_months"])["near"]["rows"]:
+        lot = db.one("SELECT sb.qty, i.name_en, i.name_ar, i.pack_size, i.base_unit_name FROM stock_balances sb JOIN items i ON i.id=sb.item_id AND i.org_id=sb.org_id"
+                     " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.batch_key=?", (ctx.org_id, ctx.branch_id, x["item_id"], x["batch"]))
+        need, pack = x["packs"], max(int(lot["pack_size"] or 1), 1)
+        for p in reversed(_parts(db, ctx, {"item_id": x["item_id"], "batch_id": x["batch"], "qty": lot["qty"]}, {})):
+            n = min(need, p["qty"] // pack)
+            if n > 0:
+                need -= n
+                out.append({**{k: x[k] for k in ("item_id", "expiry_date", "days_left")}, **{k: lot[k] for k in ("name_en", "name_ar", "pack_size", "base_unit_name")}, "batch_id": x["batch"],
+                            "box_batch": x["batch_no"] if p["line_id"] else "", **p, "qty": n * pack, "packs": n, "value": n * x["price"]})
+    _papers_of(db, ctx, out, names)
+    for r in out:                              # stock of the move: under the one supplier the old program bought it from with this expiry
+        r["from_archive"] = bool(r["offers"] and r["offers"][0].get("only"))
+        if r["from_archive"]:
+            r.update({k: r["offers"][0][k] for k in ("supplier_id", "supplier", "invoice_no", "invoice_date")})
+    return out
+
+
+def early_of(db: Database, ctx: Context, supplier_id: str) -> list[dict]:
+    rows = [r for r in early(db, ctx) if r["supplier_id"] and r["supplier_id"] == supplier_id]
+    if not rows:
+        raise NotFound("لا يوجد من هذا المورد ما تنتهي صلاحيته قبل أن يُباع")
+    return rows
 
 
 def _turn(w: dict) -> tuple:
@@ -174,27 +226,12 @@ def board(db: Database, ctx: Context) -> dict:
     from ..reports import expiry as exp
     today, names = local_today(), _names(db, ctx)
     kept, waiting = held(db, ctx), []
-    lots = _expired_rows(db, ctx, today)
-    invoices: dict[str, dict] = {}
-    for lot in lots:
+    for lot in _expired_rows(db, ctx, today):
         for p in _parts(db, ctx, lot, kept.get(lot["batch_id"], {})):
             waiting.append({**{k: lot[k] for k in ("item_id", "batch_id", "name_en", "name_ar", "pack_size", "base_unit_name", "expiry_date")}, **p,
                             # the maker's number is known when this program bought the lot; the move brought the old program's own counter
                             "box_batch": lot["batch_no"] if p["line_id"] else "", **_day_state(lot["expiry_date"], today)})
-            if p["invoice_id"]:
-                invoices[p["invoice_id"]] = {}
-    for r in db.all(f"SELECT id, invoice_no, {paper_day_sql('invoice_date', 'approved_at')} day FROM purchase_invoices"
-                    " WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, json.dumps(list(invoices)))):
-        invoices[r["id"]] = {"invoice_no": r["invoice_no"], "invoice_date": r["day"]}
-    wanted: dict[str, set[str]] = {}
-    for w in waiting:
-        if not w["line_id"]:
-            wanted.setdefault(w["item_id"], set()).add(w["expiry_date"][:7])
-    old = _archive(db, ctx, wanted)
-    for w in waiting:
-        w.update({"invoice_no": None, "invoice_date": None, **invoices.get(w["invoice_id"], {})})
-        w["supplier"] = names.get(w["supplier_id"])
-        w["offers"] = [{**o, "supplier": names.get(o["supplier_id"])} for o in old.get((w["item_id"], w["expiry_date"][:7]), ())] if not w["line_id"] else []
+    _papers_of(db, ctx, waiting, names)
     waiting.sort(key=_turn)
     end = exp.horizon_end(today, 1)
     cond, args = exp._where("near", today, end, None)
@@ -322,8 +359,11 @@ def ask(db: Database, ctx: Context, supplier_id, rows, requested_on=None) -> dic
     day = _day(requested_on, "تاريخ الطلب") if requested_on else today.isoformat()
     if day > today.isoformat():
         raise ValidationFailed("تاريخ الطلب بعد النهارده")
-    if not isinstance(rows, list) or not rows or len(rows) > MAX_ROWS or not all(isinstance(x, str) for x in rows):
+    from .returns import MAX_LINES                 # his receipt is one return: a longer request could never be received
+    if not isinstance(rows, list) or not rows or not all(isinstance(x, str) for x in rows):
         raise ValidationFailed("اختر أصناف الطلب أولًا")
+    if len(rows) > MAX_LINES:
+        raise ValidationFailed(f"الطلب الواحد حتى {MAX_LINES} سطر: اعمل أكثر من طلب", code="request_too_long")
     with db.transaction():
         if not db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (str(supplier_id or ""), ctx.org_id)):
             raise NotFound("المورد غير موجود")
@@ -367,7 +407,8 @@ def cancel(db: Database, ctx: Context, request_id: str) -> dict:
 # ------------------------------------------------------------------------------------------------------- 3. he took them
 def received(db: Database, ctx: Context, request_id: str, received_on, receipt_no, lines) -> dict:
     """What the supplier took, by his receipt: [{id, taken, box_value}]. What he took leaves the stock and his account by the
-    supplier's return; what he left goes back to the list of the expired. `box_value` None: at the price of his own invoice."""
+    supplier's return; what he left goes back to the list of the expired. `box_value` None: at the price of his own invoice; zero:
+    he took it and paid nothing for it."""
     _open_for(db, ctx, "purchases.approve")
     from . import returns
     day, no = _day(received_on, "تاريخ الإيصال"), str(receipt_no or "").strip()[:40]
@@ -388,10 +429,11 @@ def received(db: Database, ctx: Context, request_id: str, received_on, receipt_n
             db.execute("UPDATE expired_register SET taken_base=? WHERE id=? AND org_id=?", (taken, i, ctx.org_id))
             if taken:
                 back.append({"item_id": r["item_id"], "batch_id": r["batch_id"], "qty_base": taken, "reason": "expired",
-                             **({"box_value": value} if value is not None else {})})
+                             # a zero is what his receipt says of a box he took and did not pay for: that is the reason of it
+                             **({"box_value": value, "zero_reason": f"لم يحسبها المورد في إيصاله رقم {no}"} if value is not None else {})})
         if back and not no:
             raise ValidationFailed("اكتب رقم إيصال الشركة")
-        made = returns.create(db, ctx, q["supplier_id"], back, note=f"طلب مرتجع منتهي رقم {q['request_no']}، إيصال {no}") if back else None
+        made = returns.create(db, ctx, q["supplier_id"], back, note=f"طلب مرتجع منتهي رقم {q['request_no']}، إيصال {no}", leftovers=True) if back else None
         db.execute("UPDATE expired_requests SET received_on=?, receipt_no=?, return_id=?, closed_by=?, closed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')"
                    " WHERE id=? AND org_id=?", (day, no or None, made["id"] if made else None, ctx.user_id, request_id, ctx.org_id))
         audit.record(db, ctx, "expired.received", "expired_request", request_id,
