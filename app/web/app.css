@@ -124,6 +124,8 @@ input.ai { border-color: var(--ai); }
 .link-bar[hidden] { display: none; }
 /* the bar stands elsewhere: the words take a line of their own above the screen instead of covering its first one */
 body:is([data-topbar="bottom"], [data-topbar="left"], [data-topbar="right"]) .link-bar { position: sticky; }
+/* on a phone a message stands at the top too: what is said of the last press is read whole under the strip, and not behind it */
+@media screen and (max-width: 600px) { body:has(.invoice-workspace):has(#linkBar:not([hidden])) #toast { inset-block: calc(var(--dhikr-h, 0px) + 106px) auto; } }
 #farPc .steps, #phoneApp .steps { padding-inline-start: 1.4em; }
 #farPc .steps li, #phoneApp .steps li { margin-block: 8px; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
@@ -1316,8 +1318,6 @@ th[data-sort]::after { content: " " attr(data-dir); }
    bottom the approval of the invoice */
 @media screen and (max-width: 600px) {
   body:has(.pos.invoice-workspace) #toast, body:has(.purchase-workspace) #toast { inset-block: calc(var(--dhikr-h, 0px) + 6px) auto; }
-  /* the PC does not answer: what is said of the last press stands whole under the strip that says so, and not behind it */
-  body:has(.pos.invoice-workspace):has(#linkBar:not([hidden])) #toast, body:has(.purchase-workspace):has(#linkBar:not([hidden])) #toast { inset-block-start: calc(var(--dhikr-h, 0px) + 106px); }
 }
 /* a table read as cards (app.js tableCards): what decides first (the mark), then the figures by twos, each with the name of
    its column, and what is pressed or typed on a row of its own. The rights of one person: the right and his own answer;
