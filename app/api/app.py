@@ -296,35 +296,46 @@ class MobileHttpsRedirect:
 
     Runs after the Host check, so the name it redirects to is one the program already answers, and before every
     route, so no screen, cookie or password is ever served in plain to the shop network. The device itself
-    (loopback) is never touched: its port stays exactly as it is."""
+    (loopback) is never touched: its port stays exactly as it is.
 
-    def __init__(self, app, mobile):
-        self.app, self.mobile = app, mobile
+    One small page is served to the shop network in plain, on purpose: `/phone`, what the square code on the PC's
+    screen opens. A phone that has not got the pharmacy's certificate yet can open nothing else, and there is no
+    sign-in, no cookie and nothing of the pharmacy on it (app/core/phone_link.py)."""
+
+    def __init__(self, app, mobile, link=None):
+        self.app, self.mobile, self.link = app, mobile, link
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and getattr(self.mobile, "active", False) and scope.get("scheme") != "https":
-            server = scope.get("server") or (None, None)
-            if address_kind(server[0] if server else None) == "lan":
-                name = ""
-                for k, v in scope.get("headers") or ():
-                    if k == b"host":
-                        name = v.decode("latin-1")
-                        break
-                parsed = split_host(name)
-                if parsed:
-                    target = f"https://{url_host(parsed[0])}:{self.mobile.port}{scope.get('path') or '/'}"
-                    query = scope.get("query_string") or b""
-                    if query:
-                        target += "?" + query.decode("latin-1")
-                    code = 301 if scope.get("method") in ("GET", "HEAD") else 308
-                    body = f'<a href="{target}">{target}</a>'.encode("utf-8")
-                    await send({"type": "http.response.start", "status": code,
-                                "headers": [(b"location", target.encode("latin-1")),
-                                            (b"content-type", b"text/html; charset=utf-8"),
-                                            (b"content-length", str(len(body)).encode()),
-                                            (b"cache-control", b"no-store")]})
-                    await send({"type": "http.response.body", "body": body})
-                    return
+        server = scope.get("server") or (None, None)
+        lan = scope.get("type") == "http" and address_kind(server[0] if server else None) == "lan"
+        if lan and self.link is not None:
+            client = (scope.get("client") or ("",))[0]
+            if client and client != server[0]:          # another device, not a window of this PC on its own address
+                agent = next((v.decode("latin-1") for k, v in scope.get("headers") or () if k == b"user-agent"), "")
+                self.link.note(client, agent)
+        path = scope.get("path") or ""
+        if lan and getattr(self.mobile, "active", False) and scope.get("scheme") != "https" \
+                and path != "/phone" and not path.startswith("/phone/"):
+            name = ""
+            for k, v in scope.get("headers") or ():
+                if k == b"host":
+                    name = v.decode("latin-1")
+                    break
+            parsed = split_host(name)
+            if parsed:
+                target = f"https://{url_host(parsed[0])}:{self.mobile.port}{scope.get('path') or '/'}"
+                query = scope.get("query_string") or b""
+                if query:
+                    target += "?" + query.decode("latin-1")
+                code = 301 if scope.get("method") in ("GET", "HEAD") else 308
+                body = f'<a href="{target}">{target}</a>'.encode("utf-8")
+                await send({"type": "http.response.start", "status": code,
+                            "headers": [(b"location", target.encode("latin-1")),
+                                        (b"content-type", b"text/html; charset=utf-8"),
+                                        (b"content-length", str(len(body)).encode()),
+                                        (b"cache-control", b"no-store")]})
+                await send({"type": "http.response.body", "body": body})
+                return
         await self.app(scope, receive, send)
 
 
@@ -559,6 +570,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         _backup.finish_interrupted_restore(Path(s.db_path))   # a restore cut by a power loss: one whole set
         db = Database(s.db_path)
         db.migrate()
+    from ..core import phone_link
+    phone = phone_link.PhoneLink()                # the square code that opens the program on a phone
     accounts.sync_system_roles(db)
     from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
@@ -2743,8 +2756,70 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                   "plain_port": getattr(mobile, "plain_port", None) or (None if on else port),
                   "https_error": getattr(mobile, "error", None) if cur["https"] else None,
                   "https_skipped": list(getattr(mobile, "skipped", ()) or ()),
+                  # the square codes: one for each address the PC has now, while the shop network is open
+                  "codes": _phone_codes(mobile) if cur["lan"] and mobile is not None and not cur.get("restarting") else [],
+                  "phones": phone.phones(), "can_ask_windows": phone_link.can_ask_windows() and own_pc(req),
                   "root_ca_url": ("/api/system/tls/root-ca"
                                   if mobile is not None and mobile.material is not None else None)})
+
+    def _phone_codes(mobile) -> list[dict]:
+        from ..core import qr
+        port = getattr(mobile, "plain_port", None) or 8000
+        out = []
+        for ip in _lan_addresses()[:3]:
+            url = f"http://{ip}:{port}/phone?k={phone.ticket()}"
+            out.append({"ip": ip, "url": url, "rows": qr.rows(url)})
+        return out
+
+    @handler
+    async def network_ask_windows(req):
+        """Windows' own question, on this PC's screen: may the phones of this network reach the program?"""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if not own_pc(req):
+            raise Forbidden(msg("net.windows_this_pc_only"), code="local_only")
+        mobile = getattr(app.state, "mobile_https", None)
+        if mobile is None:
+            raise Conflict(msg("net.turn_on_first"), code="network_off")
+        ports = (getattr(mobile, "plain_port", None) or 8000, mobile.port)
+        said_yes = await run_in_threadpool(phone_link.ask_windows, ports)
+        if said_yes:
+            with db.transaction():
+                audit.record(db, ctx, "system.network_windows", "system", None, after={"ports": list(ports)})
+        return J({"ok": said_yes})
+
+    async def phone_page(req):
+        """What the square code opens on the phone: no sign-in, no cookie, nothing of the pharmacy on it."""
+        import html as html_mod
+        mobile = getattr(app.state, "mobile_https", None)
+        host = url_host(req.url.hostname or "")
+        secure = mobile is not None and mobile.active
+        ways = [f"http://{host}:{getattr(mobile, 'plain_port', None) or req.url.port or 80}/"]
+        if secure:              # the PC's name first: it stays when the router gives the PC another number
+            ways = [f"https://{h}:{mobile.port}/" for h in dict.fromkeys((*([own_name] if own_name else []), host))]
+        ticket = req.query_params.get("k")
+        ca = f"/phone/ca.crt?k={ticket}" if secure and phone.valid(ticket) else ""
+        page = (WEB_DIR / "phone.html").read_text(encoding="utf-8")
+        for name, value in (("ways", " ".join(ways)), ("secure", "1" if secure else ""), ("ca", ca),
+                            ("kind", phone_link.kind_of(req.headers.get("user-agent", "")))):
+            page = page.replace("{{" + name + "}}", html_mod.escape(value, quote=True))
+        return HTMLResponse(page, headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:;"
+                                       " connect-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
+
+    async def phone_file(req):
+        name = req.path_params["name"]
+        if name in ("phone.css", "phone.js"):
+            return FileResponse(WEB_DIR / name, headers={"Cache-Control": "no-cache"})
+        mobile = getattr(app.state, "mobile_https", None)
+        cert = mobile.material.root_cert if mobile is not None and mobile.material is not None else None
+        if name != "ca.crt" or cert is None or not phone.valid(req.query_params.get("k")):
+            return Response("", status_code=404)
+        # an iPhone opens it as a profile to install; the others keep the file, and their settings install it
+        shown = "inline" if phone_link.kind_of(req.headers.get("user-agent", "")) == "iphone" else "attachment"
+        return FileResponse(Path(cert), media_type="application/x-x509-ca-cert",
+                            headers={"Cache-Control": "no-store", "Content-Disposition": f"{shown}; filename=pharmacy-root-ca.crt"})
 
     @handler
     async def tls_root_ca(req):
@@ -5776,6 +5851,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/whats-new", whats_new_card, methods=["GET", "POST"]),
         Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
+        Route("/api/system/network/windows", network_ask_windows, methods=["POST"]),
+        Route("/phone", phone_page),
+        Route("/phone/{name}", phone_file),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
         Route("/api/system/open-window", open_app_window, methods=["POST"]),
@@ -6130,9 +6208,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     from .hostcheck import HostAllowlist
     from ..core.smart_update import InFlight
-    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts)]
+    own_name = phone_link.local_name()            # the PC's own name on the shop network, where Windows answers for it
+    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts, lan_hosts=(own_name,) if own_name else ())]
     if mobile_https is not None:
-        stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https))
+        stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https, link=phone))
     stack += [Middleware(SecurityHeaders), Middleware(InFlight)]
     app = Starlette(routes=routes, middleware=stack, lifespan=lifespan)
     app.state.mobile_https = mobile_https

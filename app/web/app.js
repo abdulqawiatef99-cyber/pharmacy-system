@@ -576,15 +576,41 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
 // second one's stream). Each attempt owns only its own stream and its own reading, so ending one can never stop
 // another - and the ten-second stop of the reader never leaves a dead preview: the card offers to read again on
 // the camera it already has open (887).
+//
+// One box after another (owner 23/12/2026: «الكاميرا تمسح ... في البيع وفي الشراء»), without opening the camera again:
+//   said: (answer) => {name, detail} | null. The card stays, over what stands above the invoice (`above`), and the rest of
+//     the screen stays under his thumb. Given what onCode answered: the line that came of it, written large with a sound, or
+//     nothing, and then the screen has a question of its own (a code of no item, an item that ran out): the card leaves, so
+//     that the question is seen.
+//   waits: (work) => void. Told of each code the moment it is read, with a promise that ends when it is dealt with (false: it
+//     did not reach the invoice): a code that waits for its turn is work of the invoice already, and «إتمام البيع» waits for it.
+//   busy: () => why no code is taken at this moment, in words, or nothing. Such a box is not kept: it is shown again.
+//   steps: the code opens boxes to fill (a purchase line): the card steps aside and comes back by itself after the line.
 let CAM = null;
-function openCameraScan({ title = "امسح الباركود", onCode, onManual } = {}) {
+const beep = (good) => {                          // heard in a pocket and in a noisy shop: one high note, or two low ones
+  try {
+    const A = beep.ctx ||= new (window.AudioContext || window.webkitAudioContext)();
+    A.resume?.();
+    for (const [hz, from, len] of good ? [[1760, 0, .09]] : [[330, 0, .14], [262, .18, .2]]) {
+      const o = A.createOscillator(), g = A.createGain();
+      o.type = "square"; o.frequency.value = hz; g.gain.value = .12;
+      o.connect(g).connect(A.destination); o.start(A.currentTime + from); o.stop(A.currentTime + from + len);
+    }
+  } catch { /* a phone with no sound still shakes and writes the name */ }
+  if (!good) try { navigator.vibrate?.([90, 60, 90]); } catch { /* the same */ }
+};
+function openCameraScan(ask = {}) {
+  const { title = "امسح الباركود", said = null, waits = null, busy = null, steps = false, above = null } = ask;
+  let { onCode, onManual } = ask;
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
-  if (CAM) return CAM;                        // opening or running: the press changes nothing
+  if (CAM) { CAM.next(); return CAM; }        // opening or running: the press changes nothing; waiting behind a purchase line: it comes back
   const d = document.createElement("dialog");
-  d.className = "scan-dialog";
+  const many = !!said || steps;
+  d.className = `scan-dialog${many ? " many" : ""}`;
   d.innerHTML = `<div class="scan-box">
-    <div class="row between"><h3>${esc(title)}</h3><button type="button" class="btn secondary small" data-stop>إغلاق</button></div>
+    <div class="row between"><h3>${esc(title)}</h3><button type="button" class="btn secondary small" data-light aria-pressed="false" hidden>الكشّاف</button><button type="button" class="btn secondary small" data-stop>إغلاق</button></div>
     <video playsinline muted class="scanvideo"></video>
+    ${many ? `<p class="scan-last" data-last role="status" hidden><b></b><span></span></p>` : ""}
     <p class="scan-hint" data-hint>قرّب الكود من الكادر وثبّت الهاتف</p>
     <div class="row" data-actions hidden>
       <button type="button" class="btn secondary small" data-again hidden>امسح مرة أخرى</button>
@@ -592,23 +618,63 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
     </div></div>`;
   document.body.appendChild(d);
   const video = d.querySelector("video"), hint = d.querySelector("[data-hint]"), actions = d.querySelector("[data-actions]");
-  const again = d.querySelector("[data-again]");
+  const again = d.querySelector("[data-again]"), light = d.querySelector("[data-light]"), last = d.querySelector("[data-last]");
+  if (many) beep.ctx?.resume?.();
   const idle = "قرّب الكود من الكادر وثبّت الهاتف";
-  let reading = null, stream = null, closed = false, handle = null, starting = false;
+  let reading = null, stream = null, closed = false, handle = null, starting = false, attempt = 0;
   const release = () => {                      // whatever stream exists, now or when the permission finally answers
+    attempt += 1; starting = false;            // an opening that is still on its way belongs to nobody any more
     reading?.stop();
     reading = null;
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     video.srcObject = null;
+    light.hidden = true;
   };
   const close = () => {
     if (closed) return;
     closed = true;
     release();
+    window.removeEventListener("hashchange", close);
+    document.removeEventListener("visibilitychange", away);
+    document.removeEventListener("keydown", esc_);
     if (CAM === handle) CAM = null;            // the next press opens a new card
     if (d.open) d.close();
     d.remove();
+  };
+  // the phone was locked, a call came, another program was opened: the camera is let go, and taken again when he is back
+  const away = () => { if (document.hidden) release(); else if (!closed && !d.hidden) run(); };
+  const esc_ = (e) => { if (e.key === "Escape" && !d.hidden && !$("dialog[open]:not(.scan-dialog)")) { e.preventDefault(); close(); } };
+  // what he sees of the camera's picture in a box of another shape (object-fit: cover): only that is read
+  const part = () => {
+    const vw = video.videoWidth, vh = video.videoHeight, k = Math.max(video.clientWidth / vw, video.clientHeight / vh);
+    if (!(k > 0) || !Number.isFinite(k)) return null;
+    const w = Math.min(vw, video.clientWidth / k), h = Math.min(vh, video.clientHeight / k);
+    return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
+  };
+  const place = () => { const top = above?.()?.getBoundingClientRect().top; d.style.setProperty("--cam-h", `${Math.round(Math.max(220, top > 0 ? top - 4 : 300))}px`); };
+  let held = null, turn = Promise.resolve();
+  const took = (code, format) => {
+    held = code;
+    if (steps) { d.hidden = true; reading?.stop(); if (!onCode(code, format)) { beep(false); d.hidden = false; run(); return; } beep(true); return; }
+    const why = busy?.();
+    if (why) { beep(false); toast(why, "warn", 8000); return; }
+    turn = turn.then(() => one(code, format));
+    waits?.(turn);
+  };
+  // one box after the answer of the one before it. Asked for together on a slow Wi-Fi, a box that is on no item was given the high
+  // note of the line before it, and the camera stayed over the words that said so: a box out of the shop and not on the invoice
+  const one = async (code, format) => {
+    if (closed) { if (routeHash() === "#/pos") toast("قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى", "warn", 8000); return false; }
+    const answer = onCode(code, format);
+    if (answer === false) { beep(false); return false; }    // half a code: the message is said, and the camera goes on
+    const line = said(await answer);
+    if (closed) return !!line;
+    beep(!!line);
+    if (!line) { close(); return false; }
+    last.hidden = false; last.firstChild.textContent = line.name; last.lastChild.textContent = line.detail;
+    last.classList.remove("new"); void last.offsetWidth; last.classList.add("new");
+    return true;
   };
   const stoppedHint = "انتهى وقت القراءة. امسح الكود مرة أخرى.";
   const readAgain = () => { actions.hidden = false; again.hidden = false; hint.textContent = stoppedHint; };
@@ -617,16 +683,20 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
     // reading is stopped before it is replaced, so no reader is ever left decoding a stream nobody owns
     if (closed || starting) return;
     starting = true;
+    // the card closed, or the phone locked and opened again, while the browser was asking for the camera: this opening is not
+    // the one that counts, and two of them side by side would read every box twice (the second reader, on 967)
+    const now = ++attempt, gone = () => closed || now !== attempt;
     again.hidden = true;
     hint.textContent = idle;
     reading?.stop();
     // the camera opened once stays open for the next attempt; only a stream that really ended is asked for again
     if (!(stream && stream.getVideoTracks().some((t) => t.readyState === "live"))) {
       let got = null;
-      try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+      // the square code on a medicine box is about a centimetre: a picture as fine as the camera gives, up to this size
+      try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
       catch {
+        if (gone()) return;                    // nothing to say on a card that is already closed
         starting = false;
-        if (closed) return;                    // nothing to say on a card that is already closed
         // no HTTPS, or no camera permission: the card stays with the ways to carry on by hand
         hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
         actions.hidden = false;
@@ -635,14 +705,18 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
       // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
       // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
       // camera light on with nothing on the screen
-      if (closed) { starting = false; got.getTracks().forEach((t) => t.stop()); return; }
+      if (gone()) { got.getTracks().forEach((t) => t.stop()); return; }
       stream = got;
       video.srcObject = stream;
+      const track = stream.getVideoTracks()[0];
+      light.hidden = !track?.getCapabilities?.().torch;        // only a phone that has a light the browser may switch
+      light.setAttribute("aria-pressed", "false");
     }
     try { await video.play(); } catch { /* a preview that will not play is not a refused camera */ }
-    if (closed) { starting = false; release(); return; }
+    if (gone()) return;                        // whoever ended it has let the camera go
     const mine = await globalThis.PharmBarcode.watch(video, {
-      onCode: (code, format) => { close(); onCode(code, format); },
+      ...(many ? { many: true, timeoutMs: 30000, held, part } : {}),
+      onCode: many ? took : (code, format) => { close(); onCode(code, format); },
       onUnreadable: () => {
         // the reader calls this only from its own ten-second deadline, after it has stopped itself: a frame that
         // holds no code is not reported at all, the reader simply keeps reading (measured: the hint stays on the
@@ -652,18 +726,26 @@ function openCameraScan({ title = "امسح الباركود", onCode, onManual 
       },
       onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
     });
+    if (gone()) { mine.stop(); return; }
     reading = mine;                            // the one reader this card owns, kept so close() can always stop it
     starting = false;
-    if (closed) { reading.stop(); return; }
     if (reading.stopped) readAgain();
   };
   d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
   d.querySelector("[data-stop]").addEventListener("click", close);
   again.addEventListener("click", () => { if (!closed) run(); });
   d.querySelector("[data-by-name]").addEventListener("click", () => { close(); onManual?.(); });
-  handle = { close, get closed() { return closed; } };
+  light.addEventListener("click", async () => {
+    const on = light.getAttribute("aria-pressed") !== "true";
+    try { await stream?.getVideoTracks()[0]?.applyConstraints({ advanced: [{ torch: on }] }); light.setAttribute("aria-pressed", String(on)); }
+    catch { light.hidden = true; }
+  });
+  // next: the line of the box before was saved, the camera is ready for the one after it
+  handle = { close, get closed() { return closed; }, use(now) { ({ onCode, onManual } = now); }, next() { if (closed || !d.hidden) return; document.activeElement?.blur?.(); d.hidden = false; run(); } };
   CAM = handle;
-  d.showModal();
+  window.addEventListener("hashchange", close);
+  document.addEventListener("visibilitychange", away);
+  if (many) { place(); document.addEventListener("keydown", esc_); document.activeElement?.blur?.(); d.show(); } else d.showModal();
   run();
   return handle;
 }
@@ -677,8 +759,7 @@ function takeCameraCode(code, format, onCode) {
     toast(check.reason === "empty" ? "الكود فارغ، امسحه مرة أخرى" : "الكود ناقص — امسحه مرة أخرى أو اكتبه", true);
     return false;
   }
-  onCode(v);
-  return true;
+  return onCode(v) ?? true;                  // what the screen answers of it (the sale: a promise of the line), or that it was taken
 }
 // On a phone a table whose buttons, boxes or marks stand outside the glass is read as cards, each cell with the name of its
 // column (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift, the quantity of a return were beside the
@@ -3395,11 +3476,14 @@ function bindQuickAdd() {
   const picker = $("#qa"), price = $("#qaPrice");
   // receiving happens at the door with the boxes still shut: the camera sends the code through the same
   // purchase-scan event the keyboard scanner raises, so the line, its expiry and its batch arrive the same way
-  $("#qaCam")?.addEventListener("click", () => openCameraScan({
+  const camera = {
     title: "امسح صنف بالكاميرا",
     onCode: (code, format) => takeCameraCode(code, format, (v) => picker.dispatchEvent(new CustomEvent("purchase-scan", { detail: v }))),
     onManual: () => q.focus(),
-  }));
+    steps: true,
+  };
+  $("#qaCam")?.addEventListener("click", () => openCameraScan(camera));
+  CAM?.use(camera);                     // the invoice was drawn again under an open camera: its codes go to the boxes of now
   let item = null, entryItemId;
   // the item's own VAT rate (items.vat_bp): what the «ضريبة» button multiplies the line by, 14% until the card says
   // the item's own rate and nothing else: a drug is 0%, and the program has no general 14% to fall back on
@@ -3637,6 +3721,7 @@ function bindQuickAdd() {
       if (await save(`/api/purchases/${CUR.invoice.id}/lines`, { line, picked: true }, "POST", false)) {
         $("#qaDisc").value = keepDisc;  // same supplier discount usually repeats
         $("#qaQ").focus();
+        CAM?.next();                    // he is scanning a delivery: the camera is ready for the next box
       }
     });
   };
@@ -6884,33 +6969,41 @@ function renderAppWindow(w) {
     catch (err) { e.target.disabled = false; toast(err.message, true); }
   });
 }
+// a square code from the server's rows of 0 and 1, with the light margin a reader needs
+const qrSvg = (rows, label) => `<svg class="qr" viewBox="0 0 ${rows.length + 8} ${rows.length + 8}" shape-rendering="crispEdges" role="img" aria-label="${esc(label)}">
+  <rect width="100%" height="100%" fill="#fff"/><path fill="#000" d="${rows.map((r, y) => [...r].map((v, x) => (v === "1" ? `M${x + 4} ${y + 4}h1v1h-1z` : "")).join("")).join("")}"/></svg>`;
+// The phone on the pharmacy's network (owner 23/12/2026: nobody types an address). Three steps at the PC, each with its
+// state; what is left is said on the phone itself, by the page the code opens (phone.html). The rest is under «تفاصيل».
 function renderLan(n) {
-  const https = !!n.https_ready;
-  const urls = n.addresses || [];
+  const secure = n.lan && n.https && n.https_ready, codes = n.codes || [], phone = (n.phones || [])[0];
+  const step = (done, title, body) => `<li class="${done ? "done" : ""}"><b>${title}${done ? ` <span class="badge b-ok">✓</span>` : ""}</b>${body}</li>`;
+  const arrived = phone ? `<p class="badge b-ok">✓ وصل هاتف إلى البرنامج</p>` : "";
   $("#lanBox").innerHTML = `
-    <p>عند تفعيلها، يستطيع أي هاتف متصل بشبكة الصيدلية نفسها فتح البرنامج والبيع أو الجرد، ويُسجَّل كل شيء على البيانات نفسها الموجودة على الكمبيوتر — دون إنترنت ودون خادم.</p>
-    <p class="badge ${n.lan ? "b-ok" : "b-plain"}">${n.lan ? "✓ مفعّلة" : "متوقفة (الافتراضي)"}</p>
-    ${n.lan && https && urls.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${urls.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}
-      <p class="muted">إذا تغيّر عنوان الكمبيوتر (بعد إعادة تشغيل الراوتر) ستجد العنوان الجديد هنا، والشهادة بتتحدث لوحدها من غير ما تلمس الموبايل.</p>` : ""}
-    ${n.lan && !https && urls.length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${urls.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}` : ""}
     ${n.https_error ? `<p class="badge b-err">✕ ${esc(n.https_error)}</p>` : ""}
+    <ol class="lan-steps">
+      ${step(secure, "شغّل الهواتف على شبكة الصيدلية", secure ? "" : !n.lan
+        ? `<p>أي هاتف على واي فاي الصيدلية يبيع ويشتري ويجرد على البيانات نفسها، دون إنترنت.</p><p><button class="btn" id="lanOn">شغّلها</button></p>`
+        : n.https_error ? "" : `<p>الاتصال الحالي غير آمن، والكاميرا لا تعمل عليه. بعد الضغط يسجّل كل هاتف الدخول مرة أخرى.</p><p><button class="btn" id="lanSafe">شغّل الاتصال الآمن</button></p>`)}
+      ${n.lan && n.can_ask_windows ? step(!!phone, "اسمح للهواتف من ويندوز",
+        phone ? "" : `<p>اضغط الزر، ثم اختر «نعم» في السؤال الذي يظهر على هذا الكمبيوتر.</p><p><button class="btn ${secure ? "" : "secondary"}" id="winGo">اسمح للهواتف</button></p>`) : ""}
+      ${codes.length ? step(!!phone, "امسح هذا الكود بكاميرا الهاتف", `${arrived}
+        <div class="lan-codes">${codes.map((c, i) => `<figure>${qrSvg(c.rows, "كود يفتح البرنامج على الهاتف")}<figcaption dir="ltr">${esc(c.ip)}</figcaption></figure>${i === 0 && codes.length > 1 ? `<p class="muted">لو لم يفتح هذا الكود، امسح الذي بعده.</p>` : ""}`).join("")}</div>
+        <p>الهاتف على واي فاي الصيدلية نفسه. تفتح صفحة تكمل معك ما بقي على الهاتف، مرة واحدة، ثم يفتح البرنامج.</p>`) : ""}
+    </ol>
+    ${n.lan && !codes.length && !n.https_error ? `<p class="muted">${(n.addresses || []).length || !n.launcher ? "يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى." : "هذا الكمبيوتر غير متصل بشبكة الصيدلية: وصّله بالواي فاي أو بالسلك، ثم افتح هذه الشاشة من جديد."}</p>` : ""}
+    <details class="mt"><summary>التفاصيل</summary>
+    <p class="badge ${n.lan ? "b-ok" : "b-plain"}">${n.lan ? "✓ مفعّلة" : "متوقفة (الافتراضي)"}</p>
+    ${n.lan && (n.addresses || []).length ? `<p class="mt">افتح المتصفح على الهاتف واكتب:</p>${n.addresses.map((a) => `<p class="lan-url" dir="ltr">${esc(a)}</p>`).join("")}` : ""}
     ${(n.https_skipped || []).length ? `<p class="badge b-warn">${esc("الأسماء التي ليست تحت .local لم تدخل شهادة الصيدلية:")} ${esc(n.https_skipped.join("، "))}. ${esc("افتح البرنامج بعنوان الجهاز على الشبكة، أو اجعل الاسم ينتهي بـ .local.")}</p>` : ""}
-    ${n.lan && n.root_ca_url ? `<p class="mt"><b>شهادة الصيدلية على الموبايل (مرة واحدة لكل موبايل):</b></p>
-      <p><a class="btn secondary" href="${esc(n.root_ca_url)}" download>نزّل شهادة الصيدلية</a></p>
-      <p class="small">نزّل الشهادة من هنا، وحطّها في ملفات الموبايل (Downloads) — واتساب مابيركّبهاش. على الموبايل: الإعدادات ← الأمان ← التشفير وبيانات الاعتماد ← تركيب شهادة ← شهادة CA ← اختار الملف. أندرويد هيحذّرك إن الشهادة بتسمح بمراقبة الشبكة وبيطلب رقم القفل: كمّل.</p>
-      <p class="small muted">الموبايل اللي مافيهوش الشهادة هيفتح الصفحة بتحذير «الاتصال مش خاص» والكاميرا مش هتشتغل.</p>
-      ${https ? `<p class="small muted">بعد كده الموبايل بيفتح على https، وكاميرا الباركود بتشتغل من غير أي إعداد مخفي في كروم.</p>`
-        : `<p class="small">الشهادة جاهزة، وHTTPS مقفول دلوقتي: ركّبها على الموبايل الأول، وبعدين اضغط «شغّل HTTPS للموبايل» تحت.</p>`}` : ""}
+    ${n.lan && n.root_ca_url ? `<p class="mt"><a class="btn small secondary" href="${esc(n.root_ca_url)}" download>نزّل شهادة الصيدلية</a> <span class="small muted">لهاتف لا يفتح الكود: انقل إليه هذا الملف، وثبّته من إعداداته (شهادة CA).</span></p>` : ""}
     <ul class="muted">
-      <li>في أول مرة سيسألك ويندوز عن السماح للبرنامج على الشبكة: اختر "Private networks" ثم اضغط Allow.</li>
       <li>اجعل كلمة سر الشبكة قوية، ولا تفعّلها على شبكة مفتوحة للعملاء.</li>
       <li>الدخول السريع بالرقم السري على كمبيوتر الصيدلية فقط؛ ويدخل الهاتف باسم المستخدم وكلمة المرور.</li></ul>
     <div class="row">
-      <button class="btn ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
-      ${n.lan ? `<button class="btn secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
+      <button class="btn small ${n.lan ? "secondary" : ""}" id="lanGo">${n.lan ? "أوقفها" : "فعّلها"}</button>
+      ${n.lan ? `<button class="btn small secondary" id="httpsGo">${n.https ? "أوقف HTTPS للموبايل (يرجع http زي الأول)" : "شغّل HTTPS للموبايل"}</button>` : ""}
     </div>
-    ${n.lan ? `<p class="small muted">بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.</p>` : ""}
-    ${!n.launcher ? `<p class="muted">يسري التغيير بعد إغلاق البرنامج وفتحه مرة أخرى.</p>` : ""}`;
+    ${n.lan ? `<p class="small muted">بعد تغيير HTTPS كل موبايل بيسجّل دخوله تاني مرة واحدة.</p>` : ""}</details>`;
   const restart = async (b, plain = "") => {
     b.textContent = "يعيد البرنامج تشغيل نفسه…";
     if (plain) {        // this page came from the https address, and that address is closed now: go to the plain one
@@ -6923,6 +7016,29 @@ function renderLan(n) {
     const wait = async () => { try { await fetch("/api/health", { redirect: "manual" }); location.reload(); } catch { setTimeout(wait, 1500); } };
     setTimeout(wait, 4000);
   };
+  // one press for both: the shop's network, and the secure connection the camera needs
+  for (const id of ["#lanOn", "#lanSafe"]) $(id)?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api("/api/system/network", { method: "PUT", body: { lan: true, https: true } });
+      if (r.restarting) restart(e.target); else renderLan(await api("/api/system/network"));
+    } catch (err) { e.target.disabled = false; toast(err.message, true); }
+  });
+  $("#winGo")?.addEventListener("click", (e) => withBusy(e.target, async () => {
+    try {
+      const r = await api("/api/system/network/windows", { method: "POST", body: {} });
+      toast(r.ok ? "✓ سمح ويندوز للهواتف. امسح الكود من الهاتف" : "لم يُسمح للهواتف: اضغط الزر مرة أخرى واختر «نعم»", !r.ok);
+    } catch (err) { toast(err.message, true); }
+  }));
+  // the first phone that arrives is seen here by itself, and a code whose time is up is drawn again
+  const box = $("#lanBox"), here = onThisScreen(), key = (x) => JSON.stringify([(x.codes || []).map((c) => c.url), !!(x.phones || []).length]);
+  if (codes.length) setTimeout(async function again() {
+    if (!here() || !box.isConnected || $("#lanBox") !== box || box.dataset.drawn !== key(n)) return;
+    const now = document.hidden ? null : await api("/api/system/network").catch(() => null);
+    if (!here() || !box.isConnected || box.dataset.drawn !== key(n)) return;
+    if (now && key(now) !== key(n) && !$("details[open]", box)) renderLan(now); else setTimeout(again, 4000);
+  }, 4000);
+  box.dataset.drawn = key(n);
   $("#lanGo").addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
@@ -10722,6 +10838,10 @@ function drawPos(tabs) {
     title: "امسح صنف بالكاميرا",
     onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v)),
     onManual: () => q.focus(),
+    above: () => $("#posCart"),
+    said: (l) => (l?.item ? { name: itemText(l.item), detail: `${qtyText(l.qty_base, l.item)} · ${money(l.net)} ج` } : null),
+    waits: (work) => { if (SALE) trackPosAdd(work); },
+    busy: () => (POS.completing ? "البيع يتم الآن، ولم تُسجَّل هذه العلبة: امسحها بعد إتمامه" : null),      // as the scanner's code is kept out then
   }));
   $("#posAll").addEventListener("change", (e) => {
     try { localStorage.setItem("posAll", e.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
@@ -10864,7 +10984,7 @@ function drawPos(tabs) {
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
     if (at && at !== q && at.matches?.("input, select, textarea")) at.blur();
-    trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
+    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
       // a code nobody has: show it in the search box with the results, so the cashier sees what was read
       if (r === false && q.isConnected && !q.value) { q.value = code; q.focus(); q.select(); }
       return r;
@@ -11259,6 +11379,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   $("#posQ").focus();
   renderSale();
   if (added) posChoose(added.id);
+  return added;
 }
 
 // UX-27 PR2 (owner 26/11): a discount is typed in EGP or in percent, in two fields side by side; the screen

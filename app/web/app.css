@@ -218,6 +218,24 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .scan-box h3 { margin: 0; font-size: 1rem; }
 .scan-box video { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; display: block; margin-top: 8px; }
 .scan-hint { margin: 8px 0 0; font-weight: 600; }
+/* one box after another: the camera stands over what is above the invoice, and the invoice stays under the thumb */
+.scan-dialog.many { position: fixed; inset: 0 0 auto; margin: 0; inline-size: 100%; max-inline-size: none; block-size: var(--cam-h, 300px); max-block-size: 60dvh;
+  padding: 0; border: 0; border-radius: 0 0 12px 12px; z-index: 40; overflow: hidden; background: #000; color: #fff; }
+.scan-dialog.many[hidden] { display: none; }
+.scan-dialog.many .scan-box { position: relative; block-size: 100%; }
+.scan-dialog.many video { position: absolute; inset: 0; block-size: 100%; max-block-size: none; margin: 0; border-radius: 0; object-fit: cover; }
+.scan-dialog.many .row.between { position: relative; z-index: 1; flex-wrap: nowrap; align-items: center; gap: 6px; padding: 6px; }
+.scan-dialog.many h3 { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 3px #000; }
+.scan-dialog.many .btn { flex: none; min-block-size: 44px; min-inline-size: 44px; }
+.scan-dialog [data-light][aria-pressed="true"] { background: #ffd54a; color: #000; }
+.scan-dialog.many :is(.scan-last, .scan-hint) { position: absolute; inset-inline: 0; inset-block-end: 0; margin: 0; padding: 6px 10px; background: rgb(0 0 0 / .72); }
+.scan-last { display: flex; flex-direction: column; line-height: 1.25; }
+.scan-last b { font-size: 1.35rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.scan-last span { font-size: 1.15rem; font-weight: 700; }
+.scan-last:not([hidden]) + .scan-hint { inset-block-end: auto; inset-block-start: 56px; inline-size: fit-content; margin-inline: auto; border-radius: 8px; font-size: .8125rem; }
+.scan-last.new { animation: scan-new .5s; }
+@keyframes scan-new { from { background: var(--ok, #1f7a4d); } }
+.scan-dialog.many [data-actions]:not([hidden]) { position: absolute; inset-inline: 0; inset-block-start: 40%; justify-content: center; }
 /* the count screen's own list of items: it scrolls inside a bounded box (the sticky header stays put) instead of
    growing the page with every item, so 379 items or 30,000 leave the page the same length; the variance box still
    sits below it on the page, as it did before */
@@ -509,6 +527,14 @@ th.big { font-size: 1.5rem; }
 .fb { font-size: .875rem; }
 textarea { width: 100%; padding: 8px 12px; border: 1px solid #c9c5bc; border-radius: 10px; font: inherit; background: var(--panel); color: var(--ink); }
 .lan-url { font-size: 1.6rem; font-weight: 700; color: var(--brand); text-align: center; background: var(--brand-soft); border-radius: 12px; padding: 10px; }
+/* the phone on the pharmacy's network: the steps at the PC, and the square code */
+.lan-steps { margin: 0; padding-inline-start: 1.6em; }
+.lan-steps > li { margin-block: 14px; }
+.lan-steps > li::marker { font-weight: 700; color: var(--brand); }
+.lan-steps p { margin-block: 6px; }
+.lan-codes { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-block: 8px; }
+.lan-codes figure { margin: 0; text-align: center; }
+.qr { display: block; inline-size: 260px; max-inline-size: 100%; block-size: auto; border: 1px solid var(--line); border-radius: 8px; }
 
 /* invoice lines: entry number + the line just added (lines may be sorted A→Z) */
 .cart .lno { display: inline-block; min-width: 1.8em; color: var(--muted); font-size: .8em; }

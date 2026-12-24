@@ -107,9 +107,10 @@ def address_kind(value: str | None) -> str:
 class HostAllowlist:
     """Pure ASGI middleware: answers 403 ``bad_host`` before any route runs."""
 
-    def __init__(self, app, extra_hosts: tuple[str, ...] = ()):
+    def __init__(self, app, extra_hosts: tuple[str, ...] = (), lan_hosts: tuple[str, ...] = ()):
         self.app = app
         self.extra = frozenset(h.strip().lower().rstrip(".") for h in extra_hosts if h.strip())
+        self.lan_only = frozenset(h.strip().lower().rstrip(".") for h in lan_hosts if h.strip())
 
     def allowed(self, scope) -> bool:
         host = None
@@ -142,9 +143,10 @@ class HostAllowlist:
             # (Radmin) or a public address. No phone on the pharmacy Wi-Fi arrives this way (#140 item 4).
             return False
         if kind == "lan":
-            # From the shop's network: only the address the request actually arrived on. A loopback name
-            # sent from here is a client trying to look like the PC itself (#140 item 4).
-            return normalise_address(name) == server_host
+            # From the shop's network: only the address the request actually arrived on, or the PC's own name there
+            # (never on loopback: a window of this PC opens 127.0.0.1). A loopback name sent from here is a client
+            # trying to look like the PC itself (#140 item 4).
+            return name in self.lan_only or normalise_address(name) == server_host
         return name in LOOPBACK or normalise_address(name) == server_host
 
     async def __call__(self, scope, receive, send):

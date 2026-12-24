@@ -20,6 +20,7 @@ import getpass
 import json
 import os
 import sys
+import time
 
 from datetime import datetime
 from pathlib import Path
@@ -301,12 +302,17 @@ def cmd_serve(a, s):
               " http is never sent back. It applies on the https listener only.", file=sys.stderr)
     mobile = None
     if net["lan"] and not a.no_tls:
+        from app.core import phone_link
         from app.core import tls as tlsmod
         mobile = tlsmod.MobileHttps(port=a.tls_port, plain_port=a.port)
+
+        def phone_hosts() -> list:            # the PC's addresses of this moment, its name, and what the owner listed
+            own = phone_link.local_name()
+            return [*_lan_addresses(), *([own] if own else []), *s.allowed_hosts]
         try:
             # the PC's own shop-network addresses, plus any name the owner listed in PHARM_ALLOWED_HOSTS: a name
             # that is not under .local is left out of the certificate and reported on the screen (Codex on 886)
-            mobile.material = tlsmod.prepare(s.data_dir, list(_lan_addresses()) + list(s.allowed_hosts))
+            mobile.material = tlsmod.prepare(s.data_dir, phone_hosts())
             if mobile.material.skipped:
                 print("HTTPS: names left out of the certificate: " + ", ".join(mobile.material.skipped),
                       file=sys.stderr)
@@ -327,6 +333,13 @@ def cmd_serve(a, s):
         if net["https"] and not mobile.start(web_app, host=a.host, log_config=None):
             print(f"HTTPS: {mobile.error}", file=sys.stderr)
             a.host = "127.0.0.1"
+
+        def follow_the_address() -> None:     # a router that was restarted may give the PC another number
+            while True:
+                time.sleep(60)
+                mobile.follow(s.data_dir, phone_hosts())
+        if mobile.active:
+            threading.Thread(target=follow_the_address, daemon=True, name="phone-address").start()
     uvicorn.run(web_app, host=a.host, port=a.port, proxy_headers=False,
                 server_header=False, log_config=uvicorn_log_config())
 
