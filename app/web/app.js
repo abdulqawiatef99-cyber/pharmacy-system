@@ -11667,11 +11667,6 @@ async function renderQuick() {
     const x = list[+b.dataset.q]; addItem(x, x.is_service || x.pack_size === 1 ? 0 : 1, x.is_service || x.pack_size === 1 ? 1 : 0);
   }));
 }
-
-const newTab = () => openTab(null);
-// U4-22: a scan while the focus is in any other field of the sale screen (discount, customer, payment, a button)
-// adds the item and never types into that field. The search box reads scans itself; dialogs keep their keys
-// (the item card's barcode field is scanned on purpose).
 // F9 ends this customer's invoice, so a box scanned while his sale is on its way is for the next one. Its keys fell on a screen that was asleep: the box was on no
 // invoice, with no word; and when the answer came in the middle of the code, what was left of it («0044») was another item's own code, and that medicine went
 // on the next customer's invoice (25/12/2026). A code that began before the answer is one code to its end, and is typed in no box, whatever has the cursor by then
@@ -11706,6 +11701,11 @@ async function scanAfterF9(code, f9) {
   early(1);                                      // the change he owes the last customer stays in sight: this box was scanned before it was shown
   try { await POS.scan(code); } finally { early(-1); }
 }
+
+const newTab = () => openTab(null);
+// U4-22: a scan while the focus is in any other field of the sale screen (discount, customer, payment, a button)
+// adds the item and never types into that field. The search box reads scans itself; dialogs keep their keys
+// (the item card's barcode field is scanned on purpose).
 // asked at each key of a scan: the browser keeps this list, while a search would walk the whole of a long invoice each time
 const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open && !d.classList.contains("soft"));      // a «soft» card leaves the screen behind it usable
 const posScanStop = globalThis.PharmScan?.installScanDetector({
