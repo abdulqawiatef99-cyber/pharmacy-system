@@ -380,9 +380,10 @@ def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple
         value += x["value"]
         cost += x["cost"]
         g = lines.setdefault(x["item_id"], {"item_id": x["item_id"], "name": x["name"], "code": x["code"], "qty": 0,
-                                            "value": 0, "cost": Decimal(0), "no_cost": False})
+                                            "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
         g["qty"] += x["qty"]
         g["value"] += x["value"]
+        g["gross"] += x["gross"]
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     return value, cost, list(lines.values())
