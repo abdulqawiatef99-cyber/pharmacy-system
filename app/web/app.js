@@ -8933,7 +8933,7 @@ async function viewExchange() {
     // The barcode of a box adds a box, as on the sale screen: it used to add one strip at the strip's price, and the customer was
     // paid back instead of paying (23/12/2026). A name that finds several items shows them, never the first in silence.
     const add = $("#exAdd"), res = $("#exRes");
-    let found = [], asked = "";
+    let found = [], asked = "", doing = null;                 // doing: as on the sale screen, one press adds once
     const mark = (step) => {
       const rows = [...res.children].filter((r) => $("[data-xadd]", r)), on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
       rows.forEach((r) => r.classList.toggle("on", r === on));
@@ -8950,7 +8950,11 @@ async function viewExchange() {
       add.q.value = ""; add.n.value = "1"; res.innerHTML = ""; found = [];
       drawDraft(); totals(); add.q.focus();
     };
-    const putSafe = (it, strip) => put(it, strip).catch((err) => toast(err.message, true));
+    const putSafe = async (it, strip) => {
+      if (doing != null) return;
+      doing = asked;
+      try { await put(it, strip); } catch (err) { toast(err.message, true); } finally { doing = null; }
+    };
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     add.q.addEventListener("keydown", (e) => {
@@ -8967,19 +8971,22 @@ async function viewExchange() {
       e.preventDefault();
       const q = add.q.value.trim(), asStrip = strip;
       strip = false;
-      if (!q) return;
+      if (!q || q === doing) return;
+      doing = q;
       try {
         const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : r.items;      // gone: the item he named, with nothing left to sell
         if (add.q.value.trim() !== q) return;
         if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
-        if (items.length === 1 && !r.gone) { await put(items[0], asStrip); return; }
+        const near = !r.gone && items[0].guess;                  // nothing among them is what he named: shown, and he chooses
+        if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip); return; }
         [found, asked] = [items, q];
-        res.innerHTML = items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
+        res.innerHTML = (near ? `${hintHtml(r.hint || { kind: "spelling" })}<p class="badge b-warn">⚠ <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span></p>` : "") + items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
           ${it === r.gone ? `<span class="badge b-err">✕ نفد</span></div>` : `${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
           ${it.pack_size > 1 && !it.is_service ? `<button type="button" class="btn small secondary" data-xadd="${i}" data-strip="1">${esc(unitName(it))}</button>` : ""}</div>`}`).join("");
         res.querySelectorAll("[data-xadd]").forEach((b) => b.addEventListener("click", () => withBusy(b, () => putSafe(found[+b.dataset.xadd], !!b.dataset.strip))));
-        if (!r.gone) mark(1);                                  // with the named one gone he chooses by the arrow, never by Enter alone
+        if (!r.gone && !near) mark(1);                         // with the named one gone he chooses by the arrow, never by Enter alone
       } catch (err) { toast(err.message, true); }
+      finally { doing = null; }
     });
     $("#exGo").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget, lines = typedBack();
@@ -11370,26 +11377,30 @@ function drawPos(tabs) {
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
-    res = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
+    const got = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const hasPack = (r) => !isSuspended(r) && (r.is_service || r.available_qty >= r.pack_size);
     const hasUnit = (r) => !isSuspended(r) && r.pack_size > 1 && !r.is_service && r.available_qty > 0;
-    const onEnter = found.gone ? -1 : res.findIndex((r) => hasPack(r) || hasUnit(r));      // the row the second Enter adds
-    const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
+    // the row the second Enter adds: one he named, never a guess (app/sales/named.py). «voltaren» sold another spray, and a 1 g that ran out its syrup (24/12/2026)
+    const onEnter = found.gone ? -1 : got.findIndex((r) => !r.guess && (hasPack(r) || hasUnit(r)));
+    const near = !found.gone && onEnter < 0 && got.some((r) => r.guess && (hasPack(r) || hasUnit(r)));
+    const exactShort = scanOnly || !short || got[0]?.code === v || got[0]?.code === `E${v}`;
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
-    if (!live && res.length === 1 && refuseSuspended(res[0])) return false;
-    if (!live && res.length === 1 && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
-      const [packs, units, partial] = scanAddQty(res[0], unit);
-      return addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
+    if (!live && got.length === 1 && refuseSuspended(got[0])) return false;
+    if (!live && got.length === 1 && !got[0].guess && sellable(got[0]) && exactShort && (scanned || !found.hint)) {
+      const [packs, units, partial] = scanAddQty(got[0], unit);
+      return addItem(got[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(got[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null);
     }
+    res = got;                                              // the answers in hand are the ones on the screen, no others
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
       ? (found.hint.kind === "gs1"
         ? `<p class="badge b-warn">⚠ هذا الكود المربع غير مسجل على أي صنف. افتح بطاقة الصنف وامسحه في خانة الباركود.</p>`
-        : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint))
+        : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : hintHtml(found.hint || (near && { kind: "spelling" })))
+      + (near ? `<p class="badge b-warn">⚠ <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span></p>` : "")
       + (found.gone ? `<p class="badge b-warn">⚠ <span>الصنف الذي كتبته ليس منه ما يُباع الآن.</span>${found.items.length ? " <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span>" : ""}</p>` : "")
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
         <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.expired_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.expired_qty, r))} <span>منتهية الصلاحية لا تُباع</span></span>` : ""}${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
@@ -11408,7 +11419,7 @@ function drawPos(tabs) {
       || `<p class="muted">لا توجد نتائج</p>`;
     $("#posShowZero")?.addEventListener("click", (e) => { e.preventDefault(); $("#posAll").checked = true; $("#posAll").dispatchEvent(new Event("change")); });
     $("#posRes").querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () =>
-      addItem(res[+b.dataset.add], b.dataset.kind === "pack" ? 1 : 0, b.dataset.kind === "unit" ? 1 : 0)));
+      withBusy(b, () => addItem(res[+b.dataset.add], b.dataset.kind === "pack" ? 1 : 0, b.dataset.kind === "unit" ? 1 : 0))));      // a double press is one box
     $("#posRes").querySelectorAll("[data-mix]").forEach((b) => b.addEventListener("click", () => addMixed(res[+b.dataset.mix])));
     $("#posRes").querySelectorAll("[data-search-pack]").forEach((button) => button.addEventListener("click", async () => {
       const item = res[+button.dataset.searchPack];
@@ -11436,7 +11447,10 @@ function drawPos(tabs) {
     }
     liveT = setTimeout(() => search(false, true).catch(() => {}), 250);
   });
-  let lastEnter = -Infinity;
+  // doing: the words whose search, or whose box, is on its way. Enter again on them is the same press: each one used to add a box of its
+  // own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
+  let lastEnter = -Infinity, doing = null;
+  const once = (words, work) => { doing = words; Promise.resolve(work).finally(() => { if (doing === words) doing = null; }); };
   q.addEventListener("keydown", (e) => {
     if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; }
     if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
@@ -11448,13 +11462,14 @@ function drawPos(tabs) {
     // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
     if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && q.value.trim() !== burst && q.value.trim().endsWith(burst)) q.value = burst;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
+    if (q.value && (e.repeat || q.value.trim() === doing)) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = res[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
-      if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
+      if (r) once(shownFor, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
@@ -11471,7 +11486,7 @@ function drawPos(tabs) {
       return;
     }
     q.dataset.searched = v;
-    trackPosAdd(search(e.shiftKey));
+    once(v, trackPosAdd(search(e.shiftKey)));
   });
   POS.scan = (code) => {
     if (!q.isConnected || !SALE) return;
@@ -12582,15 +12597,29 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
     if (SALE.kind === "delivery" && SALE.customer?.address1 && !SALE.delivery?.address) fill.address = SALE.customer.address1;
     if (Object.keys(fill).length) SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { delivery: fill } });
   };
+  // A press that sends him to the customer takes the cursor there, at once and after the redraw. It stood on nothing, the name he typed
+  // went to the items' search, and Enter put a medicine on the bill (24/12/2026). With the customer known: the first empty box of the
+  // delivery, or the items' search, where what he types is seen. On a phone nothing goes astray (no box, no letters), and its keyboard
+  // opens only for a delivery that has no customer yet
+  const wanted = (kind) => (MY_PHONE() && (SALE.customer || kind !== "delivery") ? null : !SALE.customer ? $("#posCust")
+    : (kind === "delivery" && [...document.querySelectorAll("#posSide [data-dl]")].find((x) => !x.value && x.dataset.dl !== "fee")) || $("#posQ"));
+  const sideAgain = () => {
+    const typed = document.activeElement?.id === "posCust" && !SALE.customer ? document.activeElement.value : "";
+    renderSide();
+    const box = wanted(SALE.kind);
+    box?.focus();
+    if (typed && box) { box.value = typed; box.dispatchEvent(new Event("input")); }
+  };
   document.querySelectorAll("#posSide [data-kind]").forEach((b) => b.addEventListener("click", async () => {
     if (POS.kindBusy || (b.dataset.kind === "delivery") === (SALE.kind === "delivery")) return;
     POS.kindBusy = true;
+    if (!SALE.customer) wanted(b.dataset.kind)?.focus();
     document.querySelectorAll("#posSide [data-kind]").forEach((x) => { x.disabled = true; });
     try { SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { kind: b.dataset.kind } }); await fillFromCustomer(); }
     catch (er) { toast(er.message, true); }
     finally {
       if (POS_COMPACT.matches && SALE.kind === "delivery") POS.details = true;
-      POS.kindBusy = false; renderSide(); refreshTabLabel();
+      POS.kindBusy = false; sideAgain(); refreshTabLabel();
     }
   }));
   // owner 04/12/2026: the store this invoice sells from (before its first item)
@@ -12653,7 +12682,13 @@ function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
       if (byKey) $("#posQ")?.focus();                          // chosen by the keyboard: back to the items
     }));
   };
-  $("#custClear")?.addEventListener("click", async (e) => { e.preventDefault(); SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: null } }); posPay().why = null; if (POS.method === "credit") POS.method = "cash"; renderSide(); });
+  $("#custClear")?.addEventListener("click", async (e) => {
+    e.preventDefault();
+    if (!MY_PHONE()) { cust.value = ""; cust.focus(); }
+    try { SALE = await api(`/api/sales/${SALE.id}`, { method: "PATCH", body: { customer_id: null } }); posPay().why = null; if (POS.method === "credit") POS.method = "cash"; }
+    catch (er) { toast(er.message, true); }
+    sideAgain();
+  });
   $("#posCustNew")?.addEventListener("click", (e) => { e.preventDefault(); newCustomerDialog(); });
   $("#posSide").querySelectorAll("[data-mround]").forEach((b) => b.addEventListener("click", () => {
     POS.manual ||= {};
