@@ -122,7 +122,8 @@ class TestALateAnswerKeepsItsInvoice(APICase):
                 self.assertEqual(self.on(case["second"]), (["Corvanol x1"], {}), "the next customer's")
                 self.assertEqual(case["open"], case["second"])
         self.assertEqual(sorted(out["cases"]), sorted(want))
-        self.assertEqual(out["tabs"], [True, True])
+        with self.subTest("two tabs"):
+            self.assertEqual(out["tabs"], [True, True])
         # the lines of the invoice he was on, of the one he asked for, and what is left in the box
         want = {"scanned, then Insert": ([z], [], ""), "Insert, then scanned": ([], ["Corvanol x1"], ""), "Insert, then scanned, all of it slow": ([], ["Corvanol x1"], ""),
                 "scanned across the opening": ([], ["Corvanol x1"], ""), "Insert, then a name": ([], [], "corv"), "a finished one scanned, then Insert": ([], [], "")}
@@ -131,7 +132,9 @@ class TestALateAnswerKeepsItsInvoice(APICase):
                 self.assertEqual((self.on(case["first"])[0], self.on(case["second"])[0], case["box"]), want[name])
                 self.assertEqual(case["at"], "posQ")
         self.assertEqual(sorted(out["near"]), sorted(want))
-        self.assertIn("لم يُضف إلى الفاتورة السابقة", out["near"]["a finished one scanned, then Insert"]["said"])
-        self.assertIn("FINIDREX", out["near"]["a finished one scanned, then Insert"]["said"])
-        self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], []))
-        self.assertIn("لم تُفتح الفاتورة", out["failed"]["said"])
+        with self.subTest("the refusal is said"):
+            self.assertIn("لم يُضف إلى الفاتورة السابقة", out["near"]["a finished one scanned, then Insert"]["said"])
+            self.assertIn("FINIDREX", out["near"]["a finished one scanned, then Insert"]["said"])
+        with self.subTest("it never opened"):
+            self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], []))
+            self.assertIn("لم تُفتح الفاتورة", out["failed"]["said"])
