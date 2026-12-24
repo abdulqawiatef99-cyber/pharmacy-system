@@ -203,8 +203,8 @@ class Counting:
         fast = [r["item_id"] for r in self.db.all(
             "SELECT item_id, -sum(qty_delta) s FROM stock_movements WHERE org_id=? AND branch_id=? AND movement_type='sale'"
             " AND created_at>=? GROUP BY item_id ORDER BY s DESC LIMIT 2000", (org, br, d30))]
-        diff = [r["item_id"] for r in self.db.all(
-            "SELECT item_id, sum(abs(qty_delta)) s FROM stock_movements WHERE org_id=? AND branch_id=?"
+        diff = [r["item_id"] for r in self.db.all(       # found by what wrote them (+: not by the branch, which is the whole ledger)
+            "SELECT item_id, sum(abs(qty_delta)) s FROM stock_movements WHERE +org_id=? AND +branch_id=?"
             " AND ref_type='count_session' AND created_at>=? GROUP BY item_id ORDER BY s DESC LIMIT 2000", (org, br, d90))]
         picked, why = [], {}
         lists = [("diff", diff), ("value", value), ("fast", fast)]
