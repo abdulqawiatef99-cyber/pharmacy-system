@@ -113,8 +113,10 @@ def candidates(db: Database, ctx: Context) -> dict:
     today = _today()
     with_cost = ctx.can("costs.read")
     costs = _costs(db, ctx) if with_cost else {}
-    lots = []
+    lots, kept = [], _kept(db, ctx)
     for r in _expired_rows(db, ctx, today):
+        if r["batch_id"] in kept:
+            continue
         lot = {"batch_id": r["batch_id"], "item_id": r["item_id"], "name_en": r["name_en"], "name_ar": r["name_ar"],
                "pack_size": r["pack_size"], "base_unit_name": r["base_unit_name"], "batch_no": r["batch_no"],
                "expiry_date": r["expiry_date"], "qty": r["qty"]}
@@ -122,7 +124,14 @@ def candidates(db: Database, ctx: Context) -> dict:
             lot["value_cost"] = _lot_cost(costs, r["item_id"], r["batch_id"], r["qty"])
         lots.append(lot)
     return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "with_cost": with_cost,
-            "lots": lots, "max_lots": MAX_LOTS}
+            "lots": lots, "max_lots": MAX_LOTS, "kept": len(kept)}
+
+
+def _kept(db: Database, ctx: Context) -> dict:
+    """The lots put apart for their supplier and not taken yet (request 112): zeroed here, the register would hold boxes that the
+    stock says are gone, and the return could not be made."""
+    from ..procurement import expired_returns
+    return expired_returns.held(db, ctx)
 
 
 # ------------------------------------------------------------------ checking a selection
@@ -163,9 +172,12 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
     """Each chosen lot must be on the expired list now, with exactly the balance the screen showed."""
     today = _today()
     found = {r["batch_id"]: r for r in _expired_rows(db, ctx, today, [b for b, _ in lines])}
-    out = []
+    out, kept = [], _kept(db, ctx)
     for bid, qty in lines:
         r = found.get(bid)
+        if r and bid in kept:
+            raise Conflict(f"«{r['name_en'] or r['name_ar']}» تشغيلة {r['batch_no'] or 'بدون رقم'} معزولة لمرتجع الشركة. "
+                           "سجّل استلام الشركة، أو أخرجها من سجل المنتهي أولًا", code="lot_kept_for_supplier")
         if r is None:
             why = db.one(f"SELECT {LAST_DAY} last_day, coalesce(b.owner,'pharmacy') o, coalesce(i.name_en, i.name_ar) name,"
                          " b.batch_no, i.hidden FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id"

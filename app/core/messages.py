@@ -1179,7 +1179,15 @@ MESSAGES.update({
     "approval.fact_count": {"ar": "عدد الأصناف", "en": "Number of items"},
     "approval.fact_price_now": {"ar": "السعر الآن", "en": "Price now"},
     "approval.fact_price_new": {"ar": "السعر الجديد", "en": "New price"},
+    "approval.fact_price_listed": {"ar": "السعر المسجل", "en": "Registered price"},
+    "approval.fact_price_here": {"ar": "السعر في هذه الفاتورة", "en": "Price in this invoice"},
+    "approval.fact_lot": {"ar": "الصلاحية المختارة", "en": "Chosen expiry"},
+    "approval.fact_lot_nearest": {"ar": "الأقرب صلاحية", "en": "Nearest expiry"},
     "approval.fact_change": {"ar": "تغيير الرصيد", "en": "Stock change"},
+    "approval.stock_becomes": {"ar": "يصبح {qty}", "en": "becomes {qty}"},
+    "approval.fact_paid_out": {"ar": "يخرج من الخزينة", "en": "Paid out of the drawer"},
+    "approval.fact_paid_in": {"ar": "يدخل الخزينة", "en": "Put into the drawer"},
+    "approval.not_said": {"ar": "غير مكتوب في الطلب", "en": "not written in the request"},
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1796,6 +1804,10 @@ MESSAGES.update({
     "upload.pdf_unreadable": {
         "ar": "ملف PDF هذا ناقص أو تالف ولا يُفتح: احفظه من جديد ثم ارفعه",
         "en": "This PDF is incomplete or damaged and does not open: save it again, then upload it",
+    },
+    "upload.pdf_heavy": {
+        "ar": "ملف PDF هذا فيه رسوم أكثر بكثير مما في أي فاتورة: صوّر الفاتورة وارفع الصورة، أو اطلب من المورد ملف Excel",
+        "en": "This PDF draws far more than any invoice does: take a photo of the invoice and upload it, or ask the supplier for an Excel file",
     },
     "attach.problem_required": {
         "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",
@@ -2582,6 +2594,14 @@ MESSAGES.update({
     "returns.bonus_line_whole": {
         "ar": "هذا السطر عليه بونص: يُرجع كله (المدفوع والبونص) — أو اكتب سبب المرتجع الجزئي",
         "en": "This line carries a bonus: it goes back whole (paid and bonus) — or write the reason for a partial return",
+    },
+    "returns.bonus_value_needed": {
+        "ar": "«{name}»: اشتريته ومعه بونص؛ اكتب قيمة العلبة كما في إيصال المورد (صفر لو لم يحسبها)",
+        "en": "“{name}” came with a bonus: write the value of a box as on the supplier's receipt (zero if he counted none)",
+    },
+    "returns.named_line_short": {
+        "ar": "«{name}»: الباقي في الرصيد مما سُجّل {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
+        "en": "“{name}”: only {left} units of what was registered are still in stock and {qty} are asked for: the stock went down since. Cancel the request and correct the register first",
     },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",

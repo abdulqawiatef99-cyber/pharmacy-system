@@ -3,6 +3,7 @@ purchases.return_by_box, even a person who may not see costs. The screen hid the
 sent it anyway, while suggest_value(), from_invoice() and get() all keep values from that person. The value is now
 left out of the cap answer unless the caller has costs.read or suppliers.pay; the quantity cap stays theirs, and
 the return itself still records and credits the same piasters. Synthetic data only."""
+import re
 from starlette.testclient import TestClient
 
 from app.core import people
@@ -46,7 +47,7 @@ class CapValue(Base):
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
         self.assertNotIn("box_value", body)
-        self.assertNotIn("3200", r.text)             # the price is in no other field of the answer
+        self.assertNotIn("3200", re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "", r.text))      # the price is in no other field (an id may hold those four digits by chance)
         # what the screen asks this route for, the quantity cap, is still theirs
         self.assertEqual((body["pack_size"], body["bought_boxes"], body["left_boxes"], body["left_units"]),
                          (20, 10, 10, 200))

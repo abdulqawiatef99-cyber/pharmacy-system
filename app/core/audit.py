@@ -158,6 +158,8 @@ ACTION_LABELS = {
     "customer.refill_remove": "إزالة من الطلب الشهري", "customer.refill_save": "طلب شهري", "customer.update": "تعديل عميل",
     "customer.whatsapp_reminder": "تذكير واتساب", "customer.contract": "ربط عميل بتعاقد",
     "contract.create": "تعاقد جديد", "contract.update": "تعديل تعاقد", "entitlement.set": "تفعيل خاصية", "expense.approve": "قرار مصروف",
+    "expired.set_aside": "تسجيل منتهٍ معزول", "expired.undo": "إلغاء سطر من سجل المنتهي", "expired.request": "طلب مرتجع منتهٍ",
+    "expired.request_cancel": "إلغاء طلب مرتجع منتهٍ", "expired.received": "استلام الشركة للمنتهي", "settings.expired_returns": "رجوع المنتهي للشركات",
     "expense.record": "تسجيل مصروف", "expense_schedule.create": "بند مصروف مجدول", "expense_schedule.skip": "تخطي مصروف مجدول",
     "expense_schedule.update": "تعديل مصروف مجدول", "import.analyze": "تحليل ملف استيراد", "import.apply": "تطبيق استيراد",
     "import.decide": "قرار في الاستيراد", "import.discard": "إلغاء استيراد", "item.alias_remap": "ربط اسم صنف",

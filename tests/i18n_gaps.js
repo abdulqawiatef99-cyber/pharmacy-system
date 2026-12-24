@@ -58,6 +58,7 @@ function scan(src) {
 scan(js);
 const out = [];
 const lineAt = (needle) => js.slice(0, js.indexOf(needle)).split("\n").length;
+const wStart = lineAt("const SCREEN_WORDS = {"), wEnd = lineAt("// END of the words that are typed and never shown in English");
 const tStart = lineAt("const I18N = { on: false"), tEnd = lineAt("const SKIP = new Set");
 const check = (line, text) => {
   // split into DOM-ish pieces: tags end text nodes; attribute values are their own texts
@@ -74,6 +75,7 @@ const check = (line, text) => {
 };
 for (const [line, text] of frags) {
   if (line >= tStart && line <= tEnd) continue;      // the translation code itself
+  if (line >= wStart && line <= wEnd) continue;      // the words a screen is searched by: typed, and shown beside it in Arabic only
   check(line, text);
 }
 for (const m of html.matchAll(/>([^<]*[؀-ۿ][^<]*)</g)) check("html", m[1]);
