@@ -379,7 +379,7 @@ def home(db: Database, ctx: Context) -> dict:
     if ctx.can("purchases.approve") and ctx.can("purchases.read"):
         # what somebody else typed, or what was left since yesterday: its boxes stand on the shelf and cannot be sold
         p = db.one("SELECT count(*) n FROM purchase_invoices p WHERE p.org_id=? AND p.branch_id=? AND p.status='draft' AND (coalesce(p.created_by,'')<>? OR p.created_at<?)"
-                   " AND EXISTS (SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=p.id AND l.org_id=p.org_id)",
+                   " AND EXISTS (SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=p.id AND +l.org_id=p.org_id)",
                    (ctx.org_id, ctx.branch_id, ctx.user_id, lo))["n"]
         if p:
             out["alerts"].append({"level": "warning", "text": f"{p} فاتورة شراء لم تُعتمد بعد: أصنافها لا تُباع", "link": "#/purchases"})
