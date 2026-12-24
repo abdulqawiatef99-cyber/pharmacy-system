@@ -12,8 +12,9 @@ def run_node(case, script, *args, behind=None):
     """Runs `script` against case.app; returns the JSON object printed on its last line.
     `behind(flags_dir)` (optional) runs in a thread next to the browser, for changes made behind the screen."""
     import uvicorn
-    # the server is given the port already held: let go and taken again, another test of the same machine had it in between
-    sock = socket.socket()
+    # the server is given the port already held: let go and taken again, another test of the same machine had it in between. The protocol is
+    # named, or asyncio leaves Nagle's delay on every answer (40 ms) and the pages of the tests are slower than the program's
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(case.app, host="127.0.0.1", port=port, log_level="error"))
