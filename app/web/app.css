@@ -415,6 +415,18 @@ a { color: var(--brand); }
 .topbar .more .menu a:hover { background: var(--brand-soft); }
 .topbar .more .menu a.active { background: var(--brand-soft); color: var(--brand); }
 @media (max-width: 700px) { .more .menu { position: fixed; inset-inline: 10px; top: auto; } }
+/* «المزيد» in groups: three columns on the pharmacy's screen, two on a phone, one in between; a group is never cut in two */
+.menu-g { break-inside: avoid; padding-block-end: 6px; }
+.menu-g:not(:has(a:not([hidden]))) { display: none; }
+.menu-h { margin: 0; padding: 6px 12px 2px; font-size: .8rem; font-weight: 700; color: var(--brand); }
+.topbar .more .menu-g a:not([hidden]) { display: block; }
+@media (max-width: 700px) { .menu-cols { columns: 2; column-gap: 6px; }
+  .topbar .more .menu-g a { white-space: normal; font-size: .9rem; min-block-size: 44px; padding-inline: 8px; } .menu-h { padding-inline: 8px; } }
+@media (min-width: 1000px) {
+  body:not([data-topbar="right"], [data-topbar="left"]) .menu-cols { columns: 2; column-gap: 6px; inline-size: 440px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .menu-g a { padding: 7px 12px; }
+}
+@media (min-width: 1200px) { body:not([data-topbar="right"], [data-topbar="left"]) .menu-cols { columns: 3; inline-size: 660px; } }
 /* 701-800px: hung off the start edge of the "more" button the dropdown can run off the side of the window,
    so in that band it opens to the other side instead; it stays a 240px dropdown and stays inside the window */
 @media (min-width: 701px) and (max-width: 800px) { .more .menu { inset-inline-start: auto; inset-inline-end: 0; } }
@@ -1470,7 +1482,7 @@ body[data-topbar="left"] .invoice-workspace { --invoice-header: 0px; }
 body[data-topbar="bottom"] .invoice-workspace {
   --invoice-bottom: calc(max(12px, var(--alertbar-h, 0px)) + var(--topbar-size, 0px));
 }
-@media (max-width: 700px) { body[data-topbar="bottom"] .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
+@media (max-width: 700px) { body[data-topbar="bottom"] .topbar .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
 
 /* one number for the bar's width, not two: the column is this wide and everything that steps aside for it reads the
    same variable. app.js measures the bar and writes the same value back (P3-2, review of v3). */
@@ -1660,6 +1672,7 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
 .slQty { width: 5em; min-width: 0; }
 #slReview { scroll-margin-top: 130px; }
+#rExpBox, #erBody h2 { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
 
 /* «عرض التصريف»: number boxes that fit a phone */
 .clQty, .clNum { width: 6em; min-width: 0; }
@@ -1718,13 +1731,35 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
   #app :is(button, summary):where(:not(.btn)), #app .btn:where(.small), #app table :is(button, .btn) { min-block-size: 40px; }
   #app .helpline .link { margin-block: -8px; }
   #app .tourbtn { margin-block-end: 6px; }
+  .phone-rows, .phone-rows tbody { display: block; }
   .phone-rows thead { display: none; }
   .phone-rows tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: 8px; border-block-end: 1px solid var(--line); }
   .phone-rows tbody tr:nth-child(even) > td { background: none; }
   .phone-rows td { border: 0; }
   .phone-rows td:nth-child(n + 3) { grid-column: 1 / -1; }
   .phone-rows textarea { inline-size: 100%; min-inline-size: 0; }
+  .phone-rows tr[hidden] { display: none; }
+  .on-phone { display: block; margin-block-end: 3px; color: var(--muted); font-size: .8125rem; }
 }
+@media (min-width: 701px) { .on-phone { display: none; } }      /* the name of a box whose column has no head on a phone */
+#erBody td :is(select, input:not([type=checkbox])) { inline-size: 100%; }
 /* a ready correction is a sentence on a button, and the message of an order takes the whole width (no style attribute: the page's own policy drops it) */
 #ihOut [data-take] { text-align: start; }
 #prMsgText { inline-size: 100%; }
+/* the owner's first screen: a figure's box is its door. The day, the drawer, yesterday and the backup in one row; on a phone the first two side by side,
+   the others as wide as the glass, so that the money stands on the first look */
+.glance { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.glance > div { position: relative; display: flex; flex-wrap: wrap; align-content: start; column-gap: 14px; }        /* the small figures stand on one line where there is room */
+.glance > div > a, .glance > div > b { flex: 1 0 100%; }
+.glance > div > a { color: var(--muted); text-decoration: none; }
+.glance > div > a::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+.glance > div:hover > a, .glance > div > a:focus-visible { text-decoration: underline; }
+.glance > div:last-child { display: block; }          /* the backup: a sentence with its link */
+.glance .peek { position: relative; z-index: 1; }
+.glance b { text-align: -webkit-match-parent; text-align: match-parent; }          /* under its name in English too */
+.totals b.words { direction: inherit; }       /* words, or a day with «ص / م» after it: read from the right, like the rest */
+.peek { font: inherit; font-size: .875rem; padding: 0 10px; min-height: 28px; border: 1px dashed var(--brand); border-radius: 8px; background: none; color: var(--brand); cursor: pointer; }
+.t-bad { color: var(--err); } .t-low { color: var(--warn); } .t-good { color: var(--ok); }
+.know { line-height: 2; }
+@media (max-width: 900px) { .glance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .glance > div:nth-child(n + 3) { grid-column: 1 / -1; } }

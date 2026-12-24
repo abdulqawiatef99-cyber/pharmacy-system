@@ -176,11 +176,15 @@ class MoreMenuFits(APICase):
             # 3. no item is cut off sideways
             self.assertLessEqual(got["clippedX"], 0, where)
             # 4. more items than fit: the menu has an inner scroll range, the wheel over it scrolls it, and
-            #    the last item ends up on screen (measured against window.innerHeight, not the menu's own box)
-            self.assertTrue(got["scrolls"], where)
-            self.assertGreater(got["wheelMenuScrollTop"], 0,
-                               f"{where}: a wheel over the menu did not scroll it (scrollTop {got['wheelMenuScrollTop']}, "
-                               f"page moved to {got['pageScrollYAtWheel']})")
+            #    the last item ends up on screen (measured against window.innerHeight, not the menu's own box).
+            #    Since 24/12/2026 it stands in groups, in three columns on the pharmacy's screen, and is seen whole there
+            if w == 1366:
+                self.assertFalse(got["scrolls"], where)
+            else:
+                self.assertTrue(got["scrolls"], where)
+                self.assertGreater(got["wheelMenuScrollTop"], 0,
+                                   f"{where}: a wheel over the menu did not scroll it (scrollTop {got['wheelMenuScrollTop']}, "
+                                   f"page moved to {got['pageScrollYAtWheel']})")
             self.assertTrue(got["lastItemInside"],
                             f"{where}: the last item ends at {got['lastItemBottom']} but the window is {got['vh']}")
             # 5. neither the wheel over the menu nor the wheel at its end moved the page behind it

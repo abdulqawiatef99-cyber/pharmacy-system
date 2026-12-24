@@ -70,7 +70,7 @@ class TestLastPriceOnTheSaleScreen(LastPriceCase):
         self.assertEqual(row["stock_qty"], 0)
         self.assertIsNone(row["next_pack_price"])                 # nothing on the shelf to quote
         self.assertEqual(row["last_price"], {"price": 7350, "source": "item", "last_bought": "2026-11-02",
-                                             "last_sold": TODAY})
+                                             "last_sold": TODAY, "last_expiry": FAR})
         # still not sellable: the server refuses the line
         r = self.c.post(f"/api/sales/{sale}/lines", headers=H, json={"item_id": it, "packs": 1})
         self.assertEqual(r.status_code, 409, r.text)
@@ -81,7 +81,7 @@ class TestLastPriceOnTheSaleScreen(LastPriceCase):
         it = cat.create_item(self.db, self.ctx, {"name_en": "Testnoprice syrup"})
         sale = self.c.post("/api/sales", headers=H, json={}).json()["id"]
         self.assertEqual(self.search_pos("testnoprice", sale)[it]["last_price"],
-                         {"price": None, "source": None, "last_bought": None, "last_sold": None})
+                         {"price": None, "source": None, "last_bought": None, "last_sold": None, "last_expiry": None})
 
     def test_item_in_stock_has_no_last_price(self):
         it = cat.create_item(self.db, self.ctx, {"name_en": "Teststocked tab", "public_price": 1000})
@@ -99,7 +99,7 @@ class TestPriceSources(LastPriceCase):
         self.approved_purchase(it, None, "2026-12-01")              # a later line without a price hides nothing
         self.approved_purchase(it, 9999, "2026-12-05", status="draft")   # a draft is not a purchase
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None),
-                         {"price": 2500, "source": "purchase", "last_bought": "2026-12-01", "last_sold": None})
+                         {"price": 2500, "source": "purchase", "last_bought": "2026-12-01", "last_sold": None, "last_expiry": None})
 
     def test_last_sale_when_no_item_or_purchase_price(self):
         self.http_login()
@@ -110,7 +110,7 @@ class TestPriceSources(LastPriceCase):
         with self.db.transaction():
             self.db.execute("UPDATE items SET public_price=NULL WHERE id=? AND org_id=?", (it, self.ctx.org_id))
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None),
-                         {"price": 1800, "source": "sale", "last_bought": None, "last_sold": TODAY})
+                         {"price": 1800, "source": "sale", "last_bought": None, "last_sold": TODAY, "last_expiry": FAR})
 
     def test_dates_are_the_pharmacy_day_and_a_returned_sale_does_not_count(self):
         self.http_login()
@@ -139,9 +139,9 @@ class TestPriceSources(LastPriceCase):
         with self.db.transaction():
             self.db.execute("UPDATE sales SET stock_owner='hospital' WHERE org_id=?", (self.ctx.org_id,))
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None),
-                         {"price": None, "source": None, "last_bought": None, "last_sold": None})
+                         {"price": None, "source": None, "last_bought": None, "last_sold": None, "last_expiry": FAR})
         self.assertEqual(last_price(self.db, self.ctx.org_id, it, None, "hospital"),
-                         {"price": 2200, "source": "sale", "last_bought": None, "last_sold": TODAY})
+                         {"price": 2200, "source": "sale", "last_bought": None, "last_sold": TODAY, "last_expiry": None})
 
     def test_cancelled_purchase_is_not_a_purchase(self):
         it = cat.create_item(self.db, self.ctx, {"name_en": "Testcancel tab"})

@@ -2587,6 +2587,14 @@ MESSAGES.update({
         "ar": "هذا السطر عليه بونص: يُرجع كله (المدفوع والبونص) — أو اكتب سبب المرتجع الجزئي",
         "en": "This line carries a bonus: it goes back whole (paid and bonus) — or write the reason for a partial return",
     },
+    "returns.bonus_value_needed": {
+        "ar": "«{name}»: اشتريته ومعه بونص؛ اكتب قيمة العلبة كما في إيصال المورد (صفر لو لم يحسبها)",
+        "en": "“{name}” came with a bonus: write the value of a box as on the supplier's receipt (zero if he counted none)",
+    },
+    "returns.named_line_short": {
+        "ar": "«{name}»: الباقي في الرصيد مما سُجّل {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
+        "en": "“{name}”: only {left} units of what was registered are still in stock and {qty} are asked for: the stock went down since. Cancel the request and correct the register first",
+    },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",

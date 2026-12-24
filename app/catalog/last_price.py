@@ -1,5 +1,6 @@
 """Last known price of an item that has run out (owner 15/12/2026): the sale screen shows «آخر سعر: X ج» instead
-of «—ج» for an item with no stock, with the date it was last bought or sold when that is known.
+of «—ج» for an item with no stock, with the date it was last bought or sold when that is known, and the expiry of the last box
+of it («ايه رأيكم نضيف كمان اخر تاريخ صلاحية؟», his note of 21/12/2026).
 
 Read only. The price is, in order: the item's own registered public price; else the public price on its last
 approved purchase invoice line; else the pack price it last sold at on a completed sale. None of them: no price
@@ -23,6 +24,10 @@ _SOLD = ("SELECT s.completed_at at, a.pack_price FROM sale_allocations a"
          " ORDER BY s.completed_at DESC, s.id DESC, a.rowid DESC LIMIT 1")
 
 
+_BOX = ("SELECT b.expiry_date day FROM stock_movements m JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
+        " WHERE m.org_id=? AND m.item_id=? AND b.expiry_date IS NOT NULL AND coalesce(b.owner,'pharmacy')=? ORDER BY m.rowid DESC LIMIT 1")
+
+
 def _day(utc_iso: str | None) -> str | None:
     """The pharmacy's own day of a stored UTC moment (a sale at 00:30 Cairo is that day, not the UTC day before)."""
     if not utc_iso:
@@ -40,12 +45,13 @@ def last_price(db: Database, org_id: str, item_id: str, public_price: int | None
                store: str = "pharmacy") -> dict:
     """`store`: whose stock the sale is from (the pharmacy's or the Hikma hospital's, 0055); only its own sales count.
     {"price": piastres per pack or None, "source": "item" | "purchase" | "sale" | None,
-    "last_bought": "YYYY-MM-DD" or None, "last_sold": "YYYY-MM-DD" or None}"""
+    "last_bought": "YYYY-MM-DD" or None, "last_sold": "YYYY-MM-DD" or None, "last_expiry": the date of the last box moved or None}"""
     bought = db.one(_BOUGHT.format(price=""), (org_id, item_id))
     sold = db.one(_SOLD.format(price=""), (org_id, item_id, store))
     out = {"price": None, "source": None,
            "last_bought": (bought["day"] or _day(bought["at"])) if bought else None,
-           "last_sold": _day(sold["at"]) if sold else None}
+           "last_sold": _day(sold["at"]) if sold else None,
+           "last_expiry": (db.one(_BOX, (org_id, item_id, store)) or {"day": None})["day"]}
     if public_price is not None:
         out.update(price=public_price, source="item")
         return out
