@@ -15,7 +15,7 @@ from ..db import Database
 
 NOTICE_DAYS = 3
 # the notices about money, the gravest first; one line for each kind here, and every one of them in the bell
-MONEY = ("cash_difference", "money_count_difference", "transfer_problem", "transfer_duplicate", "void", "discount", "below_cost", "return",
+MONEY = ("cash_difference", "money_count_difference", "transfer_problem", "transfer_duplicate", "supplier_payment_twice", "void", "discount", "below_cost", "return",
          "delivery_to_credit", "credit_only_override", "cash_delivery_override", "expense_rejected", "cash.opening_difference",
          "money.owner_movement_by_other", "stock_loss")
 

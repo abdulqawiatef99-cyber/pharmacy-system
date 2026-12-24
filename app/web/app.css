@@ -468,7 +468,7 @@ input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand)
 .results { display: flex; flex-direction: column; gap: 6px; }
 .res { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .res.out { background: var(--err-bg); }
-.res.on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
+.res.on, #qaRes .on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
 #posCustRes .on { background: var(--brand); color: var(--brand-ink); }
 .res .price { font-size: 1.1rem; white-space: nowrap; }
 .last-price { color: var(--muted); }
@@ -1010,6 +1010,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-lines-panel .lines input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .purchase-lines-panel .lines td.name > :is(.raw, .raw + div, [data-line-item-info]) { display: inline; margin-inline-end: 6px; }
   .purchase-lines-panel .lines td.name > .raw.pu-same, .purchase-lines-panel .pu-sure { display: none; }
+  #app .purchase-lines-panel [data-pick] { font-size: .875rem; padding: 1px 6px; max-inline-size: 100%; }      /* the guess and its «✓ هو ده» beside the paper's name, on one line of text */
   .purchase-lines-panel .lines [data-chosen] { outline: 2px solid var(--brand); outline-offset: -2px; }
   .purchase-lines-panel .lines [data-chosen] > td { background: var(--brand-soft); }
   #app .purchase-lines-panel .lines td:is(:first-child, .name) { padding-block-start: 4px; }
@@ -1316,22 +1317,50 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media screen and (max-width: 600px) {
   body:has(.pos.invoice-workspace) #toast, body:has(.purchase-workspace) #toast { inset-block: calc(var(--dhikr-h, 0px) + 6px) auto; }
 }
-/* a table read as cards (app.js tableCards): what decides first (the mark), then the figures by twos, each with the name of
-   its column, and what is pressed or typed on a row of its own. The rights of one person: the right and his own answer;
-   the four roles' columns are for a wide screen */
+/* a table read as cards (app.js tableCards): the name of the thing on a line of its own, then what decides (the mark), then the
+   figures by twos, each with the name of its column, and what is pressed or typed on a row of its own. A tick at the head of a
+   row stands beside its card, and of the table's head only what is pressed stays («اختر الكل», a column that sorts). The rights
+   of one person: the right and his own answer; the four roles' columns are for a wide screen */
 @media screen and (max-width: 700px) {
-  #app table.cards, #app table.cards tbody { display: block; }
-  #app table.cards thead { display: none; }
-  #app table.cards tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
+  #app table.cards, #app table.cards :is(tbody, tfoot) { display: block; }
+  #app table.cards thead:not(:has(input, select, button, .clickable)) { display: none; }
+  #app table.cards :is(thead, thead tr) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+  #app table.cards thead th { position: static; display: inline-flex; align-items: center; min-block-size: 44px; padding: 0 8px; border: 0; }
+  #app table.cards thead th:not(.clickable, :has(input, select, button)) { display: none; }
+  #app table.cards thead th.clickable { text-decoration: underline; }
+  #app table.cards thead th[data-label]::after { content: attr(data-label); padding-inline-start: 8px; }
+  #app table.cards :is(tbody, tfoot) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
   #app table.cards tbody tr:nth-child(even) { background: var(--zebra); }
-  #app table.cards tbody tr:nth-child(even) > td { background: none; }
-  #app table.cards td { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; text-align: start; overflow-wrap: anywhere; }
-  #app table.cards td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; }
-  #app table.cards td:has(.badge) { order: -1; }
-  #app table.cards td:is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  #app table.cards td:empty { display: none; }
+  #app table.cards :is(tbody, tfoot) tr > :is(td, th) { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; background: none; outline: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+  #app table.cards :where(tbody, tfoot) tr > [data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; font-weight: 400; }
+  /* a figure is read from the left whatever stands before it: the name of its column on its right, «−» on its left */
+  #app table.cards tr > .num { direction: ltr; display: flex; flex-flow: row-reverse wrap; align-items: baseline; gap: 0 4px; }
+  #app table.cards tr > .num::before { direction: rtl; }
+  [dir="ltr"] #app table.cards tr > .num { flex-direction: row; }
+  [dir="ltr"] #app table.cards tr > .num::before { direction: ltr; }
+  #app table.cards tr > .card-wide { grid-column: 1 / -1; }
+  #app table.cards tr > .card-name { order: -2; grid-column: 1 / -1; color: var(--ink); font-size: 1rem; font-weight: 600; }
+  #app table.cards td:has(.badge):where(:not(.card-name)) { order: -1; }
+  #app table.cards tbody td:not(.card-name):is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #app table.cards tfoot [colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
+  #app table.cards tfoot th { color: var(--ink); font-size: 1rem; }
+  #app table.cards tr:has(> td:first-child > input[type=checkbox]:only-child) { position: relative; padding-inline-start: 44px; }
+  #app table.cards td:first-child:has(> input[type=checkbox]:only-child):not(.card-name) { position: absolute; grid-column: auto; inset-block-start: 4px; inset-inline-start: 0; display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0; }
+  #app table.cards :is(td:first-child, th) > input[type=checkbox]:only-child { inline-size: 24px; block-size: 24px; }
+  #app table.cards tbody tr:is(.has-err, .inv-void) { background: var(--err-bg); }
+  #app table.cards tbody tr.inv-ret { background: var(--warn-bg); }
+  #app table.cards tbody tr.inv-disc { background: var(--info-bg); }
+  #app table.cards tr.open { outline: 2px solid var(--brand); outline-offset: -2px; }
+  #app table.cards :is(tr, td, th)[hidden], #app table.cards :is(td, th):empty, #app table.cards:not(.all) tr.same, #app table.cards.all tr.allsame { display: none; }
   #app table.cards :is(button, .btn, input:not([type=checkbox], [type=radio]), select) { min-block-size: 44px; }
   #app table.perms :is(th, td):nth-child(n + 2):nth-child(-n + 5):not([colspan]) { display: none; }
+  /* the list of invoices: the number and what was paid first, when and by whom under them. What it was before a discount and
+     what is left after a return are said where there was one; anywhere else they are the same figure again */
+  #app #iTable.cards tr[data-i] { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(2), :nth-child(10)) { order: -3; font-size: 1.0625rem; }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(3), :nth-child(5)) { order: -2; font-size: .875rem; }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(2), :nth-child(3), :nth-child(5), :nth-child(10))::before { content: none; }
+  #app #iTable.cards tr[data-i]:not(.inv-disc, .inv-ret) > :nth-child(7), #app #iTable.cards tr[data-i]:not(.inv-ret) > :nth-child(12) { display: none; }
 }
 @media screen and (max-width: 700px) and (pointer: coarse) { #posDone kbd, #tabNew kbd { display: none; } }      /* no such keys under a thumb */
 
@@ -1403,6 +1432,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media screen and (max-width: 600px) {
   #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
   #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+  #app .purchase-fields > label { flex: 1 1 calc(50% - 5px); }      /* two across the glass: a third of it stood empty, and an hour was cut to «:00» */
+  .purchase-fields > label > input[readonly] { padding-inline: 6px; font-size: .8125rem; }
 }
 
 @media print {
