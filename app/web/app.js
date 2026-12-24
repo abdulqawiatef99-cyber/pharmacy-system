@@ -601,7 +601,7 @@ function openCameraScan(ask = {}) {
   const { title = "امسح الباركود", said = null, steps = false, above = null } = ask;
   let { onCode, onManual } = ask;
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
-  if (CAM) return CAM;                        // opening or running: the press changes nothing
+  if (CAM) { CAM.next(); return CAM; }        // opening or running: the press changes nothing; waiting behind a purchase line: it comes back
   const d = document.createElement("dialog");
   const many = !!said || steps;
   d.className = `scan-dialog${many ? " many" : ""}`;
@@ -650,10 +650,16 @@ function openCameraScan(ask = {}) {
     return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
   };
   const place = () => { const top = above?.()?.getBoundingClientRect().top; d.style.setProperty("--cam-h", `${Math.round(Math.max(220, top > 0 ? top - 4 : 300))}px`); };
-  let held = null;
-  const took = async (code, format) => {
+  let held = null, turn = Promise.resolve();
+  const took = (code, format) => {
     held = code;
     if (steps) { d.hidden = true; reading?.stop(); if (!onCode(code, format)) { beep(false); d.hidden = false; run(); return; } beep(true); return; }
+    turn = turn.then(() => one(code, format));
+  };
+  // one box after the answer of the one before it. Asked for together on a slow Wi-Fi, a box that is on no item was given the high
+  // note of the line before it, and the camera stayed over the words that said so: a box out of the shop and not on the invoice
+  const one = async (code, format) => {
+    if (closed) { if (routeHash() === "#/pos") toast("قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى", "warn", 8000); return; }
     const after = said();
     const line = onCode(code, format) ? await after() : undefined;
     if (closed) return;

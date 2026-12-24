@@ -73,6 +73,14 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   out.sameBox = await run(many, 400);
   use((n) => (n % 2 ? [at("1111111111116"), at("2222222222222", "ean_13", 0)] : [at("1111111111116", "ean_13", 0), at("2222222222222")]));
   out.shaking = await run(many, 60, async (w) => { await sleep(60); w.stop(); });      // two boxes in sight, the middle moves between them
+  // the box behind the one he sold is the next one he holds up, and it never left the picture (the second reader, on 967)
+  let away = 0;
+  const shows = (now, then) => { away = 0; return (n) => { if (n <= 5) return now; away ||= Date.now(); return then(Date.now() - away); }; };
+  use(shows([A, at("6223007654321", "ean_13", 0)], () => [B]));
+  out.behind = await run({ ...many, timeoutMs: 300 }, 200, async (w) => { await sleep(160); w.stop(); });
+  // the same for a second box of an item sold before: it came into the picture beside the one after it
+  use(shows([A], (t) => (t < 80 ? [] : t < 130 ? [B, at("6223001234567", "ean_13", 0)] : [A])));
+  out.secondOfAnItem = await run({ ...many, timeoutMs: 400 }, 400, async (w) => { await sleep(350); w.stop(); });
   use((n) => (n <= 12 ? [A] : [B]));                         // the reading begins again with the box of before still in his hand
   out.stillHeld = await run({ ...many, held: GS1.rawValue }, 200);
   use(() => [A, GS1]);
@@ -131,8 +139,13 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
         self.assertEqual([c[1] for c in self.out["sameBox"]["calls"] if c[0] == "code"], ["6223001234567", "6223007654321"])
         self.assertEqual(self.out["boxOf"], ["6223001234567"] * 4 + ["ITEM-12", ""])
 
-    def test_two_boxes_in_sight_are_taken_once_each_when_the_hand_shakes(self):
-        self.assertLessEqual(len(self.out["shaking"]["calls"]), 2, self.out["shaking"])
+    def test_of_two_boxes_in_sight_the_second_is_not_taken_when_the_hand_shakes(self):
+        self.assertEqual(len(self.out["shaking"]["calls"]), 1, self.out["shaking"])
+
+    def test_a_box_that_stood_behind_is_taken_when_the_one_before_it_is_gone(self):
+        codes = lambda case: [c[1] for c in self.out[case]["calls"] if c[0] == "code"]
+        self.assertEqual(codes("behind"), ["6223001234567", "6223007654321"])
+        self.assertEqual(codes("secondOfAnItem"), ["6223001234567", "6223007654321", "6223001234567"])
 
     def test_the_box_of_before_is_not_a_new_one_when_the_reading_begins_again(self):
         self.assertEqual([c[1] for c in self.out["stillHeld"]["calls"] if c[0] == "code"], ["6223007654321"])
