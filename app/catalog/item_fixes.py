@@ -226,8 +226,9 @@ _ITEM = ("SELECT id, code, name_en, name_ar, strength, strength_norm, pack_size,
          " FROM items WHERE id=? AND org_id=? AND status='active'")
 
 
-def accept(db: Database, ctx: Context, item_id: str, key, changes) -> dict:
-    """Saves one ready correction, when it is still the program's answer for this item as it stands now."""
+def accept(db: Database, ctx: Context, item_id: str, key, changes, stock_price=None) -> dict:
+    """Saves one ready correction, when it is still the program's answer for this item as it stands now. `stock_price`: what a new
+    price does to the boxes on the shelf, as the item's card asks it (service._reprice_stock)."""
     ctx.require("items.price")                 # the check is the owner's and the manager's
     ctx.require("items.write")
     if not isinstance(key, str) or not isinstance(changes, dict) or not changes or not set(changes) <= set(FIELDS):
@@ -248,9 +249,9 @@ def accept(db: Database, ctx: Context, item_id: str, key, changes) -> dict:
         raise Conflict("بيانات الصنف اتغيرت من ساعة ما ظهرت. اضغط «افحص تاني»", code="fix_changed")
     if "barcode" in changes:
         card.remove_barcode(db, ctx, item_id, changes["barcode"], note={"fix": key})
-    else:
-        service.update_item(db, ctx, item_id, changes, require_answer=True, note={"fix": key})
-    return {"fixed": _last(db, ctx, item_id)}
+        return {"fixed": _last(db, ctx, item_id)}
+    saved = service.update_item(db, ctx, item_id, changes, stock_price, require_answer=True, note={"fix": key})
+    return {"fixed": _last(db, ctx, item_id), **({"warning": saved["warning"]} if saved.get("warning") else {})}
 
 
 def _fix_rows(db: Database, ctx: Context, item_id: str | None = None, limit: int = 60) -> list[dict]:
@@ -267,7 +268,8 @@ def _fix_rows(db: Database, ctx: Context, item_id: str | None = None, limit: int
             continue
         was, now = json.loads(r["before_json"] or "{}"), json.loads(r["after_json"])
         out.append({"id": r["id"], "item_id": r["entity_id"], "name": r["name_en"] or r["name_ar"], "at": r["at"], "key": now["fix"],
-                    "was": {k: was.get(k) for k in KEPT if k in was}, "now": {k: now.get(k) for k in KEPT if k in was and k != "barcode"}})
+                    "was": {k: was.get(k) for k in KEPT if k in was}, "now": {k: now.get(k) for k in KEPT if k in was and k != "barcode"},
+                    "reprice_id": now.get("reprice_id")})
     return out
 
 
@@ -277,7 +279,8 @@ def _last(db: Database, ctx: Context, item_id: str) -> str | None:
 
 
 def undo(db: Database, ctx: Context, fix_id: str) -> dict:
-    """Puts the old values back, unless somebody changed them again since."""
+    """Puts the old values back, unless somebody changed them again since: the item's own, and the price of the boxes on the shelf
+    that this very correction moved (`kept`: those whose price was changed after it)."""
     ctx.require("items.price")
     ctx.require("items.write")
     r = db.one("SELECT entity_id FROM audit_log WHERE id=? AND org_id=? AND entity_type='item' AND json_extract(after_json,'$.fix') IS NOT NULL", (fix_id, ctx.org_id))
@@ -290,8 +293,17 @@ def undo(db: Database, ctx: Context, fix_id: str) -> dict:
     it = service.get_item(db, ctx, fix["item_id"])
     if any(it.get(k) != v for k, v in fix["now"].items()):
         raise Conflict("الصنف اتعدّل تاني بعد التصحيح ده، فمارجعش. افتح بطاقته وعدّله", code="fix_overtaken")
-    service.update_item(db, ctx, fix["item_id"], fix["was"], require_answer=True, note={"fix_undo": fix_id})
-    return {"back": fix["was"]}
+    kept = 0
+    with db.transaction():
+        if fix["reprice_id"]:
+            kept = len(service.revert_stock_reprice(db, ctx, fix["item_id"], fix["reprice_id"])["skipped"])
+            it = service.get_item(db, ctx, fix["item_id"])
+        rest = {k: v for k, v in fix["was"].items() if it.get(k) != v}
+        if rest:
+            service.update_item(db, ctx, fix["item_id"], rest, note={"fix_undo": fix_id})      # the card alone, as the correction moved it alone
+        else:
+            audit.record(db, ctx, "item.update", "item", fix["item_id"], after={"fix_undo": fix_id})
+    return {"back": fix["was"], **({"kept": kept} if kept else {})}
 
 
 # ------------------------------------------------------------------ the spaces and the units of the names, all together

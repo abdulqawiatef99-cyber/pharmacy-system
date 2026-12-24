@@ -174,6 +174,32 @@ class TestWhatCanNeverBeChosen(LotCase):
             self.assertEqual(self.takes(self.s.add_line(ctx, sid, self.item, packs=1, box={"expiry": self.days[1], "batch": "L1"})), [[(1, 2)]])
             self.s.discard(ctx, sid)
 
+    def test_a_recalled_box_is_refused_though_the_count_says_none_is_left(self):
+        """The second reader, on 970: the program had sold the last of the batch, and a box of it was still on the shelf."""
+        box = lambda batch: dict(packs=1, box={"expiry": self.days[2], "batch": batch})
+        self.recall(self.lot[2])
+
+        def state(status):
+            with self.db.transaction():
+                self.db.execute("UPDATE recall_matches SET status=? WHERE org_id=?", (status, self.ctx.org_id))
+
+        sid = self.s.create(self.ctx)
+        state("handled")                        # closed, and two are still counted here: as on any line, they may be sold
+        self.assertEqual(self.takes(self.s.add_line(self.ctx, sid, self.item, **box("L2"))), [[(2, 2)]])
+        self.s.discard(self.ctx, sid)
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.item, qty_delta=-2, batch_id=self.lot[2], movement_type="adjustment")
+        sid = self.s.create(self.ctx)
+        for status in ("confirmed", "handled"):
+            state(status)
+            for written in ("L2", " l-2 ", "L.2"):          # the ways one batch is printed and typed
+                self.refused("box_recalled", self.s.add_line, self.ctx, sid, self.item, **box(written))
+        for status in ("pending", "not_ours"):              # nobody confirmed it, or somebody said it is not this one
+            state(status)
+            d = self.s.add_line(self.ctx, sid, self.item, **box("L2"))
+            self.assertIn("said", d)
+        self.assertEqual(self.takes(d), [[(1, 2), (3, 2)]])
+
     def test_a_lot_that_has_expired_is_recalled_or_is_another_items(self):
         sid, d = self.sale((1, None))
         lid = d["lines"][0]["id"]

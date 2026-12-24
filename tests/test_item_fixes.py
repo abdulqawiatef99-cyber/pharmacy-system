@@ -63,6 +63,17 @@ class Pharmacy(APICase):
             self.db.execute("INSERT INTO purchase_invoice_lines (id, invoice_id, org_id, line_no, raw_name, item_id, qty, bonus_qty, public_price, unit_net_price, match_status, match_method)"
                             " VALUES (?,?,?,1,?,?,1,0,?,?,'confirmed','manual')", (new_id(), inv_id, self.ctx.org_id, raw, item, price, price * 8 // 10))
 
+    def shelf(self, item, **prices):
+        """Boxes on the shelf: {batch: its own price, or None for one that follows the card}; the owner's question is on."""
+        lots = {}
+        with self.db.transaction():
+            for n, price in prices.items():
+                lots[n] = inv.get_or_create_batch(self.db, self.ctx, item, n, f"20{29 + len(lots)}-06-30")
+                self.db.execute("UPDATE batches SET public_price=? WHERE id=?", (price, lots[n]))
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=4, batch_id=lots[n], movement_type="purchase", unit_cost=Decimal("5"))
+            self.db.execute("INSERT OR REPLACE INTO org_settings (org_id, key, value) VALUES (?,?,'1')", (self.ctx.org_id, cat.STOCK_REPRICE_KEY))
+        return lots
+
     def check(self, item=None, key=None, ctx=None):
         rows = item_health(self.db, ctx or self.ctx)["rows"]
         return [r for r in rows if item in (None, r["item_id"]) and key in (None, r["key"])]
@@ -178,6 +189,42 @@ class TestOnePressAndBack(Pharmacy):
         self.assertEqual(self.check(it), [])
         fx.undo(self.db, self.ctx, fix)
         self.assertEqual((self.card(it, "public_price"), self.check(it)), (1000, []))                 # his answer after the invoice: asked no more
+
+    def test_a_new_price_asks_about_the_shelf_and_the_way_back_puts_it_back(self):
+        """The manager's review: with his question on, the button was refused and the screen had no place to answer."""
+        it = self.item(name_en="Zanshelf", public_price=1000)
+        self.bought(it, 1250)
+        lots = self.shelf(it, OLD=900, FOLLOWS=None)
+        now = lambda: (self.card(it, "public_price"), *(self.db.one("SELECT public_price p FROM batches WHERE id=?", (b,))["p"] for b in lots.values()))
+        [change] = self.fixes(it, "price_not_last")
+        with self.assertRaises(ValidationFailed) as e:
+            fx.accept(self.db, self.ctx, it, "price_not_last", change)
+        self.assertEqual((e.exception.code, now()), ("stock_price_required", (1000, 900, None)))
+        for mode, chosen, want in (("all", [], (1250, 1250, 1250)), ("keep", [], (1250, 900, 1000)), ("per_batch", [lots["OLD"]], (1250, 1250, 1000))):
+            fix = fx.accept(self.db, self.ctx, it, "price_not_last", change, {"mode": mode, "batches": chosen})["fixed"]
+            self.assertEqual(now(), want, mode)
+            self.assertEqual(fx.undo(self.db, self.ctx, fix), {"back": {"public_price": 1000, "no_price": 0}})
+            self.assertEqual(now(), (1000, 900, None), mode)
+            with self.assertRaises(NotFound):
+                fx.undo(self.db, self.ctx, fix)
+            self.again(it)
+        fix = fx.accept(self.db, self.ctx, it, "price_not_last", change, {"mode": "all"})["fixed"]
+        with self.db.transaction():                          # one lot was priced by hand after it: it is left, and said
+            self.db.execute("UPDATE batches SET public_price=1300 WHERE id=?", (lots["OLD"],))
+        self.assertEqual(fx.undo(self.db, self.ctx, fix)["kept"], 1)
+        self.assertEqual(now(), (1000, 1300, None))
+
+    def again(self, item):
+        with self.db.transaction():                          # his answer was before the invoice again: the check asks once more
+            self.db.execute("UPDATE item_price_history SET observed_at='2020-01-01T00:00:00.000Z' WHERE item_id=?", (item,))
+
+    def test_a_correction_of_the_card_alone_goes_back_alone(self):
+        it = self.item(name_en="Zanalone", public_price=1000)
+        self.bought(it, 1250)
+        fix = self.take(it, "price_not_last")                # nothing on the shelf: nothing was asked
+        self.shelf(it, LATER=None)
+        fx.undo(self.db, self.ctx, fix)                      # and a lot that came since follows the card, as it did
+        self.assertEqual((self.card(it, "public_price"), self.db.one("SELECT public_price p FROM batches WHERE item_id=?", (it,))["p"]), (1000, None))
 
     def test_no_price_by_choice_comes_back_as_it_was(self):
         it = self.item(name_en="Zanchoice", public_price=None, no_price=True)
@@ -326,6 +373,26 @@ const { chromium } = require('playwright');
 """
 
 
+SHELF = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+  const out = {}, row = p.locator('#ihOut tbody tr').first(), id = () => row.locator('a[href*="/edit"]').getAttribute('href').then((h) => h.split('/')[2]);
+  await p.goto(base + '/#/item-health'); await row.locator('[data-take]').waitFor();
+  const item = await id();
+  const now = () => p.evaluate(async (i) => { const c = await (await fetch(`/api/items/${i}/card`)).json(); return [c.public_price, c.reprice_stock[0].public_price]; }, item);
+  await row.locator('[data-take]').click(); await p.locator('dialog[open] [data-sp-mode]').waitFor();
+  out.asked = await p.locator('dialog[open]').innerText();
+  await p.locator('dialog[open] button[value=cancel]').click(); await row.locator('[data-take]:enabled').waitFor(); out.left = await now();
+  await row.locator('[data-take]').click(); await p.locator('dialog[open] button[value=save]').click(); await row.locator('[data-undo]').waitFor(); out.saved = await now();
+  await row.locator('[data-undo]').click(); await row.locator('[data-take]:enabled').waitFor(); out.back = await now();
+  out.errors = errors; console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
 @needs_browser
 class TestTheScreen(Pharmacy):
     def test_one_press_each_by_the_keyboard_and_back(self):
@@ -345,6 +412,16 @@ class TestTheScreen(Pharmacy):
         self.assertEqual([tuple(r) for r in self.db.all("SELECT id, name_ar, name_en, public_price FROM items ORDER BY id")], before)
         self.assertEqual(len([1 for r in self.db.all("SELECT after_json FROM audit_log WHERE after_json IS NOT NULL") if "fix" in json.loads(r["after_json"])]), 2)
         self.assertTrue(a)
+
+    def test_the_shelfs_question_on_the_screen(self):
+        it = self.item(name_en="Zanshelf", public_price=1000, sold=20)
+        self.bought(it, 1250)
+        lot = self.shelf(it, OLD=900)["OLD"]
+        out = run_node(self, SHELF, "owner", OWNER_PW)
+        self.assertEqual(out["errors"], [])
+        self.assertIn("هيتسعّر إزاي؟", out["asked"])
+        self.assertEqual((out["left"], out["saved"], out["back"]), ([1000, 900], [1250, 1250], [1000, 900]))
+        self.assertEqual((self.card(it, "public_price"), self.db.one("SELECT public_price p FROM batches WHERE id=?", (lot,))["p"]), (1000, 900))
 
     def test_the_routes(self):
         for url, body in (("/api/items/x/fix", {}), ("/api/item-fixes/x/undo", {}), ("/api/item-fixes/spaces", {})):

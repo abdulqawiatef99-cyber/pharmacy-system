@@ -41,13 +41,17 @@ const { chromium } = require('playwright');
         const nr = disc && disc.getBoundingClientRect();
         const nameEl = row.querySelector('.name-line > b') || row.querySelector('td > b');
         const nrect = nameEl && nameEl.getBoundingClientRect();
+        const words = document.createRange(); if (nameEl) words.selectNodeContents(nameEl);
+        const first = nameEl && words.getClientRects()[0];
         const lineH = nameEl ? parseFloat(getComputedStyle(nameEl).lineHeight) || 16 : 16;
         const hit = nr ? document.elementFromPoint(nr.x + nr.width / 2, nr.y + nr.height / 2) : null;
         return {
           i,
           name: nameEl ? nameEl.innerText.replace(/\s+/g, ' ').trim() : '',
           height: Math.round(b.height),
-          startsInPane: b.top >= top - 1 && b.top < bottom,
+          // a row is in sight when the first line of its name is: one that only begins at the pane's last pixels is
+          // scrolled to (a line on the phone went from 219 px to 190, and the second one now begins 16 px above the end)
+          startsInPane: b.top >= top - 1 && (first ? first.bottom <= bottom : b.top < bottom),
           nameLines: nrect ? Math.round(nrect.height / lineH) : 0,
           disc: nr ? {
             text: disc.innerText.replace(/\s+/g, ' ').trim(),

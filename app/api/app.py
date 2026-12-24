@@ -1786,7 +1786,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("api.body_invalid"))
         if "left" in b:
             return J(await run_in_threadpool(item_fixes.leave, db, ctx, req.path_params["id"], b.get("key"), b.get("text"), b["left"]))
-        return J(await run_in_threadpool(item_fixes.accept, db, ctx, req.path_params["id"], b.get("key"), b.get("changes")))
+        return J(await run_in_threadpool(item_fixes.accept, db, ctx, req.path_params["id"], b.get("key"), b.get("changes"), b.get("stock_price")))
 
     @handler
     async def item_names_spaced(req):

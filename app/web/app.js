@@ -590,10 +590,13 @@ async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false
 // the camera it already has open (887).
 //
 // One box after another (owner 23/12/2026: «الكاميرا تمسح ... في البيع وفي الشراء»), without opening the camera again:
-//   said: () => () => Promise<{name, detail} | null>. The card stays, over what stands above the invoice (`above`), and the
-//     rest of the screen stays under his thumb. Called before each code; what it returns is asked after the code was
-//     handed over: the line that came of it, written large with a sound, or nothing, and then the screen has a question of
-//     its own (a code of no item, an item that ran out): the card leaves, so that the question is seen.
+//   said: (answer) => {name, detail} | null. The card stays, over what stands above the invoice (`above`), and the rest of
+//     the screen stays under his thumb. Given what onCode answered: the line that came of it, written large with a sound, or
+//     nothing, and then the screen has a question of its own (a code of no item, an item that ran out): the card leaves, so
+//     that the question is seen.
+//   waits: (work) => void. Told of each code the moment it is read, with a promise that ends when it is dealt with (false: it
+//     did not reach the invoice): a code that waits for its turn is work of the invoice already, and «إتمام البيع» waits for it.
+//   busy: () => why no code is taken at this moment, in words, or nothing. Such a box is not kept: it is shown again.
 //   steps: the code opens boxes to fill (a purchase line): the card steps aside and comes back by itself after the line.
 let CAM = null;
 const beep = (good) => {                          // heard in a pocket and in a noisy shop: one high note, or two low ones
@@ -609,10 +612,10 @@ const beep = (good) => {                          // heard in a pocket and in a 
   if (!good) try { navigator.vibrate?.([90, 60, 90]); } catch { /* the same */ }
 };
 function openCameraScan(ask = {}) {
-  const { title = "امسح الباركود", said = null, steps = false, above = null } = ask;
+  const { title = "امسح الباركود", said = null, waits = null, busy = null, steps = false, above = null } = ask;
   let { onCode, onManual } = ask;
   if (!globalThis.PharmBarcode) { toast("لم يتم تحميل قارئ الباركود: حدّث الشاشة", true); return null; }
-  if (CAM) return CAM;                        // opening or running: the press changes nothing
+  if (CAM) { CAM.next(); return CAM; }        // opening or running: the press changes nothing; waiting behind a purchase line: it comes back
   const d = document.createElement("dialog");
   const many = !!said || steps;
   d.className = `scan-dialog${many ? " many" : ""}`;
@@ -630,8 +633,9 @@ function openCameraScan(ask = {}) {
   const again = d.querySelector("[data-again]"), light = d.querySelector("[data-light]"), last = d.querySelector("[data-last]");
   if (many) beep.ctx?.resume?.();
   const idle = "قرّب الكود من الكادر وثبّت الهاتف";
-  let reading = null, stream = null, closed = false, handle = null, starting = false;
+  let reading = null, stream = null, closed = false, handle = null, starting = false, attempt = 0;
   const release = () => {                      // whatever stream exists, now or when the permission finally answers
+    attempt += 1; starting = false;            // an opening that is still on its way belongs to nobody any more
     reading?.stop();
     reading = null;
     if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -651,7 +655,7 @@ function openCameraScan(ask = {}) {
     d.remove();
   };
   // the phone was locked, a call came, another program was opened: the camera is let go, and taken again when he is back
-  const away = () => { if (document.hidden) { release(); starting = false; } else if (!closed && !d.hidden) run(); };
+  const away = () => { if (document.hidden) release(); else if (!closed && !d.hidden) run(); };
   const esc_ = (e) => { if (e.key === "Escape" && !d.hidden && !$("dialog[open]:not(.scan-dialog)")) { e.preventDefault(); close(); } };
   // what he sees of the camera's picture in a box of another shape (object-fit: cover): only that is read
   const part = () => {
@@ -661,18 +665,28 @@ function openCameraScan(ask = {}) {
     return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
   };
   const place = () => { const top = above?.()?.getBoundingClientRect().top; d.style.setProperty("--cam-h", `${Math.round(Math.max(220, top > 0 ? top - 4 : 300))}px`); };
-  let held = null;
-  const took = async (code, format) => {
+  let held = null, turn = Promise.resolve();
+  const took = (code, format) => {
     held = code;
     if (steps) { d.hidden = true; reading?.stop(); if (!onCode(code, format)) { beep(false); d.hidden = false; run(); return; } beep(true); return; }
-    const after = said();
-    const line = onCode(code, format) ? await after() : undefined;
-    if (closed) return;
-    if (line === undefined) { beep(false); return; }        // half a code: the message is said, and the camera goes on
+    const why = busy?.();
+    if (why) { beep(false); toast(why, "warn", 8000); return; }
+    turn = turn.then(() => one(code, format));
+    waits?.(turn);
+  };
+  // one box after the answer of the one before it. Asked for together on a slow Wi-Fi, a box that is on no item was given the high
+  // note of the line before it, and the camera stayed over the words that said so: a box out of the shop and not on the invoice
+  const one = async (code, format) => {
+    if (closed) { if (routeHash() === "#/pos") toast("قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى", "warn", 8000); return false; }
+    const answer = onCode(code, format);
+    if (answer === false) { beep(false); return false; }    // half a code: the message is said, and the camera goes on
+    const line = said(await answer);
+    if (closed) return !!line;
     beep(!!line);
-    if (!line) { close(); return; }
+    if (!line) { close(); return false; }
     last.hidden = false; last.firstChild.textContent = line.name; last.lastChild.textContent = line.detail;
     last.classList.remove("new"); void last.offsetWidth; last.classList.add("new");
+    return true;
   };
   const stoppedHint = "انتهى وقت القراءة. امسح الكود مرة أخرى.";
   const readAgain = () => { actions.hidden = false; again.hidden = false; hint.textContent = stoppedHint; };
@@ -681,6 +695,9 @@ function openCameraScan(ask = {}) {
     // reading is stopped before it is replaced, so no reader is ever left decoding a stream nobody owns
     if (closed || starting) return;
     starting = true;
+    // the card closed, or the phone locked and opened again, while the browser was asking for the camera: this opening is not
+    // the one that counts, and two of them side by side would read every box twice (the second reader, on 967)
+    const now = ++attempt, gone = () => closed || now !== attempt;
     again.hidden = true;
     hint.textContent = idle;
     reading?.stop();
@@ -690,8 +707,8 @@ function openCameraScan(ask = {}) {
       // the square code on a medicine box is about a centimetre: a picture as fine as the camera gives, up to this size
       try { got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
       catch {
+        if (gone()) return;                    // nothing to say on a card that is already closed
         starting = false;
-        if (closed) return;                    // nothing to say on a card that is already closed
         // no HTTPS, or no camera permission: the card stays with the ways to carry on by hand
         hint.textContent = "تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)";
         actions.hidden = false;
@@ -700,7 +717,7 @@ function openCameraScan(ask = {}) {
       // the card was closed (or Esc pressed) while the browser was asking for the camera: the permission answer
       // arrives to a card that is gone, and the camera must go with it - a track left open keeps the phone's
       // camera light on with nothing on the screen
-      if (closed) { starting = false; got.getTracks().forEach((t) => t.stop()); return; }
+      if (gone()) { got.getTracks().forEach((t) => t.stop()); return; }
       stream = got;
       video.srcObject = stream;
       const track = stream.getVideoTracks()[0];
@@ -708,7 +725,7 @@ function openCameraScan(ask = {}) {
       light.setAttribute("aria-pressed", "false");
     }
     try { await video.play(); } catch { /* a preview that will not play is not a refused camera */ }
-    if (closed) { starting = false; release(); return; }
+    if (gone()) return;                        // whoever ended it has let the camera go
     const mine = await globalThis.PharmBarcode.watch(video, {
       ...(many ? { many: true, timeoutMs: 30000, held, part } : {}),
       onCode: many ? took : (code, format) => { close(); onCode(code, format); },
@@ -721,9 +738,9 @@ function openCameraScan(ask = {}) {
       },
       onError: () => { hint.textContent = "تعذر تشغيل قارئ الباركود"; actions.hidden = false; },
     });
+    if (gone()) { mine.stop(); return; }
     reading = mine;                            // the one reader this card owns, kept so close() can always stop it
     starting = false;
-    if (closed) { reading.stop(); return; }
     if (reading.stopped) readAgain();
   };
   d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });     // Esc / the phone's back
@@ -754,8 +771,7 @@ function takeCameraCode(code, format, onCode) {
     toast(check.reason === "empty" ? "الكود فارغ، امسحه مرة أخرى" : "الكود ناقص — امسحه مرة أخرى أو اكتبه", true);
     return false;
   }
-  onCode(v);
-  return true;
+  return onCode(v) ?? true;                  // what the screen answers of it (the sale: a promise of the line), or that it was taken
 }
 // On a phone a table whose buttons, boxes or marks stand outside the glass is read as cards, each cell with the name of its
 // column (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift, the quantity of a return were beside the
@@ -1162,31 +1178,6 @@ function farPage(why) {
   $("#farTry").addEventListener("click", (e) => withBusy(e.currentTarget, linkAsk));
   linkBar();
 }
-window.addEventListener("offline", linkLost);
-window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
-
-// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
-// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
-// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
-const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
-const STAND = {
-  key: "pharm-stand",
-  keep() {
-    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
-    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
-  },
-  last(hours) {
-    try {
-      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
-      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
-    } catch { return null; }
-  },
-  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
-  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
-};
-document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
-
 // A write whose answer asks for approval after the person left its screen. The box belongs to the screen that asked:
 // opened on another one it asks the owner to approve a form nobody is looking at, and approving it would send that
 // write again from the screen he is on. The server refused it before running it: the permission check raises the 403
@@ -1295,6 +1286,31 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   return data;
 }
+
+window.addEventListener("offline", linkLost);
+window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
+
+// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
+// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
+// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
+const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
+const STAND = {
+  key: "pharm-stand",
+  keep() {
+    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
+    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
+  },
+  last(hours) {
+    try {
+      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
+      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
+    } catch { return null; }
+  },
+  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
+  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
 
 // One request per press: the button is off while its request runs (a double click or a second Enter does nothing).
 async function withBusy(btn, fn) {
@@ -4491,15 +4507,41 @@ async function savePurchase(path, body, method, keepPicker) {
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
 }
 
-// The PC answers again after a save whose answer was lost. The invoice's version tells whether the save had arrived. An
-// edit that had not is sent again as he made it; a new line waits in its boxes for his own press, so it is never twice.
+// Is what he sent in the invoice as it stands now? A newer version alone does not say so: another device may have made it
+// (the second reader, on 969). What the invoice itself does not show is never called saved.
+function purchaseArrived(now, path, body, method) {
+  const id = path.match(/\/lines\/([^/]+)$/)?.[1], had = new Set(CUR.lines.map((l) => l.id));
+  if (method === "DELETE") return !!id && had.has(id) && !now.lines.some((l) => l.id === id);
+  if (method === "POST") return /\/lines$/.test(path) && now.lines.some((l) => !had.has(l.id) && Object.entries(body.line).every(([k, v]) => purchaseKeeps(l, k, v)));
+  const row = id ? now.lines.find((l) => l.id === id) : now.invoice;
+  return !!row && Object.entries(body.changes).every(([k, v]) => purchaseKeeps(row, k, v));
+}
+// what was typed and what is kept of it: an expiry as a day (every way of model.py's parse_expiry, «MAY-30» too), a batch in
+// capitals, an emptied amount as nothing
+const MONTH_WORDS = "janfebmaraprmayjunjulaugsepoctnovdec";
+function purchaseKeeps(row, field, sent) {
+  if (field === "confirm_fields") return sent.every((f) => row.field_sources?.[f] === "user");
+  if (field === "expiry_date" && sent) {
+    const text = String(sent).toLowerCase().replace(/[a-z]{3,9}/, (w) => MONTH_WORDS.indexOf(w.slice(0, 3)) / 3 + 1);
+    const n = text.match(/\d+/g) || [], [y, m, d] = (n[0]?.length === 4 ? n : [...n].reverse()).map(Number);
+    const [ky, km, kd] = String(row.expiry_date || "").split("-").map(Number);
+    return ky === (y < 100 ? 2000 + y : y) && km === m && (d === undefined || kd === d);
+  }
+  const plain = (v) => String(v || "").trim().toUpperCase();
+  return plain(row[field]) === plain(sent);
+}
+
+// The PC answers again after a save whose answer was lost. An invoice of the same version never had it: an edit is then sent
+// again as he made it, and a new line waits in its boxes for his own press, so it is never twice.
 async function purchaseBack(path, body, method, keepPicker, current) {
   if (!current() || !CUR) return;
   const now = await api(`/api/purchases/${CUR.invoice.id}`);
   if (!current()) return;
   if (now.invoice.version !== CUR.invoice.version) {
-    CUR = now; renderInvoice(false);
-    toast("رجع الاتصال. آخر ما أدخلته محفوظ في الفاتورة.");
+    const mine = purchaseArrived(now, path, body, method);
+    CUR = now; renderInvoice(!mine);                       // a line that is not there waits in its boxes
+    if (mine) toast("رجع الاتصال. آخر ما أدخلته محفوظ في الفاتورة.");
+    else toast("رجع الاتصال. تغيّرت الفاتورة في هذه الأثناء: راجع آخر ما أدخلته قبل أن تكمل.", "warn", 12000);
   } else if (method === "PATCH") {
     if (await savePurchase(path, body, method, keepPicker)) toast("رجع الاتصال، وحُفظ آخر ما أدخلته.");
   } else toast(/\/lines$/.test(path) ? "رجع الاتصال. آخر سطر لم يُحفظ: راجعه واضغط «إضافة» مرة أخرى."
@@ -9412,7 +9454,7 @@ async function viewHikmaClaim() {
     const a = R.account;
     $("#hkSave").textContent = R.saved ? "حدّث المطالبة" : "سجّل المطالبة";
     $("#hkOut").innerHTML = `<h2>${esc(R.title)} — ${esc(dmy(R.from))} إلى ${esc(dmy(R.to))} (${R.invoices} فاتورة)</h2>
-      ${!R.saved ? "" : R.saved.total === R.total && R.saved.invoices === R.invoices && R.saved.date_from === R.from && R.saved.date_to === R.to
+      ${!R.saved ? "" : R.saved.same
         ? `<p class="t-ok">المطالبة مسجلة${R.saved.note ? ` — سبب آخر تعديل: ${esc(R.saved.note)}` : ""}. أي توليد تاني للفترة دي أو لفترة بتشاركها يوم محتاج إعادة توليد بسبب مكتوب.</p>`
         : `<p class="t-err err"><b>⚠ الأرقام دي لسه ماتسجلتش: المسجل ${money(R.saved.total)} ج. راجعها واضغط «حدّث المطالبة».</b></p>`}
       ${R.no_cost_lines ? `<p class="t-err err">⚠ ${R.no_cost_lines} صنف من غير تكلفة متسجلة: التكلفة اتحسبت صفر، فالمطلوب مش مظبوط والفرق نص تكلفتها الحقيقية. راجعها قبل ما تبعت المطالبة.</p>` : ""}
@@ -9726,6 +9768,10 @@ async function viewItemHealth() {
     <div id="ihSpaces"></div><div id="ihChips" class="row mt"></div><div id="ihOut" class="muted">بيفحص…</div><div id="ihFixed"></div></section>`;
   let only = "", limit = 200, seq = 0;  // QA-29: the first 200 rows (of the chosen kind) and the full counts
   const fail = (er) => toast(er.message, true), can = ME.permissions.includes("items.write");
+  const back = async (id) => {
+    const r = await api(`/api/item-fixes/${id}/undo`, { method: "POST", body: {} });
+    if (r.kept) toast(`رجع سعر الكارت، و${r.kept} تشغيلة اتغيّر سعرها بعد كده فاتسابت`, "warn", 8000); else toast("✓ رجع زي ما كان");
+  };
   const load = async () => {
     const n = ++seq, kind = only;
     const r = await api(`/api/reports/item-health?${new URLSearchParams({ limit: String(limit), ...(kind ? { key: kind } : {}) })}`);
@@ -9739,7 +9785,7 @@ async function viewItemHealth() {
         ${rows.map((x, i) => `<tr data-row="${i}"><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}${x.sold ? `<div class="muted small">اتباع في ${x.sold} فاتورة</div>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
-          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}" style="white-space:normal;text-align:start">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
+          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
             ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}" data-ask="${esc(x.ask || "")}">صحّح العبوة</button>` : ""}${can ? `<button type="button" class="btn small secondary" data-leave>سيبه كده</button>` : ""}</div></td></tr>`).join("")}</tbody></table>
         ${all > rows.length ? `<p><button class="btn secondary" id="ihMore">اعرض أكتر (${rows.length} من ${all})</button></p>` : ""}`
         : `<p class="t-ok">مفيش مشاكل${only ? " من النوع ده" : ""} في ${r.items_checked} صنف.</p>`;
@@ -9763,10 +9809,14 @@ async function viewItemHealth() {
         const x = rows[+tr.dataset.row], f = x.fixes[+b.dataset.take], cell = tr.lastElementChild, was = cell.innerHTML;
         cell.querySelectorAll("button").forEach((y) => { y.disabled = true; });
         try {
-          const done = await api(`/api/items/${x.item_id}/fix`, { method: "POST", body: { key: x.key, changes: f.changes } });
+          // a new price asks what happens to the boxes on the shelf, as the item's own card does (his switch); «رجوع» saves nothing
+          const shelf = f.changes.public_price === undefined ? undefined : await askStockPrice(x.item_id, f.changes.public_price);
+          if (shelf === null) { cell.innerHTML = was; wire(tr); return; }
+          const done = await api(`/api/items/${x.item_id}/fix`, { method: "POST", body: { key: x.key, changes: f.changes, ...(shelf ? { stock_price: shelf } : {}) } });
+          if (done.warning) toast(done.warning, "warn", 8000);
           cell.innerHTML = `<span class="ok">✓ اتصحح</span> <button type="button" class="btn small secondary" data-undo>رجّع</button>`;
           cell.querySelector("[data-undo]").addEventListener("click", async () => {
-            try { await api(`/api/item-fixes/${done.fixed}/undo`, { method: "POST", body: {} }); cell.innerHTML = was; wire(tr); toast("✓ رجع زي ما كان"); } catch (er) { fail(er); }
+            try { await back(done.fixed); cell.innerHTML = was; wire(tr); } catch (er) { fail(er); }
           });
           for (let next = tr.nextElementSibling; next; next = next.nextElementSibling) { const go = next.querySelector("[data-take]"); if (go) { go.focus({ preventScroll: true }); break; } }
         } catch (er) { cell.innerHTML = was; wire(tr); fail(er); }
@@ -9793,7 +9843,7 @@ async function viewItemHealth() {
         try { await api(`/api/items/${x.item_id}/fix`, { method: "POST", body: { key: x.key, text: x.text, left: false } }); await load(); } catch (er) { fail(er); }
       })));
       document.querySelectorAll("#ihFixed [data-back]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
-        try { await api(`/api/item-fixes/${b.dataset.back}/undo`, { method: "POST", body: {} }); toast("✓ رجع زي ما كان"); await load(); } catch (er) { fail(er); }
+        try { await back(b.dataset.back); await load(); } catch (er) { fail(er); }
       })));
     };
     draw();
@@ -10424,7 +10474,7 @@ async function viewProcurement() {
     && [...st.chips].every((c) => prChip[c](r)) && (!st.sup || supOf(r) === st.sup));
   const sideCell = (r) => r.suppliers.length ? r.suppliers.map((s) => `<div class="${s.supplier_id === supOf(r) ? "" : "muted"}">${s.supplier_id === supOf(r) ? "<b>" : ""}${esc(s.supplier || "—")}: ${prPct(s.discount_bp)}${s.paid_bp !== null && s.paid_bp !== undefined ? `، بعد الضريبة ${prPct(s.paid_bp)}` : ""}${s.prev_bp !== null && s.prev_bp !== undefined ? ` (قبلها ${prPct(s.prev_bp)})` : ""}${s.active ? "" : " · موقوف"}${s.supplier_id === supOf(r) ? "</b>" : ""}</div>`).join("") : "—";
   const supSel = (r) => `<select class="prSup" data-id="${esc(r.item_id)}"><option value="">بدون مورد</option>${st.all.map((s) => `<option value="${esc(s.id)}" ${s.id === supOf(r) ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>`;
-  const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}" style="width:5em;min-width:0">`;
+  const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}">`;
   const addBtn = (r) => `<button type="button" class="btn small ${st.order[r.item_id] ? "secondary" : ""} prAdd" data-id="${esc(r.item_id)}">${st.order[r.item_id] ? "في الطلبية ✓" : "ضيف للطلبية"}</button>`;
   // «أصناف خلصت ووقف بيعها»: what the plan's rule forgets because it ran out, with the plan's own quantity box, supplier and button
   const monthOf = (mo) => `<bdi dir="ltr">${esc(mo.slice(5))}/${esc(mo.slice(0, 4))}</bdi>`;
@@ -10707,7 +10757,7 @@ async function viewProcurement() {
       try {
         const r = await api("/api/procurement/message", { method: "POST", body: { supplier_id: sid, lines: lines(sid) } });
         $("#prMsg").innerHTML = `<h3>نص الرسالة لـ ${esc(supName(sid))} (البرنامج ما بيبعتهاش: انسخها وابعتها بنفسك)</h3>
-          <textarea id="prMsgText" rows="10" style="width:100%">${esc(r.text)}</textarea>
+          <textarea id="prMsgText" rows="10">${esc(r.text)}</textarea>
           <button type="button" class="btn small" id="prMsgCopy">انسخ</button>`;
         $("#prMsgCopy").addEventListener("click", () => { $("#prMsgText").select(); try { navigator.clipboard.writeText($("#prMsgText").value); } catch { /* old browser */ } toast("اتنسخت"); });
       } catch (er) { toast(er.message, true); }
@@ -11134,14 +11184,9 @@ function drawPos(tabs) {
     onCode: (code, format) => takeCameraCode(code, format, (v) => POS.scan(v)),
     onManual: () => q.focus(),
     above: () => $("#posCart"),
-    said: () => {
-      const sid = SALE?.id, was = new Map((SALE?.lines || []).map((l) => [l.id, l.qty_base]));
-      return async () => {
-        for (let work; (work = pendingPosAdds(sid)).length;) await Promise.all(work);
-        const l = SALE?.id === sid && SALE.lines.find((x) => x.qty_base !== was.get(x.id));
-        return l ? { name: itemText(l.item), detail: `${qtyText(l.qty_base, l.item)} · ${money(l.net)} ج` } : null;
-      };
-    },
+    said: (l) => (l?.item ? { name: itemText(l.item), detail: `${qtyText(l.qty_base, l.item)} · ${money(l.net)} ج` } : null),
+    waits: (work) => { if (SALE) trackPosAdd(work); },
+    busy: () => (POS.completing ? "البيع يتم الآن، ولم تُسجَّل هذه العلبة: امسحها بعد إتمامه" : null),      // as the scanner's code is kept out then
   }));
   $("#posAll").addEventListener("change", (e) => {
     try { localStorage.setItem("posAll", e.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
@@ -11286,7 +11331,7 @@ function drawPos(tabs) {
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
     if (at && at !== q && at.matches?.("input, select, textarea")) at.blur();
-    trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
+    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(false, false, code)).then((r) => {
       // a code nobody has: show it in the search box with the results, so the cashier sees what was read
       if (r === false && q.isConnected && !q.value) { q.value = code; q.focus(); q.select(); }
       return r;
@@ -11699,6 +11744,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   $("#posQ").focus();
   renderSale();
   if (added) posChoose(added.id);
+  return added;
 }
 
 // UX-27 PR2 (owner 26/11): a discount is typed in EGP or in percent, in two fields side by side; the screen
