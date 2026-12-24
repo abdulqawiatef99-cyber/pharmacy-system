@@ -1144,6 +1144,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
      it was a column of 88px beside it, 660px long, on a screen that does not scroll (23/12/2026: no receipt from a phone) */
   #saleDone { grid-area: lines; align-self: start; z-index: 3; margin: 0; max-block-size: 100%; overflow: auto; }
   #posSafety > .panel { margin: 0; }
+  /* over the foot of the invoice, whose newest line stands at its head */
+  #posMissed:not(:empty) { grid-area: lines; align-self: end; z-index: 2; margin: 6px; max-block-size: 45%; }
   .pos-details:not(.on) { display: none; }
   .pos-bar {
     grid-area: pay; position: sticky; inset-block-end: 0; display: grid; align-items: center; column-gap: 6px;
