@@ -16,7 +16,7 @@ from ..db import Database
 from ..sales.estock_returns import day_returns
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
-from ..core.clock import pharmacy_tz
+from ..core.clock import pharmacy_tz, same_time_on
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -343,7 +343,7 @@ def home(db: Database, ctx: Context) -> dict:
         out["sales"]["taken"] = out["sales"]["total"] + out["sales"]["rounding"]
         # to the same hour: an open day beside a whole one read «▼ 58%» at six in the evening, when it was 36 (the owner's day, 23/12/2026)
         y_lo, y_hi = local_day_bounds(today - timedelta(days=7))
-        y_hi = min(y_hi, (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z")
+        y_hi = min(y_hi, same_time_on(today - timedelta(days=7)))
         out["sales_week_ago"] = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                                        " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, y_lo, y_hi))["t"]
     from ..sales import cash
