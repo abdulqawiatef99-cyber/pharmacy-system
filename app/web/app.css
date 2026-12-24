@@ -1752,7 +1752,7 @@ html:has(#prStrip) { scroll-padding-block: 150px 130px; }      /* a box that Tab
   #app .prPlan.prPlan.prPlan table.cards td { order: 2; grid-column: auto; }
   #app .prPlan.prPlan.prPlan table.cards td:nth-child(1) { order: 1; grid-column: 1 / -1; display: block; }
   #app .prPlan.prPlan.prPlan table.cards td:is(:nth-child(9), :nth-child(10)) { grid-column: 1 / -1; }
-  #app .prPlan.prPlan.prPlan table.cards td:nth-child(n + 11) { order: 3; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(n + 11) { order: 3; grid-column: auto; }
   #app .prPlan.prPlan.prPlan table.cards td:is(.prNil, .prP.muted, .prFlags:empty) { display: none; }
   #app .prPlan.prPlan.prPlan table.cards td:is(:nth-child(n + 9), :nth-child(1), :nth-child(2))::before { content: none; }
   .prPlan .sp { min-width: 0; flex: 1; }
