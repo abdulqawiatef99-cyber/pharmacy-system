@@ -8806,9 +8806,19 @@ async function viewExchange() {
       try { draft = await api(`/api/sales/${draft.id}/lines/${b.dataset.xdel}`, { method: "DELETE" }); drawDraft(); totals(); } catch (e) { toast(e.message, true); }
     }));
   };
+  // the invoice on the screen, or on its way there: its own number opens it by itself, and a press on its row then would draw it again over what he is typing
+  let shown = null;
   const open = async (id) => {
-    sale = (await api(`/api/returns/find?q=${encodeURIComponent($("#exF").q.value)}`)).sales.find((x) => x.id === id);
-    const full = await api(`/api/sales/${id}`), item = Object.fromEntries(full.lines.map((l) => [l.id, l.item])), Q = (q, l) => esc(fmtStock(q, item[l.id]));
+    if (shown === id) return;
+    shown = id;
+    let one, full;
+    try {
+      one = (await api(`/api/returns/find?q=${encodeURIComponent($("#exF").q.value)}`)).sales.find((x) => x.id === id);
+      full = await api(`/api/sales/${id}`);
+    } catch (e) { if (shown === id) shown = null; throw e; }
+    if (shown !== id) return;                   // another one was pressed since
+    sale = one;
+    const item = Object.fromEntries(full.lines.map((l) => [l.id, l.item])), Q = (q, l) => esc(fmtStock(q, item[l.id]));
     const back = (l, size, word) => `<label class="row nowrap"><input class="narrow" type="number" min="0" max="${Math.floor(l.returnable / size)}" step="1" inputmode="numeric" data-xr="${esc(l.id)}" data-size="${size}"> <span>${esc(word)}</span></label>`;
     $("#exSale").innerHTML = `<section class="panel"><div class="row between"><h2>فاتورة ${sale.sale_no} — ${esc(sale.customer || "بدون عميل")}</h2>
       ${sale.in_window ? `<span class="badge b-ok">في مدة المرتجع (المدة: ${sale.window_days})</span>` : `<span class="badge b-warn">⚠ بعد مدة المرتجع (${sale.age_days} يوم) — محتاج موافقة</span>`}</div>
@@ -8943,6 +8953,7 @@ async function viewExchange() {
   });
   $("#exF").addEventListener("submit", async (e) => {
     e.preventDefault();
+    shown = null;                               // asked again: what is opened now is read again
     try {
       listed = e.target.q.value;
       const r = await api(`/api/returns/find?q=${encodeURIComponent(e.target.q.value)}`);

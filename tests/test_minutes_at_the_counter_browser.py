@@ -34,6 +34,10 @@ const { chromium } = require('playwright');
   // a return by the number on the receipt
   await go('#/exchange', '#exF input'); await p.keyboard.type(sale); await p.keyboard.press('Enter'); await p.waitForSelector('#exSale [data-xr]'); await p.waitForTimeout(200);
   out.exchange = await p.evaluate(() => [document.querySelector('#exSale h2').innerText, 'xr' in document.activeElement.dataset]);
+  // the row is pressed as it always was, though its number opened it: what he has begun to type stays
+  await p.fill('#exSale [data-xr]', '1'); await p.fill('#exAdd [name=q]', 'zan'); await p.click('#exList [data-xs]'); await p.waitForTimeout(700);
+  out.typed = [await p.inputValue('#exSale [data-xr]'), await p.inputValue('#exAdd [name=q]')];
+  await p.click('#exF button'); await p.waitForFunction(() => document.querySelector('#exAdd [name=q]')?.value === '');      // asked again, it is read again
   // line 25 of 30 has a near expiry: the problem leads to its box
   await go('#/purchases/' + invoice, '[data-to-line]'); await p.click('[data-to-line]:text-is("سطر 25")'); await p.waitForTimeout(200);
   out.line = await p.evaluate(() => { const a = document.activeElement, r = a.getBoundingClientRect(), w = a.closest('.invoice-lines').getBoundingClientRect(), tr = a.closest('tr');
@@ -73,4 +77,5 @@ class TestTheMinutes(APICase):
         self.assertEqual((o["customers"], o["two"], o["one"]), (["cuQ", "#/customers"], [2, "#/customers"], True))
         self.assertIn(str(done["sale_no"]), o["exchange"][0])
         self.assertTrue(o["exchange"][1], "the cursor stands in the quantity that comes back")
+        self.assertEqual(o["typed"], ["1", "zan"])
         self.assertEqual((o["line"], o["phone"], o["phoneLine"]), ([25, "expiry_date", True, True], True, ["expiry_date", True]))
