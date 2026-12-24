@@ -25,7 +25,8 @@ from .tidy_names import tidy
 
 FIELDS = ("name_ar", "name_en", "strength", "public_price", "base_unit_name", "barcode")      # what a correction may change
 KEPT = (*FIELDS, "no_price")                                                                   # what taking it back restores
-UNIT_OF = {"tab": "شريط", "cap": "شريط", "chew": "شريط", "lozenge": "شريط", "amp": "امبول", "vial": "فيال", "sachet": "كيس", "eff": "كيس", "supp": "لبوسة"}
+DOSE_OF = {"tab": "قرص", "cap": "كبسولة", "chew": "قرص", "lozenge": "قرص", "eff": "قرص", "supp": "لبوسة", "amp": "امبول", "vial": "فيال", "sachet": "كيس"}
+IN_STRIPS = {"tab", "cap", "chew", "lozenge", "supp"}
 _COUNTED = re.compile(r"(?<![\d.])(\d{1,4})(\s*/?\s*)(?=(?:قرص|اقراص|أقراص|قراص|قراس|كبسول|امبول|أمبول|فيال|لبوس|كيس|اكياس|أكياس|فيلم|tab|cap|amp|vial|supp|sach|film)[a-z\u0621-\u064a]*)", re.I)
 _MEASURED = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)(\s*)(مجم|ملجم|مج|جم|جرام|mg|gm|g)(?![a-z\u0621-\u064a])", re.I)
 _GRAMS = {"جم", "جرام", "gm", "g"}
@@ -54,6 +55,23 @@ def _count(name: str) -> int | None:
     """How many the name says are in the box: the one number that stands before its form («48 قرص #4شرايط» is 48)."""
     found = {int(m.group(1)) for m in _COUNTED.finditer(name)}
     return found.pop() if len(found) == 1 else None
+
+
+def _small_unit(it) -> str | None:
+    """What one of the units the box is counted in is, when its name settles it: as many as the doses it names is the dose itself, and
+    whole groups of them are strips («30 tab» in 3 is a strip, and in 30 a tablet). None when the name does not say, or says two things."""
+    pack = it["pack_size"] or 1
+    if pack == 1:
+        return "علبة"
+    form, said = _parsed(it["name_en"] or it["name_ar"] or "").form, {n for n in (_count(it["name_ar"] or ""), _count(it["name_en"] or "")) if n}
+    if len(said) > 1:
+        return None
+    n = next(iter(said), None)
+    if n == pack:
+        return DOSE_OF.get(form)
+    if form in IN_STRIPS:
+        return "شريط" if n and n > pack and n % pack == 0 else None
+    return DOSE_OF.get(form) if n is None and form != "eff" else None
 
 
 def _num(v: float) -> str:
@@ -159,8 +177,7 @@ def ready(it, key: str, facts: dict, barcode: str | None = None) -> list[dict]:
     if key == "no_public_price" and it["id"] in facts["invoices"]:
         change = {"public_price": facts["invoices"][it["id"]]["public_price"]}
     elif key == "no_unit":
-        form = _parsed(it["name_en"] or it["name_ar"] or "").form
-        change = {"base_unit_name": "علبة" if (it["pack_size"] or 1) == 1 else UNIT_OF.get(form)}
+        change = {"base_unit_name": _small_unit(it)}
     elif key == "barcode_is_other_code" and barcode:
         change = {"barcode": barcode}
     return [{"choice": "0", "changes": change}] if change and all(change.values()) else []
