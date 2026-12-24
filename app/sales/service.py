@@ -1090,6 +1090,10 @@ class Sales:
             raise NotFound(msg("sale.invoice_not_found"))
         s = dict(s)
         self._may_view(ctx, s)
+        if s["status"] != "draft":               # who sold it, and at which drawer: an odd invoice begins with this question (the owner's day, 23/12/2026)
+            s["sold_by"] = (self.db.one("SELECT full_name FROM users WHERE id=?", (s["created_by"],)) or {"full_name": None})["full_name"]
+            s["sold_at"] = (self.db.one("SELECT r.name FROM cash_shifts h JOIN registers r ON r.id=h.register_id AND r.org_id=h.org_id WHERE h.id=? AND h.org_id=?",
+                                        (s.get("shift_id"), ctx.org_id)) or {"name": None})["name"]
         lines = []
         subtotal = discount = 0
         used: dict = {}
@@ -1139,6 +1143,15 @@ class Sales:
                 plan = plans[l["id"]]
                 if isinstance(plan, Conflict):
                     plan, l["problem"] = [], "insufficient_stock"
+                # boxes of it that stand on the shelf at another price than this line's: the one in his hand may be one of them
+                here = {a["pack_price"] if l["price_set"] is None else a["list_price"] for a in plan}
+                others: dict = {}
+                for r in shelf.get(l["item_id"], ()) if plan and not item["is_service"] else ():
+                    price = self._pack_price(r, item)
+                    if price is not None and price not in here:
+                        others[price] = others.get(price, 0) + r["qty"]
+                if others:
+                    l["other_prices"] = [{"price": p, "qty": q} for p, q in others.items()]
                 if l["lot_key"] is not None:           # what stands of the lot he chose, for the line's own words
                     l["lot"] = self._lot_state(ctx, s, l["item_id"], l["lot_key"])
                     if l.get("problem"):

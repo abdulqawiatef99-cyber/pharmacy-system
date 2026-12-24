@@ -11,6 +11,18 @@ from ..db import Database
 from ..sales.estock_returns import day_returns
 
 
+def net_between(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> int:
+    """The `net_sales` of the day review, of what happened between any two moments of a day."""
+    a = (org_id, branch_id, lo, hi)
+    sold = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND sale_no IS NOT NULL"
+                  " AND status IN ('completed','voided') AND completed_at>=? AND completed_at<?", a)["t"]
+    voided = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='voided' AND sale_no IS NOT NULL"
+                    " AND voided_at>=? AND voided_at<?", a)["t"]
+    back = db.one("SELECT coalesce(sum(r.total-coalesce(r.rounding,0)),0) t FROM sale_returns r JOIN sales x ON x.id=r.sale_id AND x.org_id=r.org_id"
+                  " WHERE r.org_id=? AND x.branch_id=? AND r.created_at>=? AND r.created_at<?", a)["t"]
+    return sold - voided - back - sum(v for x in day_returns(db, *a) for v in x["by_method"].values())
+
+
 def day_review(db: Database, ctx: Context, day: str | None = None) -> dict:
     ctx.require("sales.totals")
     ctx.require("cash.see_expected")

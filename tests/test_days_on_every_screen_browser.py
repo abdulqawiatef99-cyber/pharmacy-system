@@ -60,7 +60,8 @@ const { chromium } = require('playwright');
 
 @needs_browser
 class TestEveryScreen(DBTestCase):
-    def test_no_day_is_read_year_first(self):
+    def every_screen(self):
+        """The invented pharmacy with something on every screen; the addresses of its screens (tests/test_phone_figures_whole_browser.py too)."""
         r = subprocess.run([sys.executable, str(ROOT / "scripts/perf/loadgen.py"), "--out", str(self.tmp / "fake"), "--days", "8", "--items", "60", "--customers", "6",
                             "--suppliers", "3", "--per-day", "4-6", "--attachment-kb", "1", "--quiet"], capture_output=True, text=True, timeout=200, cwd=str(ROOT))
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
@@ -94,7 +95,10 @@ class TestEveryScreen(DBTestCase):
         screens += [f"items/{lot['item_id']}", f"customers/{customer}", f"suppliers/{lot['supplier_id']}", f"purchases/{draft}", f"messages/{helper}", "customers?f=refill",
                     "purchases/" + one("SELECT id FROM purchase_invoices WHERE status='approved' LIMIT 1"), "sales/" + one("SELECT id FROM sales WHERE status='completed' LIMIT 1"),
                     "supplier-returns/" + one("SELECT id FROM supplier_returns LIMIT 1"), "users/" + helper]
-        out = run_node(self, SCRIPT, "owner", PW, json.dumps(screens))
+        return screens
+
+    def test_no_day_is_read_year_first(self):
+        out = run_node(self, SCRIPT, "owner", PW, json.dumps(self.every_screen()))
         self.assertEqual(out["errors"], [])
         self.assertGreater(out["texts"], 1000, "the screens were empty")
         self.maxDiff = None

@@ -16,7 +16,7 @@ from ..core.numbers import normalize_digits
 from ..core.permissions import Context
 from ..db import Database
 from . import gs1
-from .normalize import normalize_barcode, normalize_text, spelling_key, spelling_sql
+from .normalize import normalize_barcode, normalize_text, parse_name, spelling_key, spelling_sql
 
 # Windows Arabic (101) layout: English key -> Arabic character
 _EN_AR = {
@@ -34,6 +34,7 @@ _AR_KEYS = (("لآ", "b"), ("لأ", "g"), ("لإ", "t"))
 FUZZY_MAX = 160
 _ARABIC = re.compile(r"[؀-ۿﭐ-﷿ﹰ-﻿]")
 _LATIN = re.compile(r"[a-z]", re.I)
+_KEYS = re.compile(r"(?<=\d)[.,/](?=\d)|(.)", re.S)      # each key by itself; a sign between two digits (7.5, 5/160) is one on both keyboards
 
 
 def layout_variants(q: str) -> list[str]:
@@ -55,7 +56,7 @@ def layout_variants(q: str) -> list[str]:
                 out.append(alt)
         return out
     if _LATIN.search(s) and not _ARABIC.search(s):
-        return ["".join(_EN_AR.get(ch, ch) for ch in s.lower())]
+        return [_KEYS.sub(lambda m: _EN_AR.get(m[1], m[1]) if m[1] else m[0], s.lower())]
     return []
 
 
@@ -65,10 +66,22 @@ def swap_layout(q: str) -> str | None:
 
 
 # a query meant in English but typed on the Arabic layout comes out as Arabic letters only: the keys that
-# give ك ط ج د ذ و ز ظ are punctuation in English, so a mapped query with ; ' [ ] ` , . / in it was Arabic
-_CLEAN_LATIN = re.compile(r"[a-z0-9\s%+-]+")
+# give ك ط ج د ذ و ز ظ are punctuation in English, so a mapped query with ; ' [ ] ` , . / where a letter would
+# stand was Arabic (beside a digit the sign is a strength: 2.5, 5/160)
+_SIGN_FOR_LETTER = re.compile(r"[;\[\]`]|(?<=[a-z])[,./'](?!\d)|[,./'](?=[a-z])")
+_ARABIC_KEYS = re.compile(r"[;\[\]`]|,(?=[a-z;,])|(?<=[a-z;,]),(?!\s|$)", re.I)      # keys that are signs in English and letters in Arabic, where a letter would stand
 LAYOUT_MIN_KEYS = 3    # fewer letters than this are not read as English ahead of an Arabic spelling guess
 LAYOUT_GUESS_MIN = 0.6  # a guess from the other layout must be this close, as written, to a name in that script
+
+
+def _letters(word: str) -> int:
+    return sum(ch.isalpha() for ch in word)
+
+
+def _scraps(mapped: str) -> bool:
+    """An Arabic word on the English keys, and what is left of it without its signs is no name: «كونكورد» is ";,k;,v]", and
+    the k and the v of it were found in another medicine (the testers' day, 24/12/2026)."""
+    return bool(_SIGN_FOR_LETTER.search(mapped)) and any(0 < _letters(w) < LAYOUT_MIN_KEYS for w in normalize_text(mapped).split())
 
 
 def _patterns(q: str) -> list[str]:
@@ -153,6 +166,16 @@ def _by_spelling(db: Database, org_id: str, q: str, limit: int, category: str | 
                   " ORDER BY length(coalesce(name_ar_norm,'')) LIMIT ?",
                   (org_id, *params, *cparams, limit + len(skip)))
     return [dict(r) for r in rows if r["id"] not in skip]
+
+
+def _other_number(db: Database, org_id: str, q: str, limit: int, category: str | None = None) -> list[dict]:
+    """«vexal 7.5» where Vexal is there in 500 only: the items whose name holds every word he typed, whatever their
+    number. Closer to what he asked than a name that only resembles it and has a 7.5."""
+    from .matching import name_words
+    words = name_words(parse_name(q))
+    if not any(ch.isdigit() for ch in q) or max(map(_letters, words), default=0) < LAYOUT_MIN_KEYS:
+        return []
+    return _by_name(db, org_id, " ".join(words), limit, category)
 
 
 def _exact_code(db: Database, org_id: str, q: str) -> list[dict]:
@@ -290,6 +313,13 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     own = _own_label(db, ctx.org_id, q)
     if own:                                      # a label this program printed for an item with no barcode (#292)
         return {"items": [own], "hint": None}
+    arabic = next(iter(layout_variants(q)), "") if _ARABIC_KEYS.search(q) else ""
+    if len(_ARABIC.findall(arabic)) >= LAYOUT_MIN_KEYS:
+        # «;,k;,v» is «كونكور» typed with the keyboard left on English: ; and , inside a word are letters there, and no English name holds
+        # them. What was left of it («k v») found other medicines, the first of them marked for Enter (the testers' day, 23/12/2026)
+        rows = _by_name(db, ctx.org_id, arabic, limit, category)
+        if rows:
+            return {"items": rows[:limit], "hint": {"kind": "layout", "query": arabic}}
     codes = _exact_code(db, ctx.org_id, q)
     if re.fullmatch(r"[0-9]{3,5}", q) and codes and codes[0]["code"] == q:
         # Printed short codes are exact identifiers, even if another item's name contains the digits.
@@ -300,8 +330,8 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     for row in _by_name(db, ctx.org_id, q, limit, category):
         found.setdefault(row["id"], row)
     hint = None
-    alts = layout_variants(q)
-    plain = [a for a in alts if _ARABIC.search(a) or _CLEAN_LATIN.fullmatch(a)]      # the mapped text can be a name
+    alts = [a for a in layout_variants(q) if _ARABIC.search(a) or not _scraps(a)]
+    plain = [a for a in alts if _ARABIC.search(a) or not _SIGN_FOR_LETTER.search(a)]      # the mapped text can be a name
     tried = set()
     if not found:
         # nothing as typed: the same keys on the other layout, before any guess by spelling. Only a mapped
@@ -315,6 +345,9 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
                 found.setdefault(row["id"], row)
             if found:
                 return {"items": list(found.values())[:limit], "hint": {"kind": "layout", "query": alt}}
+        rows = _other_number(db, ctx.org_id, q, limit, category)
+        if rows:
+            return {"items": rows, "hint": {"kind": "fuzzy"}}
     if len(found) < limit and "%" not in q:
         exact = bool(found)
         for row in _by_spelling(db, ctx.org_id, q, limit - len(found), category, set(found)):
@@ -339,25 +372,28 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         most = min(limit, FUZZY_MAX)
         guess = lambda text: matching.fuzzy_candidates(db, ctx.org_id, text, most, compare=FUZZY_MAX,   # noqa: E731
                                                        sure_from=None)        # guesses for a person: no proof asked
-        cands = guess(q)
-        hint = {"kind": "fuzzy"}
-        if not cands:
+
+        def near(text: str, least: float, same_script: bool = False) -> list[dict]:
+            ids = [c.item_id for c in guess(text) if not least or matching.letters_similarity(
+                db, ctx.org_id, text, c.item_id, same_script) >= least]
+            rows = {r["id"]: dict(r) for r in db.all(
+                f"SELECT * FROM items WHERE org_id=? AND id IN ({','.join('?' * len(ids))})", (ctx.org_id, *ids))} if ids else {}
+            return [rows[i] for i in ids if i in rows]
+
+        # a number he typed may bring a name of its own, so then the letters have to be near by themselves
+        rows, hint = near(q, matching.SUGGEST_MIN if any(map(str.isdigit, q)) else 0), {"kind": "fuzzy"}
+        if not rows:
             # a misspelt name typed on the wrong layout. Only when there is no guess as typed (a weak right
             # guess is never replaced), and only guesses that are close, as written, to a name in the mapped
             # query's own script: the keys of an ordinary English typo are Arabic gibberish whose consonants
             # can resemble anything (review, 26/11: "banadol" must not become Lasix).
             for alt in plain:
-                close = [c for c in guess(alt) if matching.same_script_similarity(
-                    db, ctx.org_id, alt, c.item_id) >= LAYOUT_GUESS_MIN]
-                if close:
-                    cands, hint = close, {"kind": "layout", "query": alt, "guess": True}
+                rows = _other_number(db, ctx.org_id, alt, limit) or near(alt, LAYOUT_GUESS_MIN, same_script=True)
+                if rows:
+                    hint = {"kind": "layout", "query": alt, "guess": True}
                     break
-        ids = [c.item_id for c in cands]
-        rows = {r["id"]: dict(r) for r in db.all(
-            f"SELECT * FROM items WHERE org_id=? AND id IN ({','.join('?' * len(ids))})", (ctx.org_id, *ids))} if ids else {}
-        for i in ids:
-            if i in rows:
-                found.setdefault(i, rows[i])
+        for row in rows:
+            found.setdefault(row["id"], row)
         if not found:
             hint = None
     return {"items": list(found.values())[:limit], "hint": hint}

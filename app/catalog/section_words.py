@@ -32,6 +32,12 @@ COLD = _w("انسولين أنسولين insulin انسوليناجيبت انس
           " اكترابيد actrapid نوفورابيد novorapid نوفوميكس novomix هيومالوج humalog هيومولين humulin ابيدرا ايبيدرا ايبدرا apidra تريسيبا tresiba رايزوديج ryzodeg"
           " اوزمبيك اوزيمبيك ozempic فيكتوزا victoza تروليسيتي تروليستي trulicity ساكسيندا saxenda مونجارو mounjaro ويجوفي wegovy"
           " فاكسين تطعيم لقاح vaccine vacc erythropoietin epoetin ابريكس eprex ريكورمون recormon نيوبوجين neupogen هيوميرا humira")
+# the active ingredient written on the card says it when the trade name is unknown here: insulins, the weekly weight and sugar injections and
+# the biologics as the pharmacist's reference has them (ST01, ST02; ST10: most of them, so those are asked for), and vaccines
+COLD_INGREDIENT = _w("insulin انسولين semaglutide liraglutide dulaglutide tirzepatide exenatide lixisenatide vaccine فاكسين لقاح تطعيم")
+OFTEN_COLD = _w("adalimumab etanercept infliximab golimumab certolizumab ustekinumab secukinumab ixekizumab risankizumab guselkumab dupilumab omalizumab mepolizumab benralizumab tezepelumab"
+                " tocilizumab abatacept rituximab denosumab evolocumab alirocumab inclisiran erenumab galcanezumab fremanezumab eptinezumab interferon glatiramer natalizumab ocrelizumab ofatumumab"
+                " emicizumab teriparatide")
 INSULIN = _w("انسولين أنسولين insulin")
 SYRINGE = _w("سرنجة سرنجه سرنجات سرنج syringe syringes syring")
 FILLED = _w("معبأة معبأه معباه معبا prefilled pfs للحقن")
@@ -48,6 +54,7 @@ STRIP = _w("شريط شرائط شرايط شريحة strip strips")
 LIQUID = _w("شراب شرب syrup syrups syr syrp سيرب معلق suspension susp elixir اكسير linctus")
 EYE_DROPS = _w("قطرة قطره قطرات")
 DROPS = _w("نقط نقاط نقطة drop drops")
+RUBBED = _w("مساج massage جل جيل gel")
 SKIN = _w("كريم مرهم جل جيل لوشن لوسيون ايملجل فازلين رغوة رغوه دهان vaseline foam cream crm creme ointment oint gel emulgel emulsion lotion")
 SUPP = _w("لبوس لبوسة لبوسه لبوسات اقماع أقماع قمع تحاميل تحميلة supp supps suppository suppositories ovule ovules pessary pessaries")
 VAGINAL = _w("مهبلي مهبلى مهبلية مهبل vaginal vag")
@@ -89,7 +96,7 @@ STRENGTH = _w("مجم ملجم مج ملجرام mg مكجم mcg ميكروجر�
 _BODY_PART = {"eye": re.compile(r"^و?(?:ال|لل|بال)?(?:عين|عيون|عينين)$|^(?:eye|eyes|ophthalmic|ophth|oph)$"),
               "nose": re.compile(r"^و?(?:ال|لل|بال)?(?:انف|انفي|انفيه)$|^(?:nasal|nose|intranasal)$"),
               "ear": re.compile(r"^و?(?:ال|لل|بال)?(?:اذن|اذان)$|^(?:ear|ears|otic)$")}
-_SPLIT = re.compile(r"[\s/'.,×*()\-]+")
+_SPLIT = re.compile(r"[\s/'.,×*()+\-]+")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 # the form a card says of itself (items.dosage_form, normalize.FORM_GROUP), as a word of the name would
@@ -105,17 +112,18 @@ def _tokens(name: str) -> tuple[str, ...]:
     return tuple(t for t in _SPLIT.split(normalize_text(name).replace("%", " % ")) if t)
 
 
-def judge(name_en: str | None, name_ar: str | None = None, form: str | None = None, unit: str | None = None) -> Judged:
-    """The shelf that the names, the recorded form and the unit it is sold by say. Both names are read as one."""
+def judge(name_en: str | None, name_ar: str | None = None, form: str | None = None, unit: str | None = None, ingredient: str | None = None) -> Judged:
+    """The shelf that the names, the recorded form, the unit it is sold by and the active ingredient say. Both names are read as one."""
     toks = _tokens(name_en or "") + _tokens(name_ar or "")
     if form and form not in FORM_KIND:
         toks += _tokens(form)
         form = None
-    return _judge(toks, form or "", normalize_text(unit) if unit else "")
+    made_of = [w for w in _tokens(ingredient or "") if w in COLD_INGREDIENT or w in OFTEN_COLD]
+    return _judge(toks, form or "", normalize_text(unit) if unit else "", made_of[0] if made_of else "")
 
 
 @lru_cache(maxsize=1 << 16)
-def _judge(toks: tuple[str, ...], form: str, unit: str) -> Judged:
+def _judge(toks: tuple[str, ...], form: str, unit: str, cold: str) -> Judged:
     have = frozenset(toks)
     said: list[str] = []
 
@@ -160,6 +168,9 @@ def _judge(toks: tuple[str, ...], form: str, unit: str) -> Judged:
     if have & COLD and not have & SUPPLIES:
         any_of(COLD)
         return out("fridge", not solid, "solid" if solid else "inj")
+    if cold and not solid and form not in ("tab", "cap"):
+        said.append(cold)
+        return out("fridge", cold in COLD_INGREDIENT, "inj")
     # 3. the eye, the ear and the nose: their drops, ointments and sprays; not what is swallowed for them
     if place and not solid and not have & (FIZZ | SACHET):
         said.append(next(t for t in toks if _BODY_PART[place].match(t)))
@@ -213,7 +224,7 @@ def _judge(toks: tuple[str, ...], form: str, unit: str) -> Judged:
         return out("care")
     if ("رول", "اون") in pairs or ("roll", "on") in pairs:
         said.append("رول اون")
-        return out("care")
+        return out("skin" if have & RUBBED else "care")   # «رول اون مساج جل» is rubbed on a sore back; a deodorant says neither word
     if any_of(SWEAT):
         return out("care", bool(have & SMELL) and not have & BEAUTY, "beauty")
     if have & SOLD_BY_LOOK and any_of(SOLD_BY_LOOK):

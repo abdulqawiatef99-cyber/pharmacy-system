@@ -103,12 +103,13 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/counts/' + sid);
   await p.waitForSelector('.cnt-steps li.now');
   out.start = [await now(), await p.locator('.cnt-now').innerText()];
-  const count = async (code, q) => {
+  const count = async (code, q, again = false) => {                       // again: counted before, so he says that the new number replaces the old one
     await p.locator('#cntQ').fill(code); await p.keyboard.press('Enter');
     await p.waitForSelector('#cntQty');
     if (q === '3') await shot('entry-1366');
     await p.locator('#cntQty').fill(q);
-    await Promise.all([p.waitForResponse((r) => r.url().includes('/items?offset=0&limit=1') && !r.url().includes('200')), p.locator('#cntSave').click()]);
+    await Promise.all([p.waitForResponse((r) => r.url().includes('/items?offset=0&limit=1') && !r.url().includes('200')),
+      p.locator('#cntSave').click().then(() => again && p.locator('dialog[open] button[value=replace]').click())]);
   };
   await count(codeA, '10');
   await p.waitForFunction(() => /1/.test(document.querySelector('.cnt-now').textContent));
@@ -136,7 +137,7 @@ const { chromium } = require('playwright');
   out.count_over = await wide();
   await shot('report-390');
   // a recount after the report: the screen says the report is old
-  await count(codeB, '4');
+  await count(codeB, '4', true);
   await p.waitForFunction(() => document.querySelector('.cnt-steps li.now b').textContent === 'راجع الفروق');
   out.stale = await p.locator('.cnt-now').innerText();
   // «اشرح الشاشة دي» walks the count's own controls
