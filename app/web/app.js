@@ -11804,7 +11804,7 @@ document.addEventListener("keydown", async (e) => {
   });
   if ((act === "drawer" || k === "F8") && ME.permissions.includes("cash.manage")) return go(() => drawerDialog());
   if (act === "exchange") return go(() => { location.hash = "#/exchange"; });
-  if (act === "new_sale") return go(() => newTab());
+  if (act === "new_sale") return go(() => (e.repeat ? null : newTab()));      // a key held a moment too long opened eight
   if (act === "next_tab") return go(() => {
     const tabs = [...document.querySelectorAll("[data-tab]")], i = tabs.findIndex((t) => t.classList.contains("on"));
     if (tabs.length > 1) tabs[(i + 1) % tabs.length].click();
