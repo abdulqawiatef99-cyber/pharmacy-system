@@ -1,8 +1,8 @@
 """Rules of buying that no test held (24/12/2026). One small mistake at a time was put into the purchase invoice, the return to a supplier
 and the supplier's account, and every test that runs that line was asked: these are the mistakes that nobody noticed and that matter.
 
-The heaviest: a line of an approved invoice could have been cut in two, and a page left open could have written over a colleague's work.
-Synthetic data only."""
+The heaviest two stand in the program and stood in no test: a line of an approved invoice is never cut in two, and a page left open never
+writes over a colleague's work. Synthetic data only."""
 import json
 from datetime import timedelta
 from decimal import Decimal
