@@ -35,7 +35,7 @@ const { chromium } = require('playwright');
   const scan = async (code, name) => { await p.focus('#posQ'); await p.keyboard.type(code, { delay: 4 }); await p.keyboard.press('Enter');
     await p.waitForFunction((n) => [...document.querySelectorAll('#posCart .name-line b')].some((x) => x.textContent.toUpperCase().includes(n)), name); };
   const one = async (name, late, act) => {
-    const first = await next(); await scan('6220000000017', 'ZENTROVEX');
+    const first = await next(); await scan('6220000000013', 'ZENTROVEX');
     await p.click('#posSide [data-kind=delivery]'); await p.waitForSelector('#posSide [data-dl=address]');
     await act(async () => { hold = late; });
     const second = await next(); await p.waitForTimeout(80); await Promise.all(held); hold = 0; held = []; await p.waitForTimeout(150);
@@ -74,15 +74,20 @@ const { chromium } = require('playwright');
     find = make = 0; out.near[name] = { first, second: await open(), said: await said(), box: await p.inputValue('#posQ'), at: await p.evaluate(() => document.activeElement?.id) };
   };
   const enter = () => p.keyboard.press('Enter'), insert = () => p.keyboard.press('Insert'); out.near = {};
-  await near('scanned, then Insert', async () => { find = 500; await keys('6220000000017'); await enter(); await insert(); });
+  await near('scanned, then Insert', async () => { find = 500; await keys('6220000000013'); await enter(); await insert(); });
   await near('Insert, then scanned', async () => { make = 500; await insert(); await keys('6220000000044'); await enter(); });
   await near('Insert, then scanned, all of it slow', async () => { find = make = 400; await insert(); await keys('6220000000044'); await enter(); });
   await near('scanned across the opening', async () => { make = 400; await insert(); await keys('62200'); await p.waitForTimeout(700); await keys('00000044'); await enter(); });
   await near('Insert, then a name', async () => { make = 400; await insert(); await keys('corv'); });
-  await near('a finished one scanned, then Insert', async () => { find = 500; await keys('6220000000055'); await enter(); await insert(); });
+  await near('a finished one scanned, then Insert', async () => { find = 500; await keys('6220000000051'); await enter(); await insert(); });
+  // the second customer changes his mind: his invoice is closed, and the next one is empty. The first one's, who went to bring money, waits in its tab
+  const wait = await next(); await p.focus('#posQ'); await keys('6220000000013'); await enter(); await p.waitForSelector('#posCart [data-rm]');
+  const gone = await next(); await p.focus('#posQ'); await keys('6220000000013'); await enter(); await p.waitForSelector('#posCart [data-rm]');
+  make = 400; await p.keyboard.press('Control+Delete'); await keys('6220000000044'); await enter(); await p.waitForFunction((g) => !document.querySelector(`[data-tab="${g}"]`), gone); await p.waitForTimeout(900); make = 0;
+  out.closed = { wait, gone, open: await open(), tab: await p.locator(`[data-tab="${wait}"].waits`).count() };
   // the new invoice never opened: what was scanned for it is on no other, and he is told
   await p.route('**/api/sales', async (r) => { if (r.request().method() !== 'POST') return r.continue(); await new Promise((ok) => setTimeout(ok, 400)); await r.fulfill({ status: 409, json: { error: { code: 'x', message: 'تعذّر' } } }); });
-  const stay = await open(); await insert(); await keys('6220000000017'); await enter(); await p.waitForTimeout(700); out.failed = { sale: stay, open: await open(), said: await said() };
+  const stay = await open(); await insert(); await keys('6220000000013'); await enter(); await p.waitForTimeout(700); out.failed = { sale: stay, open: await open(), said: await said() };
   console.log(JSON.stringify(out)); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -97,7 +102,7 @@ class TestALateAnswerKeepsItsInvoice(APICase):
         return [f"{r['n'].split()[0]} x{r['q']}{' -5%' if r['bp'] else ''}" for r in lines], {k: s[k] for k in s.keys() if s[k] and s[k] != "store"}
 
     def test_the_next_customers_invoice(self):
-        for name, code, qty in (("Zentrovex 20mg 20 tab", "6220000000017", 60), ("Corvanol 5mg 30 tab", "6220000000044", 60), ("Finidrex 10mg 20 tab", "6220000000055", 0)):
+        for name, code, qty in (("Zentrovex 20mg 20 tab", "6220000000013", 60), ("Corvanol 5mg 30 tab", "6220000000044", 60), ("Finidrex 10mg 20 tab", "6220000000051", 0)):
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 5000}, barcodes=[code], force=True)
             if qty:
                 with self.db.transaction():
@@ -128,6 +133,8 @@ class TestALateAnswerKeepsItsInvoice(APICase):
         want = {"scanned, then Insert": ([z], [], ""), "Insert, then scanned": ([], ["Corvanol x1"], ""), "Insert, then scanned, all of it slow": ([], ["Corvanol x1"], ""),
                 "scanned across the opening": ([], ["Corvanol x1"], ""), "Insert, then a name": ([], [], "corv"), "a finished one scanned, then Insert": ([], [], "")}
         for name, case in out["near"].items():
+            if case["second"] == out["closed"]["open"]:
+                want[name] = (want[name][0], ["Corvanol x1"], want[name][2])      # an empty one was there already: it is the next one after a closed one
             with self.subTest(name):
                 self.assertEqual((self.on(case["first"])[0], self.on(case["second"])[0], case["box"]), want[name])
                 self.assertEqual(case["at"], "posQ")
@@ -135,6 +142,10 @@ class TestALateAnswerKeepsItsInvoice(APICase):
         with self.subTest("the refusal is said"):
             self.assertIn("لم يُضف إلى الفاتورة السابقة", out["near"]["a finished one scanned, then Insert"]["said"])
             self.assertIn("FINIDREX", out["near"]["a finished one scanned, then Insert"]["said"])
+        with self.subTest("closed"):
+            now = out["closed"]
+            self.assertEqual((self.on(now["wait"])[0], self.on(now["open"])[0], now["tab"]), ([z], ["Corvanol x1"], 1))
+            self.assertNotIn(now["open"], (now["wait"], now["gone"]))
         with self.subTest("it never opened"):
-            self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], []))
+            self.assertEqual((out["failed"]["open"], self.on(out["failed"]["sale"])[0]), (out["failed"]["sale"], ["Corvanol x1"]))      # what it held, and nothing more
             self.assertIn("لم تُفتح الفاتورة", out["failed"]["said"])
