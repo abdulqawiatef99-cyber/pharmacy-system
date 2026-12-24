@@ -5071,7 +5071,7 @@ async function viewItems() {
       <td>${itemHtml(it)}${it.shortage_at ? ` <span class="badge b-warn">⚠ في النواقص</span>` : ""}</td>
       <td>${esc(it.category || "—")} ${markChip(it.mark)}${it.no_return ? ` <span class="chip mk-nr">لا يُقبل إرجاعه</span>` : ""}</td>
       <td>${it.pack_size} ${esc(unitName(it))}</td><td>${money(it.public_price)}</td>
-      <td><b>${esc(fmtStock(it.on_hand_qty ?? it.stock_qty, it)) || "0"}</b>${it.expired_qty > 0 ? ` <span class="badge b-err" title="رصيد موجود لكنه منتهي الصلاحية: مش بيت باع ولا بيتحسب في المتاح للبيع">${PREFS.emoji === "on" ? "✕ " : ""}منها ${esc(fmtStock(it.expired_qty, it))} منتهية</span>` : ""}${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
+      <td><b>${esc(fmtStock(it.on_hand_qty ?? it.stock_qty, it)) || "0"}</b>${it.expired_qty > 0 ? ` <span class="badge b-err" title="رصيد موجود لكنه منتهي الصلاحية: مش بيت باع ولا بيتحسب في المتاح للبيع">${PREFS.emoji === "on" ? "✕ " : ""}منها ${esc(fmtStock(it.expired_qty, it))} منتهية</span>` : ""}${it.recalled_qty > 0 ? ` <span class="badge b-err">منها ${esc(fmtStock(it.recalled_qty, it))} موقوفة بسحب</span>` : ""}${it.min_stock && it.stock_qty != null && it.stock_qty <= it.min_stock ? ` <span class="badge b-warn">⚠ تحت حد الطلب</span>` : ""}</td>
       <td>${codeCell(it)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد نتائج</td></tr>`;
     applyCols($("#itTable"), "items");
     $("#itemsBody").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", (e) => {
@@ -5276,6 +5276,7 @@ async function viewItem(id) {
   <div class="totals">
     <div>الرصيد<b>${c.on_hand_qty != null ? esc(packs(c.on_hand_qty, c)) || "0" : c.stock_qty != null ? esc(packs(c.stock_qty, c)) || "0" : "—"}</b>
       ${c.expired_qty > 0 ? `<span class="badge b-err">منها ${esc(packs(c.expired_qty, c))} منتهية — للبيع ${esc(packs(c.stock_qty, c)) || "0"}</span>` : ""}
+      ${c.recalled_qty > 0 ? `<span class="badge b-err">منها ${esc(packs(c.recalled_qty, c))} موقوفة بسحب — للبيع ${esc(packs(c.stock_qty, c)) || "0"}</span>` : ""}
       ${low ? `<span class="badge b-warn">⚠ تحت حد الطلب (${esc(packs(c.min_stock, c))})</span>` : c.min_stock ? `<span class="muted">حد الطلب ${esc(packs(c.min_stock, c))}</span>` : `<span class="muted">لا يوجد حد طلب</span>`}</div>
     ${c.hospital_qty ? `<div>مخزن مستشفى الحكمة<b>${esc(packs(c.hospital_qty, c)) || "0"}</b><span class="muted">مش من رصيد الصيدلية</span></div>` : ""}
     <div>سعر الجمهور${c.public_price == null && c.last_price ? lastPriceHtml(c.last_price) : `<b>${money(c.public_price)} ج</b>`}${c.pack_size > 1 && c.public_price ? `<span class="muted">${esc(unitName(c))}: ${money(Math.round(c.public_price / c.pack_size))} ج</span>` : ""}
@@ -11408,7 +11409,7 @@ function drawPos(tabs) {
         : `<p class="badge b-warn">⚠ الكود ليس على صنف. امسحه مرة أخرى، أو اكتب أول حروف اسم الصنف هنا.</p>`) : near ? guessHtml(found.hint) : hintHtml(found.hint))
       + (found.gone ? `<p class="badge b-warn">⚠ <span>الصنف الذي كتبته ليس منه ما يُباع الآن.</span>${found.items.length ? " <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span>" : ""}</p>` : "")
       + res.map((r, i) => `<div class="res ${r.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(r)}</b> ${markChip(r.mark)}
-        <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.expired_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.expired_qty, r))} <span>منتهية الصلاحية لا تُباع</span></span>` : ""}${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
+        <div class="muted">${esc(r.strength_norm || "")} · ${r.pack_size} ${esc(unitName(r))} في العلبة · ${r.location ? `${esc(r.location)} · ` : ""}رصيد: <b>${esc(fmtStock(r.stock_qty, r) || "0")}</b>${r.expired_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.expired_qty, r))} <span>منتهية الصلاحية لا تُباع</span></span>` : ""}${r.recalled_qty > 0 ? ` <span class="badge b-err expired-said">✕ ${esc(fmtStock(r.recalled_qty, r))} <span>موقوفة بسحب رسمي لا تُباع</span></span>` : ""}${r.nearest_expiry ? ` · أقرب صلاحية <b>${esc(r.nearest_expiry.slice(5, 7))}/${esc(r.nearest_expiry.slice(0, 4))}</b>` : ""}</div></div>
         <div>${r.last_price && (r.next_pack_price ?? r.next_unit_price) == null ? lastPriceHtml(r.last_price)
           : `<b class="price">${money(r.next_pack_price ?? r.next_unit_price) || "—"} ج</b>`}
           ${r.pack_size > 1 && r.next_unit_price != null && r.next_pack_price != null ? `<div class="muted small">${money(r.next_unit_price)} ج / ${esc(unitName(r))}</div>` : ""}
