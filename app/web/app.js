@@ -1632,6 +1632,7 @@ const routes = [
   [/^#\/hikma-claim$/, viewHikmaClaim],
   [/^#\/hospital-store$/, viewHospitalStore],
   [/^#\/expired-zero$/, viewExpiredZero],
+  [/^#\/expired-returns$/, viewExpiredReturns],
   [/^#\/dispensing-notes$/, viewDispensingNotes],
   [/^#\/item-health$/, viewItemHealth],
   [/^#\/distribution$/, viewDistribution],
@@ -2026,7 +2027,7 @@ const SCREENS = {
   pos: ["شاشة البيع", "sales.create"], sales: ["فواتير البيع", "sales.read"], exchange: ["مرتجع واستبدال", "sales.return"], purchases: ["الشراء", "purchases.read"],
   items: ["الأصناف", "items.read"], counts: ["الجرد", "inventory.count"], shift: ["الشيفت والخزينة", "sales.create"], "change-count": ["عدّ الفكة", "cash.close"],
   customers: ["العملاء والآجل", "sales.read"], reports: ["التقارير", null], "owner-reports": ["تقارير المالك", "sales.totals"],
-  expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "cost-per-lot": ["التكلفة: كل علبة بخصمها", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
+  expenses: ["المصروفات", "expenses.record"], transfers: ["مراجعة التحويلات", "sales.totals"], profit: ["الربح", "costs.read"], "cost-per-lot": ["التكلفة: كل علبة بخصمها", "costs.read"], "day-review": ["مراجعة اليوم", "cash.see_expected"], "hikma-claim": ["مطالبة الحكمة", "costs.read"], "hospital-store": ["مخزن مستشفى الحكمة", "inventory.read"], "expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"], "expired-returns": ["رجوع المنتهي للشركات", "purchases.read"], "dispensing-notes": ["ملاحظات الصرف", "settings.manage"], "item-health": ["فحص بيانات الأصناف", "items.price"], "distribution": ["جدول التوزيع", "costs.read"],
   shortages: ["النواقص", "items.read"], "shortage-book": ["كشكول النواقص", "shortages.book"], messages: ["الرسائل والمهام", "staff.messages"], suppliers: ["الموردون وحساباتهم", "suppliers.read"], "supplier-returns": ["مرتجعات للموردين", "purchases.read"],
   procurement: ["الطلبية", "purchases.read"], "supplier-lists": ["الليستة والمقارنة", "costs.read"], deadstock: ["الرواكد", "purchases.read"], clearance: ["عرض التصريف", "costs.read"], recalls: ["تنبيهات السحب", "items.read"],
   import: ["نقل البيانات", "items.import"], users: ["المستخدمون", "users.permissions"], audit: ["سجل العمليات", "audit.read"],
@@ -2148,6 +2149,7 @@ const HELP = {
   estock: ["تاريخ إي ستوك: الفواتير القديمة اللي اتنقلت من إي ستوك، للاطلاع بس.", ["دوّر برقم الفاتورة أو بالتاريخ."]],
   "estock-statement": ["كشف حساب قديم من إي ستوك للعميل أو المورد، للاطلاع بس.", []],
   "estock-item": ["حركة الصنف القديمة في إي ستوك، للاطلاع بس.", []],
+  "expired-returns": ["رجوع المنتهي للشركات: ثلاث خطوات بقرار هيئة الدواء 715: اعزل المنتهي واكتبه في السجل، ثم اطلب من المورد استلامه، ثم سجّل إيصاله.", ["البرنامج يعرف المورد والفاتورة من مشترياتك، ويحسب الأيام الباقية من الـ15 يومًا.", "الطلب يُطبع ومعه إخطار فرع هيئة الدواء. البرنامج لا يرسل شيئًا لأحد.", "الرصيد وحساب المورد يتغيران عند تسجيل إيصال الشركة فقط.", "الميزة مغلقة حتى يفتحها المالك من نفس الشاشة."]],
   "expired-zero": ["تصفير المنتهي جماعي: كل التشغيلات المنتهية التي لها رصيد في قائمة واحدة. اختر منها، واكتب السبب، واعرض المعاينة، ثم نفّذ تسوية واحدة.", ["التشغيلات تخرج من المخزون بحركة «منتهي الصلاحية» عادية، وتظهر في تقرير «خسائر المخزون» وفي سجل العمليات باسمك.", "الميزة مغلقة حتى يفتحها المالك من نفس الشاشة."]],
   "stock-check": ["مطابقة المخزون: البرنامج بيقارن أرصدة الأصناف بدفتر الحركات.", ["أي اختلاف بيظهر هنا، ومفيش شيء بيتصلح لوحده."]],
 };
@@ -11441,7 +11443,7 @@ async function newTab() {
 // adds the item and never types into that field. The search box reads scans itself; dialogs keep their keys
 // (the item card's barcode field is scanned on purpose).
 // asked at each key of a scan: the browser keeps this list, while a search would walk the whole of a long invoice each time
-const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open);
+const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open && !d.classList.contains("soft"));      // a «soft» card leaves the screen behind it usable
 const posScanStop = globalThis.PharmScan?.installScanDetector({
   active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && !dialogOpen(),
   skip: (el) => el?.id === "posQ",
@@ -11454,6 +11456,14 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (location.hash.startsWith("#/pos") && !$("dialog[open]")) $("#posQ")?.focus();
   }
+}, true);
+// A name typed while the cursor stands on nothing goes to the search, as a scan does (two testers, 23/12/2026: after a press of «−» or «فيزا»,
+// on coming back from another screen and after Ctrl+Delete the letters went nowhere, in silence). Letters only: digits may be a
+// scanner's, and a scan with the cursor on nothing is heard already.
+document.addEventListener("keydown", (e) => {
+  if (e.key?.length !== 1 || !/\p{L}/u.test(e.key) || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || !location.hash.startsWith("#/pos") || dialogOpen()) return;
+  const el = document.activeElement;
+  if (!el || el === document.body || el.matches("button, a, summary")) $("#posQ")?.focus();
 }, true);
 // Part 3 (owner C): selling by keyboard only. Fixed defaults in this table; changing them from Settings comes later
 // (the same table, so nothing else moves). F1 on the empty line searches, F2/F3/F6/Delete act on the chosen line
@@ -13692,7 +13702,7 @@ function askFloatReason(details, given) {
   dlg.returnValue = "";
   const kept = (given || "").trim();
   dlg.innerHTML = `<form method="dialog" class="approve"><h2>${kept ? "تأكيد الفكة الناقصة" : "الفكة للشيفت الجاي ناقصة"}</h2>
-    <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p>
+    <p class="muted">الناقص ${money(details.short)} ج · المطلوب ${money(details.target)} ج</p><p class="muted">هذا نقص في الفكة المتروكة، وليس عجزًا في الخزينة.</p>
     <label>${kept ? "سبب النقص — زي ما كتبته" : "سبب النقص"}<input name="why" minlength="3" maxlength="120" required></label>
     <p class="muted" data-err>اكتب 3 حروف على الأقل</p>
     <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
@@ -15733,7 +15743,8 @@ async function viewCustomer(id) {
     <section class="panel"><h2>الحساب</h2><table><thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>
       ${!c.ledger ? `<tr><td colspan="3" class="muted">حساب العميل بيظهر لمسؤول العملاء بس</td></tr>` : c.ledger.map((l) => `<tr><td>${esc(dayDmy(l.created_at))}</td><td>${esc(CL_KIND[l.kind] || l.kind)}${l.note ? ` — ${esc(l.note)}` : ""}</td>
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">لا توجد حركات</td></tr>`}</tbody></table>
-      <h2 class="mt">آخر الفواتير</h2><ul class="plain">${c.sales.map((x) => `<li><a href="#/sales/${esc(x.id)}">فاتورة ${x.sale_no}</a> — ${money(x.total)} ج — ${esc(dayDmy(x.completed_at))}</li>`).join("") || `<li class="muted">لا يوجد</li>`}</ul></section>
+      <h2 class="mt">آخر الفواتير</h2><ul class="plain">${c.sales.map((x) => `<li><a href="#/sales/${esc(x.id)}">فاتورة ${x.sale_no}</a> — ${money(x.total)} ج — ${esc(dayDmy(x.completed_at))}</li>`).join("") || (c.sales_not_shown ? "" : `<li class="muted">لا يوجد</li>`)}
+        ${c.sales_not_shown ? `<li class="muted" data-not-shown>له ${c.sales_not_shown} فاتورة باعها زملاؤك، يراها المالك أو المدير</li>` : ""}</ul></section>
   </div>`;
   $("#cSave")?.addEventListener("click", async () => {
     try { await api(`/api/customers/${id}`, { method: "PATCH", body: { name: $("#cName").value, name_alt: $("#cName2").value || null, phone: $("#cPhone").value || null, phone2: $("#cPhone2").value || null, phone3: $("#cPhone3").value || null, address1: $("#cAddr1").value || null, address2: $("#cAddr2").value || null, notes: $("#cNotes").value || null, credit_limit: toPiasters($("#cLim").value) || 0, whatsapp_ok: $("#cWa").checked,
@@ -16539,6 +16550,7 @@ async function viewExpiredZero() {
   app.innerHTML = `<section class="panel"><div class="row between"><h1>تصفير المنتهي جماعي</h1><a href="#/reports">التقارير</a></div>
     <p class="muted">كل التشغيلات المنتهية التي ما زال لها رصيد (نفس قائمة «منتهي الصلاحية» في تقرير الصلاحية). اختر التشغيلات التي عددتها ووضعتها في علبة المنتهي، واكتب السبب، واعرض المعاينة، ثم نفّذ.</p>
     <p class="muted">إذا كان الموجود على الرف أقل من الرصيد، سجّل الفرق أولًا من بطاقة الصنف بسبب «مفقود / غير موجود».</p>
+    ${P.includes("purchases.read") ? `<p><span>ما يستلمه المورد لا يُصفَّر من هنا:</span> <a href="#/expired-returns">رجوع المنتهي للشركات</a></p>` : ""}
     <div id="ezOn" class="row"></div><div id="ezBody" class="mt"><p class="muted">جارٍ التحميل…</p></div></section>`;
   let D = null, armed = null, gen = 0;   // gen: bumped by every change of the choice or the reason
   const draw = () => {
@@ -16551,7 +16563,8 @@ async function viewExpiredZero() {
       catch (er) { toast(er.message, true); tog.disabled = false; }
     });
     const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
-    $("#ezBody").innerHTML = D.lots.length ? `<p><span>عدد التشغيلات المنتهية التي لها رصيد</span> <b data-ez-total>${D.lots.length}</b></p>
+    const kept = D.kept ? `<p class="muted" data-ez-kept>${D.kept} تشغيلة معزولة لحساب الموردين، وليست في هذه القائمة.</p>` : "";
+    $("#ezBody").innerHTML = D.lots.length ? `${kept}<p><span>عدد التشغيلات المنتهية التي لها رصيد</span> <b data-ez-total>${D.lots.length}</b></p>
       <div class="tablewrap"><table><thead><tr><th><label class="chk"><input type="checkbox" id="ezAll" ${on ? "" : "disabled"}> الكل</label></th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th>${cost ? "<th>القيمة (تكلفة)</th>" : ""}</tr></thead><tbody>
       ${D.lots.map((l, i) => `<tr><td><input type="checkbox" data-ez="${i}" ${on ? "" : "disabled"}></td><td>${itemHtml(l)}</td><td>${l.batch_no ? esc(l.batch_no) : "—"}</td>
         <td><span class="badge b-err"><bdi dir="ltr">${esc(dmyDay(l.expiry_date))}</bdi></span></td><td>${esc(fmtStock(l.qty, it(l)))}</td>${cost ? `<td class="num">${l.value_cost == null ? `<span class="muted">بدون تكلفة</span>` : money(l.value_cost)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
@@ -16559,7 +16572,7 @@ async function viewExpiredZero() {
       <div class="row mt"><span><span>المختار</span> <b id="ezPicked">0</b></span>
         <button type="button" class="btn secondary" id="ezPrev" ${on ? "" : "disabled"}>اعرض المعاينة</button></div>
       <div id="ezPv" class="mt"></div>`
-      : `<p class="muted">✓ لا توجد تشغيلات منتهية لها رصيد.</p>`;
+      : kept || `<p class="muted">✓ لا توجد تشغيلات منتهية لها رصيد.</p>`;
     const boxes = () => [...document.querySelectorAll("[data-ez]")];
     const picked = () => boxes().filter((b) => b.checked).map((b) => D.lots[+b.dataset.ez]);
     const reset = () => { gen++; armed = null; $("#ezPv").innerHTML = ""; $("#ezPicked").textContent = picked().length; };
@@ -16600,6 +16613,151 @@ async function viewExpiredZero() {
     draw();
   };
   try { await load(); } catch (er) { $("#ezBody").innerHTML = ""; toast(er.message, true); }
+}
+
+// ------------------------------------------------------------------ the expired go back to their supplier (request 112)
+// Decision 715 of 2026: put apart and written in a register, asked of the supplier within 15 days of the expiry, taken by him within
+// 15 more. Three steps on one screen, in that order; the papers are printed here and he hands them over himself. The days, the
+// supplier and the invoice come from the server; stock and money move at the third step only, by the supplier's return.
+let ER_SCAN = null;
+globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/expired-returns" && !!ER_SCAN && !dialogOpen(), skip: (el) => el?.id === "erQ", onScan: (code) => ER_SCAN(code) });
+async function viewExpiredReturns() {
+  const P = ME.permissions, isOwner = ME.role === "owner", put = P.includes("inventory.count"), may = P.includes("purchases.approve");
+  app.innerHTML = `<section class="panel"><div class="row between"><h1>رجوع المنتهي للشركات</h1><a href="#/reports">التقارير</a></div>
+    <p class="muted">قرار هيئة الدواء رقم 715 لسنة 2026: الدواء المنتهي يُعزل ويُختم ويُكتب في سجل، ويُطلب من المورد استلامه خلال 15 يومًا من انتهائه، ويستلمه المورد خلال 15 يومًا من الطلب. يبدأ العمل بالقرار يوم 07/01/2027.</p>
+    <div id="erOn" class="row"></div></section><div id="erBody"><p class="muted">جارٍ التحميل…</p></div>`;
+  let D = null;
+  const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name }), fail = (er) => toast(er.message, true);
+  const day = (iso) => (iso ? `<bdi dir="ltr">${esc(dmy(iso))}</bdi>` : "—");
+  const left = (n) => `<span class="badge ${n < 0 ? "b-err" : n <= 5 ? "b-warn" : "b-info"}">${n < 0 ? `فات الموعد من ${-n} يوم` : n === 0 ? "آخر يوم النهارده" : `باقي ${n} يوم`}</span>`;
+  const bill = (r) => `${r.invoice_no ? `<span>فاتورة</span> <bdi>${esc(r.invoice_no)}</bdi> · ` : ""}${r.invoice_date ? day(r.invoice_date) : ""}`;
+  const paper = (r) => `${r.supplier ? esc(r.supplier) : `<span class="t-warn">المورد غير معروف</span>`}<div class="muted small">${bill(r)}</div>`;
+  const short = (r) => (r.short ? `<div class="t-warn small">رصيده الآن أقل من المسجَّل</div>` : "");
+  const post = (path, body) => api(path, { method: "POST", body: body || {} });
+  const load = async () => { D = await api("/api/expired-returns"); if ($("#erBody")) draw(); };
+  const act = (sel, fn) => document.querySelectorAll(sel).forEach((b) => b.addEventListener("click", (e) => withBusy(e.currentTarget, async () => { try { await fn(b); } catch (er) { fail(er); } })));
+
+  const from = (w, i) => (w.line_id ? paper(w) : `<select data-sup="${i}" aria-label="المورد" ${writes()}><option value="">المورد غير معروف: اختره</option>
+      ${w.offers.length ? `<option value="" disabled>مشترياته في البرنامج القديم</option>${w.offers.map((o, n) => `<option value="o${n}" ${o.only ? "selected" : ""}>${esc([o.supplier, o.invoice_no, dmy(o.invoice_date), o.same_expiry && "نفس الصلاحية"].filter(Boolean).join(" — "))}</option>`).join("")}<option value="" disabled>كل الموردين</option>` : ""}
+      ${D.suppliers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select>
+      ${w.offers[0]?.only ? OLD : ""}<input data-no="${i}" maxlength="40" placeholder="رقم الفاتورة" aria-label="رقم الفاتورة" hidden>`);
+  const OLD = `<div class="muted small">من مشتريات البرنامج القديم بنفس الصلاحية: راجعه مع الفاتورة</div>`;
+  const writes = () => (D.enabled && put ? "" : "disabled");
+  const step1 = () => `<section class="panel mt"><h2>1. اعزل المنتهي (${D.waiting.length})</h2>
+    ${D.waiting.length ? `<p class="muted">اعزل العلب في مكان المرتجعات، واختم كل علبة بختم «أدوية منتهية الصلاحية»، واكتب رقم التشغيلة المطبوع عليها، ثم سجّلها هنا. الرصيد لا يتغير.</p>
+    <div class="row"><label class="f grow">امسح العلبة، أو ابحث باسم الصنف<input id="erQ" autocomplete="off" ${writes()}></label>
+      <button type="button" class="btn secondary small scan-btn" id="erCam" title="امسح بالكاميرا" aria-label="امسح بالكاميرا" ${writes()}>📷</button>
+      <label class="chk"><input type="checkbox" id="erAll" ${writes()}> الكل</label></div>
+    <table class="phone-rows mt"><thead><tr><th>الصنف</th><th>الكمية</th><th>الصلاحية</th><th>المورد والفاتورة</th><th>رقم التشغيلة على العلبة</th></tr></thead><tbody>
+      ${D.waiting.map((w, i) => `<tr data-er="${i}"><td><label class="chk"><input type="checkbox" data-pick="${i}" ${writes()}> <span>${itemHtml(w)}</span></label></td>
+        <td>${esc(fmtStock(w.qty, it(w)))}${w.qty > 1 && !writes() ? `<div><button type="button" class="link small" data-less="${i}">الموجود أقل؟</button></div>` : ""}</td>
+        <td>${day(w.expiry_date)} ${w.before_decision ? `<span class="badge">قبل بدء القرار</span>` : left(w.days_left)}</td><td>${from(w, i)}</td>
+        <td><span class="on-phone">رقم التشغيلة على العلبة</span><input data-box="${i}" maxlength="40" value="${esc(w.box_batch || "")}" aria-label="رقم التشغيلة على العلبة" ${writes()}></td></tr>`).join("")}</tbody></table>
+    <p class="row mt"><button type="button" class="btn" id="erPut" disabled>سجّل المختار في سجل المنتهي (0)</button></p>` : `<p class="muted">✓ لا يوجد منتهٍ له رصيد خارج السجل.</p>`}</section>`;
+  const groups = () => { const g = new Map(); for (const r of D.register) { const k = r.supplier_id || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(r); } return [...g].sort((a, b) => !a[0] - !b[0]); };
+  const step2 = () => `<section class="panel mt"><h2>2. اطلب من المورد (${D.register.length})</h2>
+    ${D.register.length ? groups().map(([id, rows]) => `<div class="panel mt"><div class="row between"><h3>${id ? esc(rows[0].supplier) : "المورد غير معروف"}</h3>
+      ${id && may ? `<button type="button" class="btn" data-ask="${esc(id)}" ${D.enabled ? "" : "disabled"}>اعمل الطلب واطبعه (${rows.length} صنف)</button>` : id ? "" : `<span class="muted">أخرجها من السجل، وسجّلها من جديد بموردها</span>`}</div>
+      <table class="phone-rows"><tbody>${rows.map((r) => `<tr><td>${itemHtml(r)}</td><td>${esc(fmtStock(r.qty_base, it(r)))}${short(r)}</td><td><span>تشغيلة</span> <bdi>${esc(r.box_batch)}</bdi> · ${day(r.expiry_date)}</td><td>${bill(r)}</td>
+        <td><button type="button" class="btn small secondary" data-out="${esc(r.id)}" ${D.enabled && put ? "" : "disabled"}>أخرجه من السجل</button></td></tr>`).join("")}</tbody></table></div>`).join("")
+    : `<p class="muted">لا يوجد في السجل ما ينتظر طلبًا.</p>`}</section>`;
+  const took = (q) => `<form data-form="${esc(q.id)}" class="mt" hidden><div class="row"><label class="f"><span>تاريخ إيصال الشركة</span> ${dmyField("data-day", D.today)}</label>
+      <label class="f">رقم الإيصال <input data-receipt maxlength="40"></label></div>
+      <p class="muted">اكتب قيمة العلبة كما في الإيصال. فاضية تعني سعر الفاتورة، وصفر يعني أن الشركة استلمتها ولم تحسبها.</p>
+      <table class="phone-rows"><thead><tr><th>الصنف</th><th>المطلوب</th><th>استلمت كام علبة</th><th>قيمة العلبة</th></tr></thead><tbody>${q.rows.map((r) => `<tr data-row="${esc(r.id)}" data-pack="${r.pack_size || 1}"><td>${itemHtml(r)}</td><td>${esc(fmtStock(r.qty_base, it(r)))}${short(r)}</td>
+        <td><span class="on-phone">استلمت كام علبة</span><input type="number" min="0" step="1" max="${Math.floor(r.qty_base / (r.pack_size || 1))}" value="${Math.floor(r.qty_base / (r.pack_size || 1))}" data-took aria-label="عدد العلب المستلمة"></td>
+        <td><span class="on-phone">قيمة العلبة</span><input inputmode="decimal" data-worth placeholder="بسعر الفاتورة" aria-label="قيمة العلبة"></td></tr>`).join("")}</tbody></table>
+      ${q.rows.some((r) => r.qty_base % (r.pack_size || 1)) ? `<p class="muted">الشركة تستلم علبًا كاملة. ما يبقى من شرائط يرجع إلى قائمة المنتهي.</p>` : ""}
+      <p class="row"><button class="btn" data-save>سجّل الاستلام: يخرج من الرصيد ويُخصم من حساب المورد</button></p></form>`;
+  const step3 = () => { const open = D.requests.filter((q) => !q.closed), done = D.requests.filter((q) => q.closed);
+    return `<section class="panel mt"><h2>3. عند الشركات (${open.length})</h2>
+    ${open.map((q) => `<div class="panel mt"><div class="row between"><h3><span>طلب رقم</span> ${q.request_no} · ${esc(q.supplier)}</h3><span>${day(q.requested_on)} ${left(q.days_left)}</span></div>
+      <p><span>${q.rows.length} صنف</span> · ${q.rows.slice(0, 4).map((r) => bidi(upperEn(r.name_en || r.name_ar))).join("، ")}${q.rows.length > 4 ? "…" : ""}</p>
+      <div class="row"><button type="button" class="btn secondary" data-print="${esc(q.id)}">اطبع الطلب وإخطار الهيئة</button>
+        ${q.days_left < 0 ? `<button type="button" class="btn secondary" data-late="${esc(q.id)}">اطبع خطاب التأخير</button>` : ""}
+        ${may ? `<button type="button" class="btn" data-took-open="${esc(q.id)}" ${D.enabled ? "" : "disabled"}>الشركة استلمت</button>
+        <button type="button" class="btn small secondary" data-cancel="${esc(q.id)}" ${D.enabled ? "" : "disabled"}>ألغِ الطلب</button>` : ""}</div>${may ? took(q) : ""}</div>`).join("") || `<p class="muted">لا يوجد طلب ينتظر شركة.</p>`}
+    ${done.length ? `<details class="mt"><summary>طلبات انتهت (${done.length})</summary><table class="phone-rows"><tbody>${done.map((q) => `<tr><td><span>طلب رقم</span> ${q.request_no} · ${esc(q.supplier)}</td><td><span>إيصال</span> <bdi>${esc(q.receipt_no || "—")}</bdi> · ${day(q.received_on)}</td>
+      <td>${q.return_id ? `<a href="#/supplier-returns/${esc(q.return_id)}">مرتجع رقم ${q.return_no}</a>` : "لم تستلم شيئًا"}</td><td><button type="button" class="btn small secondary" data-print="${esc(q.id)}">اطبع</button></td></tr>`).join("")}</tbody></table></details>` : ""}</section>`; };
+  const more = () => `<section class="panel mt"><div class="row between"><h2>سجل الأدوية المنتهية</h2><span class="row"><label><span>من</span> ${dmyField(`id="erFrom"`, `${D.today.slice(0, 8)}01`)}</label> <label><span>إلى</span> ${dmyField(`id="erTo"`, D.today)}</label>
+      <button type="button" class="btn secondary" id="erReg">اطبع السجل</button></span></div>
+    ${D.share.length ? `<h3 class="mt">نسبة الشهر من كل مورد</h3><p class="muted">القرار يحدد للمرتجع 3% من مشتريات الشهر حسب فواتير المورد. راجع مع المورد طريقته في حسابها.</p>
+      <table><thead><tr><th>المورد</th><th>مشتريات الشهر</th><th>نسبة 3%</th><th>رجع منتهيًا هذا الشهر</th></tr></thead><tbody>${D.share.map((s) => `<tr><td>${esc(s.supplier)}</td><td class="num">${money(s.bought)}</td><td class="num"><b>${money(s.share)}</b></td><td class="num">${money(s.used)}</td></tr>`).join("")}</tbody></table>` : ""}
+    <details class="mt"><summary>ينتهي هذا الشهر والشهر القادم (${D.coming.length})</summary><table class="phone-rows"><tbody>${D.coming.map((c) => `<tr><td>${itemHtml(c)}</td><td>${day(c.expiry_date)}</td><td>${esc(fmtStock(c.qty, it(c)))}</td></tr>`).join("") || `<tr><td class="muted">لا يوجد</td></tr>`}</tbody></table></details></section>`;
+  // while it is still good: what our own sales will not empty by its date, by the supplier who may agree to take it
+  const step4 = () => (P.includes("costs.read") ? `<section class="panel mt"><h2>4. اطلبه قبل ما ينتهي</h2>
+    <p class="muted">باقي له 6 شهور أو أقل، ولن يُباع قبل موعده بمعدل بيعك. للصيدلية أن تطلب رجوعه، وللمورد أن يوافق أو يرفض. إذا وافق، سجّل المرتجع من <a href="#/supplier-returns/new">مرتجعات للموردين</a> بسبب «قارب على الانتهاء».</p>
+    <div id="erEarly"><button type="button" class="btn secondary" id="erEarlyGo">احسب القائمة</button></div></section>` : "");
+  const drawEarly = (rows) => {
+    const g = new Map(); for (const r of rows) { const k = r.supplier_id || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
+    $("#erEarly").innerHTML = [...g].sort((a, b) => !a[0] - !b[0]).map(([id, list]) => `<div class="panel mt"><div class="row between"><h3>${id ? esc(list[0].supplier) : "المورد غير معروف"}</h3>
+      <span>${list.length} سطر · ${money(list.reduce((a, r) => a + r.value, 0))} ج بسعر الجمهور</span>${id ? `<button type="button" class="btn secondary" data-early="${esc(id)}">اطبع طلب الاسترداد</button>` : ""}</div>
+      <table class="phone-rows"><tbody>${list.map((r) => `<tr><td>${itemHtml(r)}</td><td>${r.packs} علبة</td><td>${day(r.expiry_date)} <span class="badge b-warn">باقي ${r.days_left} يوم</span></td>
+        <td>${r.supplier ? bill(r) + (r.from_archive ? OLD : "") : r.offers.length ? `<span class="muted">قد يكون من:</span> ${esc([...new Set(r.offers.map((o) => o.supplier))].join("، "))}` : `<span class="muted">لا توجد فاتورة له</span>`}</td></tr>`).join("")}</tbody></table></div>`).join("")
+      || `<p class="muted">✓ لا يوجد ما تنتهي صلاحيته خلال 6 شهور قبل أن يُباع.</p>`;
+    act("[data-early]", async (b) => printInFrame(`/early-request?supplier=${encodeURIComponent(b.dataset.early)}`));
+  };
+  const draw = () => {
+    $("#erOn").innerHTML = `<b${D.enabled ? "" : ' class="muted"'}>${D.enabled ? "✓ الميزة مفتوحة" : "الميزة مغلقة: القائمة للقراءة حتى يفتحها المالك"}</b>${isOwner && P.includes("settings.manage") ? `<button type="button" class="btn small ${D.enabled ? "secondary" : ""}" id="erTog">${D.enabled ? "إغلاق الميزة" : "فتح الميزة"}</button>` : ""}`;
+    $("#erBody").innerHTML = step1() + step2() + step3() + step4() + more();
+    act("#erEarlyGo", async () => drawEarly((await api("/api/expired-returns?early=1")).early));
+    act("#erTog", async () => { await api("/api/expired-returns", { method: "PUT", body: { enabled: !D.enabled } }); toast("تم الحفظ"); await load(); });
+    const boxes = [...document.querySelectorAll("[data-pick]")], go = $("#erPut");
+    const count = () => { const n = boxes.filter((b) => b.checked).length; if (go) { go.disabled = !n; go.textContent = `سجّل المختار في سجل المنتهي (${n})`; } };
+    boxes.forEach((b) => b.addEventListener("change", count));
+    $("#erAll")?.addEventListener("change", (e) => { boxes.forEach((b) => { if (!b.closest("tr").hidden) b.checked = e.currentTarget.checked; }); count(); });      // of what is in sight
+    // the list by name as it is typed; and a box that is scanned finds its row itself, its square code writing the maker's number
+    const row = (i) => $(`[data-er="${i}"]`), q = $("#erQ");
+    const only = () => { const t = q.value.trim().toLowerCase(); D.waiting.forEach((w, i) => { row(i).hidden = !!t && !`${w.name_en || ""} ${w.name_ar || ""}`.toLowerCase().includes(t); }); };
+    q?.addEventListener("input", only);
+    const find = async (code) => {
+      let r; try { r = await findItems(code, 8, "", false, true); } catch (er) { return fail(er); }
+      const ids = new Set(r.items.map((x) => x.id)), month = r.hint?.expiry?.slice(0, 7), all = D.waiting.map((w, i) => i).filter((i) => ids.has(D.waiting[i].item_id));
+      const same = month ? all.filter((i) => D.waiting[i].expiry_date.slice(0, 7) === month) : all, i = same.find((n) => !$(`[data-pick="${n}"]`).checked) ?? same[0];
+      q.value = ""; only();
+      if (i === undefined) { toast(all.length ? "الصلاحية على العلبة ليست في القائمة لهذا الصنف" : "الصنف ليس في قائمة المنتهي", true); row(all[0])?.scrollIntoView({ block: "center" }); return; }
+      if (r.hint?.batch) $(`[data-box="${i}"]`).value = r.hint.batch;
+      pick(i); row(i).scrollIntoView({ block: "center" }); $(`[data-box="${i}"]`).focus({ preventScroll: true });
+    };
+    q?.addEventListener("keydown", (e) => { const v = q.value.trim(); if (e.key === "Enter" && (/^\d+$/.test(v) || /\d{6}/.test(v))) { e.preventDefault(); find(v); } });      // a name is only looked for in the list
+    ER_SCAN = D.enabled && put && q ? find : null;
+    $("#erCam")?.addEventListener("click", () => openCameraScan({ title: "امسح العلبة", onCode: (code, format) => takeCameraCode(code, format, (v) => { find(v); }), onManual: () => q.focus() }));
+    act("[data-less]", async (b) => { const i = b.dataset.less, w = D.waiting[i];
+      b.parentElement.innerHTML = `<label class="f"><span>الموجود</span> (${esc(unitName(w))})<input type="number" min="1" max="${w.qty}" step="1" value="${w.qty}" data-qty="${i}"></label>`;
+      const box = $(`[data-qty="${i}"]`); box.focus(); box.select(); pick(i); });
+    // a supplier named by hand has an invoice number of his own to write; one offered brings its own. What is filled in is chosen with it
+    const pick = (i) => { const b = $(`[data-pick="${i}"]`); if (!b.checked) { b.checked = true; count(); } };
+    document.querySelectorAll("[data-sup]").forEach((s) => s.addEventListener("change", () => { pick(s.dataset.sup); $(`[data-no="${s.dataset.sup}"]`).hidden = !s.value || /^o\d+$/.test(s.value); }));
+    document.querySelectorAll("[data-box]").forEach((t) => t.addEventListener("input", () => { if (t.value.trim()) pick(t.dataset.box); }));
+    act("#erPut", async () => {
+      const lines = boxes.filter((b) => b.checked).map((b) => {
+        const i = b.dataset.pick, w = D.waiting[i], v = $(`[data-sup="${i}"]`)?.value || "", o = /^o\d+$/.test(v) ? w.offers[+v.slice(1)] : null;
+        return { batch_id: w.batch_id, qty_base: $(`[data-qty="${i}"]`) ? Number($(`[data-qty="${i}"]`).value) : w.qty, line_id: w.line_id, box_batch: $(`[data-box="${i}"]`).value,
+          ...(w.line_id ? {} : o ? { supplier_id: o.supplier_id, invoice_no: o.invoice_no, invoice_date: o.invoice_date, source: "archive" } : { supplier_id: v || null, invoice_no: $(`[data-no="${i}"]`).value || null }) };
+      });
+      const r = await post("/api/expired-returns", { lines });
+      toast(`✓ سُجّل ${r.rows.length} في سجل المنتهي`); await load();
+    });
+    act("[data-out]", async (b) => { if (!confirmInline(b)) return; await post(`/api/expired-returns/${b.dataset.out}/undo`); await load(); });
+    act("[data-ask]", async (b) => {
+      const r = await post("/api/expired-requests", { supplier_id: b.dataset.ask, rows: D.register.filter((x) => x.supplier_id === b.dataset.ask).map((x) => x.id) });
+      toast(`✓ طلب رقم ${r.request_no}`); await load(); printInFrame(`/expired-request/${encodeURIComponent(r.id)}`);
+    });
+    act("[data-print]", async (b) => printInFrame(`/expired-request/${encodeURIComponent(b.dataset.print)}`));
+    act("[data-late]", async (b) => printInFrame(`/expired-request/${encodeURIComponent(b.dataset.late)}?late=1`));
+    act("[data-cancel]", async (b) => { if (!confirmInline(b)) return; await post(`/api/expired-requests/${b.dataset.cancel}/cancel`); toast("أُلغي الطلب، ورجعت أصنافه إلى السجل"); await load(); });
+    act("[data-took-open]", async (b) => { const f = $(`[data-form="${b.dataset.tookOpen}"]`); f.hidden = !f.hidden; if (!f.hidden) $("[data-receipt]", f).focus(); });
+    document.querySelectorAll("[data-form]").forEach((f) => f.addEventListener("submit", (e) => { e.preventDefault(); withBusy($("[data-save]", f), async () => {
+      try {
+        const lines = [...f.querySelectorAll("[data-row]")].map((tr) => { const n = $("[data-took]", tr).value.trim(), v = $("[data-worth]", tr).value.trim();
+          return { id: tr.dataset.row, taken: n === "" ? null : Number(n) * Number(tr.dataset.pack), ...(v ? { box_value: exactPiasters(v) ?? v } : {}) }; });
+        const r = await post(`/api/expired-requests/${f.dataset.form}/received`, { received_on: dmySent($("[data-day]", f)), receipt_no: $("[data-receipt]", f).value, lines });
+        toast(r.return_no ? `✓ سُجّل الاستلام: مرتجع رقم ${r.return_no}` : "✓ سُجّل: الشركة لم تستلم شيئًا"); await load();
+      } catch (er) { fail(er); }
+    }); }));
+    act("#erReg", async () => { const a = dmySent($("#erFrom")), z = dmySent($("#erTo")); printInFrame(`/expired-register?from=${encodeURIComponent(a || "")}&to=${encodeURIComponent(z || "")}`); });
+  };
+  try { await load(); } catch (er) { $("#erBody").innerHTML = ""; fail(er); }
 }
 
 async function viewReports() {
@@ -16686,7 +16844,7 @@ async function viewReports() {
       ${cutNotes.map((t) => `<p class="badge b-warn">${t}</p>`).join("")}
       <p class="muted">ابدأ ببيع الأقرب، أو أرجعه للمورد قبل انتهائه إذا كان يقبل المرتجع.</p></section>
     <section class="panel mt" id="rExpAll"><div class="row between"><h2>الصلاحية شهر بشهر (كل الرصيد)</h2>
-      <span class="row noprint">${ME.permissions.includes("inventory.expired_bulk_zero") ? `<a class="btn small secondary" href="#/expired-zero" data-exp-zero>تصفير المنتهي جماعي</a>` : ""}<button type="button" class="btn small secondary" id="rExpAllXl">⬇ استخراج ملف Excel</button>
+      <span class="row noprint">${ME.permissions.includes("purchases.read") ? `<a class="btn small secondary" href="#/expired-returns" data-exp-returns>رجوع المنتهي للشركات</a>` : ""}${ME.permissions.includes("inventory.expired_bulk_zero") ? `<a class="btn small secondary" href="#/expired-zero" data-exp-zero>تصفير المنتهي جماعي</a>` : ""}<button type="button" class="btn small secondary" id="rExpAllXl">⬇ استخراج ملف Excel</button>
         <button type="button" class="btn small secondary" id="rExpAllPv">🖨 معاينة الطباعة / PDF</button></span></div>
       <div id="rExpAllBody"><p class="muted">جارٍ التحميل…</p></div></section>`;
     mountExpiryAll().catch((err) => toast(err.message, true));

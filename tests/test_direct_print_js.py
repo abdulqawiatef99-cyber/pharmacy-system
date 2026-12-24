@@ -190,10 +190,11 @@ class TestEveryEntryPointIsWired(unittest.TestCase):
         for page in ("/receipt/", "/return-receipt/", "/shift-report/", "/supplier-return/"):
             self.assertNotRegex(JS, r'href="' + re.escape(page), page)           # no <a> to a printable page
         self.assertEqual(JS.count("window.open("), 1)                             # only the WhatsApp refill link (not a print)
-        self.assertEqual(len(re.findall(r"printInFrame\(", JS)), 5)               # definition, labels, 3 deliberate page uses
+        self.assertEqual(len(re.findall(r"printInFrame\(", JS)), 10)              # definition, labels, 3 deliberate page uses, 5 of the expired returns' A4 papers
         uses = [m.group(0) for m in re.finditer(r"[^\n]*printInFrame\([^\n]*", JS)]
         self.assertEqual(sum("labels?items" in u for u in uses), 1)               # labels are outside this change
         self.assertEqual(sum("printInFrame(pageUrl)" in u for u in uses), 3)      # on purpose (printDoc, offer) / by the dialog button
+        self.assertEqual(sum(bool(re.search(r"printInFrame\(`/(expired-request/|expired-register\?|early-request\?)", u)) for u in uses), 5)      # letters on A4 (decision 715): no receipt printer draws them
         # owner 20/12/2026: the short hand-over slip is no longer a page at all — it prints on the receipt printer
         # like the other papers (the page drew «؟» through the printer's own driver), so nothing opens it directly
         self.assertEqual(sum("shift-slip" in u for u in uses), 0)
