@@ -3,6 +3,7 @@
 A name the pharmacy has not («voltaren») sold the nearest spray; «… 1» with the 1 g finished sold the syrup of 120; a customer's name typed after
 «توصيل للمنزل» went to the items' search and put a medicine on the bill; and Enter pressed twice, or held, while the answer was on its way
 added a box for each press. Every name here is invented."""
+import unittest
 from datetime import timedelta
 from decimal import Decimal
 
@@ -23,34 +24,42 @@ SHELF = (("Zentrovex 20mg 20 tab", "زنتروفكس 20 مجم", 2, 40), ("Corva
          ("Paramolin 1 g 15 tab", "بارامولين 1 جم", 1, 0), ("Valsamin 80 mg", "فالسامين", 1, 0))
 
 
-class TestWhatIsNamed(APICase):
-    """The rule by itself: each word begins a word of the name, a number is that whole number; what a code brought is no guess."""
+class TestWhatIsNamed(unittest.TestCase):
+    """The rule by itself: 0 is a guess, and of two that are named the one named better has the higher rank."""
 
     def rank(self, query, name, *, ar=None, hint=None, **more):
         return Typed(query, hint).rank({"id": "00000000-0000-0000-0000-" + LABEL, "name_en": name, "name_ar": ar, **more})
 
-    def test_words_and_numbers(self):
-        for query, name, want in (
-                ("corvanol", "Corvanol 5mg", 2), ("5 cor", "Corvanol 5mg", 1), ("cor ٥", "Corvanol 5mg", 2), ("vanol", "Corvanol 5mg", 0),
-                ("corvanol 1", "Corvanol 10mg", 0), ("corvanol 2", "Corvanol 2.5mg", 0), ("corvanol 5", "Corvanol 2.5mg", 0), ("corvanol 2,5", "Corvanol 2.5mg", 2),
-                ("alzolin .5", "Alzolin 0.5 mg", 2), ("alzolin .5", "Alzolin 0.25 mg", 0), ("alzolin .5", "Alzolin 5 mg", 0),
-                ("vitamol b1", "Vitamol B12 1000 mcg", 0), ("vitamol b12", "Vitamol B12 1000 mcg", 2), ("cor%nol", "Corvanol 5mg", 2),
-                ("valsamin", "Co-Valsamin 80/12.5", 1), ("valsamin 12.5", "Co-Valsamin 80/12.5", 1), ("valsamin", "Valsamin 80", 2), ("%", "Corvanol", 0)):
+    def test_each_word_begins_a_word_and_a_number_is_the_strength(self):
+        for query, name, named in (
+                ("corvanol", "Corvanol 5mg", True), ("5 cor", "Corvanol 5mg", True), ("cor ٥", "Corvanol 5mg", True), ("vanol", "Corvanol 5mg", False),
+                ("corvanol 1", "Corvanol 10mg", False), ("corvanol 2", "Corvanol 2.5mg", False), ("corvanol 5", "Corvanol 2.5mg", False), ("corvanol 2,5", "Corvanol 2.5mg", True),
+                ("corvanol 20", "Corvanol 50mg 20 cap", False), ("corvanol 50 20", "Corvanol 50mg 20 cap", True), ("paramolin 5", "Paramolin 120 mg/5 ml", False),
+                ("paramolin 120/5", "Paramolin 120 mg/5 ml", True), ("valsamin 12.5", "Co-Valsamin 80/12.5", True), ("alzolin .5", "Alzolin 0.5 mg", True),
+                ("alzolin .5", "Alzolin 0.25 mg", False), ("alzolin .5", "Alzolin 5 mg", False), ("vitamol b1", "Vitamol B12 1000 mcg", False),
+                ("vitamol b12", "Vitamol B12 1000 mcg", True), ("cor%nol", "Corvanol 5mg", True), ("%", "Corvanol", False)):
             with self.subTest(query=query, name=name):
-                self.assertEqual(self.rank(query, name), want)
+                self.assertEqual(self.rank(query, name) > 0, named)
+
+    def test_the_better_named_of_two(self):
+        for query, better, other in (("valsamin", "Valsamin 80", "Co-Valsamin 80/12.5"), ("corbac", "Corbac 5mg", "Corbacmol 5mg"), ("corbac 120", "Corbac 120 mg/5 ml", "Corbacmol 120 mg/5 ml"),
+                                     ("cor 5", "Cor 5mg", "Corvanol 5mg"), ("corvanol 20", "Corvanol 20mg 30 tab", "Corvanol 50mg 20 tab")):
+            with self.subTest(query=query):
+                self.assertGreater(self.rank(query, better), self.rank(query, other))
+        self.assertEqual(self.rank("corb", "Corbac 5mg"), self.rank("corb", "Corbacmol 5mg"))              # still being typed: the list's own order
 
     def test_the_other_keyboard_and_the_near_names(self):
-        self.assertEqual(self.rank(";,vthk,g", "Corvanol", ar="كورفانول", hint={"kind": "layout", "query": "كورفانول"}), 2)
+        self.assertGreater(self.rank(";,vthk,g", "Corvanol", ar="كورفانول", hint={"kind": "layout", "query": "كورفانول"}), 0)
         self.assertEqual(self.rank("هدى", "Insulomar 100iu", hint={"kind": "layout", "query": "i]n"}), 0)        # ] is a letter lost: no name was typed there
         for hint in ({"kind": "spelling"}, {"kind": "fuzzy"}, {"kind": "layout", "query": "corvanol", "guess": True}):
             self.assertEqual(self.rank("corvanol", "Corvanol 5mg", hint=hint), 0)
         self.assertEqual(self.rank("corvanol", "Corvanol 5mg", match="spelling"), 0)
-        self.assertEqual([self.rank(q, "Corvanol 5mg", hint={"kind": "section", "section": "x"}) for q in ("#قلب", "#قلب cor")], [0, 2])
+        self.assertEqual([self.rank(q, "Corvanol 5mg", hint={"kind": "section", "section": "x"}) > 0 for q in ("#قلب", "#قلب cor")], [False, True])
 
     def test_a_code_a_barcode_and_a_label_are_no_guess(self):
         for query, more in (("e3796", {"code": "E3796"}), ("3796", {"code": "E3796"}), ("a5", {"code": "A5"}), ("6221234567897", {}), (LABEL, {})):
             with self.subTest(query=query):
-                self.assertEqual(self.rank(query, "Extra5 tab a5e", **more), 1)
+                self.assertGreater(self.rank(query, "Extra5 tab a5e", **more), 0)
 
 
 class Shelf(APICase):
@@ -84,6 +93,18 @@ class TestTheAnswers(Shelf):
         self.assertEqual(self.find("valsamin"), ("Valsamin 80 mg", [("Co-Valsamin 80/12.5", False)]))
         self.assertEqual(self.find("co valsamin"), (None, [("Co-Valsamin 80/12.5", False)]))
         self.assertEqual(self.find("cetrizan"), (None, [("Levocetrizan 5mg", True)]))
+
+    def test_the_count_of_a_box_is_no_strength(self):
+        """«corvanol 20», with its 20 mg finished: never the 50 mg that holds twenty."""
+        for name, qty in (("Corvanol 20mg 14 cap", 0), ("Corvanol 50mg 20 cap", 6), ("Corvanolex 20mg 14 cap", 6)):
+            item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 3000}, force=True)
+            if qty:
+                with self.db.transaction():
+                    batch = inv.get_or_create_batch(self.db, self.ctx, item, "B1", (local_today() + timedelta(days=400)).isoformat())
+                    inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, batch_id=batch, movement_type="purchase", unit_cost=Decimal("5"))
+        gone, rows = self.find("corvanol 20")
+        self.assertEqual((gone, rows[0], ("Corvanol 50mg", True) in rows), ("Corvanol 20mg 14 cap", ("Corvanolex 20mg", False), True))
+        self.assertIsNone(self.find("corvanol")[0])                      # some of that name is there: the first of it is marked
 
     def test_a_scanned_code_is_never_a_guess(self):
         with self.db.transaction():
