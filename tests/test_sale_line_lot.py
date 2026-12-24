@@ -160,6 +160,45 @@ class TestTheChosenLot(LotCase):
         d = self.s.update_line(self.ctx, sid, d["lines"][0]["id"], lot=None)
         self.assertEqual((self.takes(d), d["lines"][0]["lot_key"]), ([[(1, 2)]], None))
 
+    def test_a_fixed_discount_bigger_than_the_box_he_moves_to_is_refused(self):
+        """Codex on 970: the choice of a cheaper box kept a discount of 110 on a line of 100, and the invoice showed zero. Stock that
+        cost nothing, so that no other guard stands in the way."""
+        with self.db.transaction():
+            self.db.execute("UPDATE item_costs SET avg_cost='0' WHERE item_id=?", (self.item,))
+        sid, d = self.sale((1, 3))
+        lid = d["lines"][0]["id"]
+        self.s.update_line(self.ctx, sid, lid, discount_amount=11000)
+        self.refused("discount_exceeds_value", self.s.update_line, self.ctx, sid, lid, lot=self.lot[1])
+        d = self.s.get(self.ctx, sid)
+        self.assertEqual((self.takes(d), d["total"]), ([[(3, 2)]], 1000))           # nothing changed
+        self.assertEqual(self.s.update_line(self.ctx, sid, lid, lot=self.lot[2])["total"], 0)      # 110 off a box of 110 is what he typed
+        # another line of the item, moved to a cheaper box by the choice on this one
+        sid, d = self.sale((1, 1), (1, None))
+        tied, auto = (l["id"] for l in sorted(d["lines"], key=lambda l: l["line_no"]))
+        self.s.update_line(self.ctx, sid, auto, discount_amount=10500)               # it leaves from 2028, at 110
+        for do in (lambda: self.s.update_line(self.ctx, sid, tied, lot=self.lot[3]), lambda: self.s.remove_line(self.ctx, sid, tied)):
+            self.assertIn("Three Lots", str(self.refused("discount_exceeds_value", do)))
+        self.assertEqual(self.takes(self.s.get(self.ctx, sid)), [[(1, 2)], [(2, 2)]])
+
+    def test_a_box_scanned_beside_a_discount_does_not_move_it_to_a_cheaper_one(self):
+        """Codex on 970, again: the line is automatic, and the new line takes the box it stood on."""
+        with self.db.transaction():
+            self.db.execute("UPDATE item_costs SET avg_cost='0' WHERE item_id=?", (self.item,))
+            self.db.execute("UPDATE batches SET public_price=12000 WHERE id=?", (self.lot[1],))      # the nearest is the dearest: 120, then 110
+        sid, d = self.sale((1, None))
+        lid = d["lines"][0]["id"]
+        self.s.update_line(self.ctx, sid, lid, discount_amount=11500)
+        for how in ({"lot": self.lot[1]}, {"box": {"expiry": self.days[1], "batch": "L1"}}):
+            self.refused("discount_exceeds_value", self.s.add_line, self.ctx, sid, self.item, packs=1, **how)
+        self.assertEqual(len(self.s.get(self.ctx, sid)["lines"]), 1)
+        # another till sells that very box meanwhile: the invoice is not finished at a discount cut to fit, and he may still change it
+        self.finish(self.sale((1, 1))[0])
+        d = self.s.get(self.ctx, sid)
+        self.assertEqual((self.takes(d), d["total"]), ([[(2, 2)]], 0))
+        self.refused("discount_exceeds_value", self.finish, sid)
+        self.assertEqual(self.s.add_line(self.ctx, sid, self.item, packs=1, lot=self.lot[3])["total"], 12000)      # the state is not this change's doing
+        self.assertEqual(self.s.update_line(self.ctx, sid, lid, discount_amount=1000)["total"], 10000 + 12000)
+
     def test_the_price_told_before_the_next_scan_counts_the_tied_lines_first(self):
         sid, _ = self.sale((1, 1))
         it = dict(self.db.one("SELECT * FROM items WHERE id=?", (self.item,)))

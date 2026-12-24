@@ -103,18 +103,19 @@ MOVE_MAX = 500          # items moved by one call
 def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None, *, run: str | None = None, undo: bool = False) -> int:
     """Put items in a section. Moving an item into or out of a no-return section changes
     what can be returned, so that needs the owner's permission.
-    `run`: the sitting this belongs to (suggest_sections.py): the audit row then says where each item was, so that it can go back."""
+    `run`: the sitting this belongs to (suggest_sections.py): the audit row then says where each item was, so that it can go back.
+    `undo`: back to where they were, though that section was closed before or since. A hidden item is nobody's but the owner's."""
     ctx.require("items.write")
     if not isinstance(item_ids, list) or not item_ids or len(item_ids) > MOVE_MAX:
         raise ValidationFailed("اختر الأصناف (حتى 500 مرة واحدة)")
     target = None
     if cat_id:
-        target = db.one("SELECT * FROM categories WHERE id=? AND org_id=? AND is_active=1", (cat_id, ctx.org_id))
+        target = db.one("SELECT * FROM categories WHERE id=? AND org_id=?" + ("" if undo else " AND is_active=1"), (cat_id, ctx.org_id))
         if not target:
             raise NotFound("القسم غير موجود")
-    marks = ",".join("?" * len(item_ids))
+    marks, seen = ",".join("?" * len(item_ids)), "" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"
     rows = db.all(f"SELECT i.id, i.category_id was, coalesce(c.no_return,0) nr FROM items i LEFT JOIN categories c ON c.id=i.category_id"
-                  f" WHERE i.org_id=? AND i.id IN ({marks})", (ctx.org_id, *item_ids))
+                  f" WHERE i.org_id=? AND i.id IN ({marks}){seen}", (ctx.org_id, *item_ids))
     if len(rows) != len(set(item_ids)):
         raise NotFound("يوجد صنف غير موجود")
     new_nr = target["no_return"] if target else 0

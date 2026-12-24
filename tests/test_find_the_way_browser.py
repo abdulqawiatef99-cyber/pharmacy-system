@@ -7,6 +7,8 @@ from pathlib import Path
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.clock import local_today
+from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import run_node
 from tests.test_api import APICase
@@ -55,6 +57,8 @@ const { chromium } = require('playwright');
   out.words = {};
   for (const w of JSON.parse(words)) out.words[w] = await say(p, w);
   out.short = await say(p, 'فلا');
+  p.on('pageerror', (e) => (out.errors ||= []).push(e.message));
+  await say(p, '٠١٠٠٠٠٠٠٠٠١'); out.number = await p.$$eval('#gsBox [data-g=customers] a', (a) => a.length);      // a phone number in Arabic digits: the same on both layouts
   await say(p, 'صلاحية'); await p.keyboard.press('Enter');
   await p.waitForSelector('#rExpBox h2');
   await p.waitForSelector('#rSalesBox .totals'); await p.waitForSelector('#lossBox .totals');              // the reports above it have come too, and it is still in sight
@@ -65,6 +69,13 @@ const { chromium } = require('playwright');
     await new Promise((r) => setTimeout(r, 300));
     const h = document.querySelector('#rExpBox h2').getBoundingClientRect(); return h.top > 0 && h.bottom < innerHeight;
   });
+  // a report opened by its address: the discounts of this month, and the prices of today (the line of the first screen)
+  out.period = {};
+  for (const [k, word] of [['discounts', 'خصومات'], ['prices', 'أسعار اتغيرت']]) {
+    const asked = p.waitForRequest((r) => new RegExp(`/api/reports/owner/${k}\\?`).test(r.url())); await say(p, word); await p.keyboard.press('Enter');
+    const u = new URL((await asked).url()); await p.waitForSelector(`[data-or="${k}"].on`);
+    out.period[k] = [u.searchParams.get('from'), u.searchParams.get('to'), await p.evaluate(() => document.querySelector('#orRange [data-rp].on').dataset.rp)];
+  }
   await p.click('#navMore > summary'); await p.waitForSelector('#navMore[open] .menu');
   out.owner = await menu(p);
   await p.mouse.move(out.owner.left + 40, out.owner.top + 60); await p.evaluate(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 0); });
@@ -136,6 +147,7 @@ class TestFindingTheWay(APICase):
         super().setUp()
         cat.create_item(self.db, self.ctx, {"name_en": "Zan Flash 500mg tab", "name_ar": "فلازان", "public_price": 1000})
         people.add_user(self.db, self.ctx, username="mai", full_name="مي", password=PW, role_code="assistant")
+        Sales(self.db).create_customer(self.ctx, name="عميل تجربة", phone="01000000001")
 
     def test_his_words_open_the_screen_and_the_menu_is_seen_whole(self):
         out = run_node(self, SCRIPT, OWNER_PW, PW, json.dumps(list(WORDS)))
@@ -144,9 +156,12 @@ class TestFindingTheWay(APICase):
             self.assertEqual(out["words"][word][0][0], where, (word, out["words"][word]))
         self.assertEqual(out["words"]["تحديث"][0][1], "البرنامج والنسخ الاحتياطي تحديث البرنامج")      # his word stands beside the name
         self.assertEqual(out["words"]["الدرج"], [["#/shift", "الشيفت والخزينة"]])      # an old name leads there and is not shown
+        self.assertEqual((out["number"], out.get("errors")), (1, None))        # Codex on 978: it asked itself again without end, and no customer was looked for
         self.assertEqual(out["short"], [])                              # three letters of a longer word are a medicine, not the flash disk
         self.assertEqual(out["expiry"][:2], ["#/reports/expiry", True], out["expiry"])     # the list itself, not the top of the page
         self.assertTrue(out["late"])
+        today = local_today()
+        self.assertEqual(out["period"], {"discounts": [today.replace(day=1).isoformat(), today.isoformat(), "month"], "prices": [today.isoformat(), today.isoformat(), "today"]})
 
         owner = out["owner"]
         self.assertEqual([n for n, _ in owner["groups"]], ["البيع", "الفلوس", "البضاعة", "الموردين", "الموظفين", "البرنامج"])

@@ -2625,7 +2625,7 @@ const gsSaid = (k, n) => {
   const said = (words) => (words || []).find((w) => { const t = gsBare(w); return `${t} `.includes(`${n} `) || (n.length > 4 && t.includes(n)); });
   return said(SCREEN_WORDS[k]) ?? (said(SCREEN_OLD[k]) ? "" : null);
 };
-function gsScreens(q, typed = q) {
+function gsScreens(q, again = false) {
   const n = gsNorm(q), bare = gsBare(q);
   if (!n || !ME) return [];
   const mine = Object.keys(SCREENS).filter((k) => canScreen(k) && !document.querySelector(`#topbar a[data-nav="${k}"][hidden]`));
@@ -2635,8 +2635,8 @@ function gsScreens(q, typed = q) {
   const places = SCREEN_PLACES().filter(([, , , right]) => ME.permissions.includes(right)).flatMap(([k, href, label]) => { const w = gsSaid(k, bare); return w != null ? [row(href, label, w)] : []; });
   const called = mine.filter((k) => !named.some((x) => x.href === `#/${k}`)).flatMap((k) => { const w = gsSaid(k, bare); return w != null ? [row(k, SCREENS[k][0], w)] : []; });
   const found = [...named, ...places, ...called].slice(0, 6);
-  // the keyboard left on the other language: the same keys are asked once more
-  return found.length || typed !== q || n.length < 3 ? found : gsScreens(spOtherLayout(q), q);
+  // the keyboard left on the other language: the same keys are asked once more, and once only (a number is the same on both)
+  return found.length || again || n.length < 3 ? found : gsScreens(spOtherLayout(q), true);
 }
 function gsRows(g, rows) {
   const st = (x) => (x === "voided" || x === "cancelled" ? "ملغاة" : x === "draft" ? "مسودة" : "");
@@ -16218,19 +16218,19 @@ function firstCards(h, diff) {
   const f = h.first, last = f.yesterday.day, name = new Intl.DateTimeFormat(LOC(), { timeZone: "UTC", weekday: "long" }).format(new Date(`${last}T12:00:00Z`));
   const sold = (d) => `<span>${d.n} فاتورة</span>${d.profit == null ? "" : `<span><span>مجمل الربح</span> ${peek(money(d.profit))}</span>${d.no_cost ? `<span class="t-low">⚠ ${d.no_cost} سطر بيع بدون تكلفة</span>` : ""}`}`;
   const odd = f.yesterday.closings.filter((c) => !drawerFits(c.difference));
-  const left = f.drawers.some((d) => isoDay(new Date(d.opened_at)) <= last);
+  const left = f.drawers.filter((d) => isoDay(new Date(d.opened_at)) <= last), many = f.drawers.length > 1;      // said beside the others that were closed: a drawer nobody counted
   const closed = odd.length ? odd.map((c) => `<span class="${c.difference < 0 ? "t-bad" : "t-low"}">${c.difference < 0 ? "✕ عجز" : "⚠ زيادة"} <bdi>${money(Math.abs(c.difference))}</bdi> · <bdi>${esc(c.by || c.register)}</bdi></span>`).join("")
-    : f.yesterday.closings.length ? `<span class="t-good">✓ الخزينة مطابقة</span>` : left ? `<span class="t-low">⚠ الشيفت لم يُغلق بعد</span>` : "";
+    : f.yesterday.closings.length && !left.length ? `<span class="t-good">✓ الخزينة مطابقة</span>` : "";
+  const open = left.map((d) => `<span class="t-low"><span>⚠ الشيفت لم يُغلق بعد</span>${many || f.yesterday.closings.length ? ` · <bdi>${esc(d.register)}</bdi>` : ""}</span>`).join("");
   const since = (d) => (isoDay(new Date(d.opened_at)) === f.today.day ? hhmm(d.opened_at) : stamp(d.opened_at));
   const who = (d) => `<span><bdi>${esc(d.who || "")}</bdi>${d.who ? " · " : ""}<span>من</span> <bdi>${esc(since(d))}</bdi></span>`;
-  const many = f.drawers.length > 1;
   return `<section class="totals glance" aria-label="اليوم والخزينة وأمس">
     <div><a href="#/day-review">اليوم لحد <bdi>${esc(hhmm(new Date().toISOString()))}</bdi></a><b>${money(f.today.net)}</b>${sold(f.today)}
       ${diff == null ? "" : `<span>${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن نفس الوقت من الأسبوع الماضي</span>`}</div>
     <div><a href="#/shift">الخزينة الآن</a>${f.drawers.length ? `<b>${peek(money(f.drawers.reduce((t, d) => t + d.cash, 0)))}</b>
       ${f.drawers.map((d) => (many ? `<span>${esc(d.register)}: ${peek(money(d.cash))}</span>` : "") + who(d)).join("")}` : `<b class="words">الشيفت مغلق</b>`}
       ${f.courier.n ? `<span class="t-low">مع المندوب <bdi>${money(f.courier.amount)}</bdi></span>` : ""}</div>
-    <div><a href="#/day-review/${last}">أمس (<span>${esc(name)}</span>)</a><b>${money(f.yesterday.net)}</b>${sold(f.yesterday)}${closed}</div>
+    <div><a href="#/day-review/${last}">أمس (<span>${esc(name)}</span>)</a><b>${money(f.yesterday.net)}</b>${sold(f.yesterday)}${closed}${open}</div>
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
@@ -16243,7 +16243,8 @@ async function viewHome() {
     catch (err) { toast(err.message, true); }
   }), 0);
   const can = (p) => ME.permissions.includes(p);
-  const diff = h.sales && h.sales_week_ago ? Math.round((h.sales.total - h.sales_week_ago) / h.sales_week_ago * 100) : null;
+  const [now, then] = h.first ? [h.first.today.net, h.first.week_ago] : [h.sales?.total, h.sales_week_ago];        // the figure on the screen beside its own like of last week
+  const diff = h.sales && then > 0 ? Math.round((now - then) / then * 100) : null;
   setTimeout(() => $("#homeResOk")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
     try { await api("/api/backup/restore-result", { method: "POST", body: { dismiss: "result" } }); viewHome(); }
@@ -16914,8 +16915,11 @@ async function viewExpiredReturns() {
     });
     act("[data-out]", async (b) => { if (!confirmInline(b)) return; await post(`/api/expired-returns/${b.dataset.out}/undo`); await load(); });
     act("[data-ask]", async (b) => {
-      const r = await post("/api/expired-requests", { supplier_id: b.dataset.ask, rows: D.register.filter((x) => x.supplier_id === b.dataset.ask).map((x) => x.id) });
-      toast(`✓ طلب رقم ${r.request_no}`); await load(); printInFrame(`/expired-request/${encodeURIComponent(r.id)}`);
+      // a request is received as one return, so it is as long as one: what is over stays in the register, under the same button
+      const all = D.register.filter((x) => x.supplier_id === b.dataset.ask).map((x) => x.id), rows = all.slice(0, D.longest);
+      const r = await post("/api/expired-requests", { supplier_id: b.dataset.ask, rows });
+      toast(all.length > rows.length ? `✓ طلب رقم ${r.request_no} بأول ${rows.length} سطر، وباقي ${all.length - rows.length}: اضغط تاني لطلب جديد` : `✓ طلب رقم ${r.request_no}`);
+      await load(); printInFrame(`/expired-request/${encodeURIComponent(r.id)}`);
     });
     act("[data-print]", async (b) => printInFrame(`/expired-request/${encodeURIComponent(b.dataset.print)}`));
     act("[data-late]", async (b) => printInFrame(`/expired-request/${encodeURIComponent(b.dataset.late)}?late=1`));

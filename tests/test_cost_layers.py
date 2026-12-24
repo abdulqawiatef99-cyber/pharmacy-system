@@ -418,6 +418,22 @@ class TestWhatLeavesAndComesBack(Case):
         self.assertEqual((t["estimated"], t["unit_cost"]), (1, None))
         self.sound()
 
+    def test_a_line_of_two_costs_is_read_again_unit_by_unit(self):
+        """Codex on 972: a unit with no cost of its own and one of 90 on one line. Made again from the ledger, the first was given the
+        last one's cost when the two came back."""
+        y = self.item("Twocosts Tab")
+        self.buy(y, 1, 8000, lot="N1")
+        self.sell(y, 1)
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=y, qty_delta=1, batch_id=self.lot(y, "N1"), movement_type="opening")
+        self.buy(y, 1, 9000, lot="N1")
+        self.buy(y, 1, 8000, lot="N2", expiry=FAR + timedelta(days=400))
+        sale = self.sell(y, 2)
+        self.assertEqual(self.costs(sale), [(1, "85.000000"), (1, "90.000000")])
+        self.sound()
+        self.s.return_items(self.ctx, sale["id"], {sale["lines"][0]["id"]: 2}, refund_method="cash", reason="رجع علبتين")
+        self.sound()
+
     def test_the_hospitals_goods_stay_out(self):
         with self.db.transaction():
             b = inv.get_or_create_batch(self.db, self.ctx, self.x, "HK-1", FAR.isoformat(), owner="hospital")

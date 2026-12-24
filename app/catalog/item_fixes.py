@@ -379,9 +379,10 @@ def undo_spaces(db: Database, ctx: Context, run) -> dict:
     for r in db.all("SELECT before_json, after_json FROM audit_log WHERE org_id=? AND action=? AND json_extract(after_json,'$.run')=?", (ctx.org_id, _SPACES, run)):
         was |= {i: (ar, en) for i, ar, en in json.loads(r["before_json"])["names"]}
         now |= {i: (ar, en) for i, ar, en in json.loads(r["after_json"])["names"]}
+    hide = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"          # an item he may not see is neither written nor counted
     with db.transaction():
-        rows = [(r, *was[r["id"]]) for r in db.all(f"SELECT {_NAMES} FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, json.dumps(list(was))))
-                if (r["name_ar"], r["name_en"]) == now[r["id"]]]
+        here = db.all(f"SELECT {_NAMES} FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?)){hide}", (ctx.org_id, json.dumps(list(was))))
+        rows = [(r, *was[r["id"]]) for r in here if (r["name_ar"], r["name_en"]) == now[r["id"]]]
         n = _write_names(db, ctx, rows, {"run": run, "undo": True})
     matching.invalidate(ctx.org_id)
-    return {"back": n, "kept": len(was) - n}
+    return {"back": n, "kept": len(here) - n}

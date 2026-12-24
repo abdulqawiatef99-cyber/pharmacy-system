@@ -1829,6 +1829,10 @@ MESSAGES.update({
         "ar": "الخصم {discount} ج أكبر من قيمة الصنف {gross} ج: قلّل الخصم الأول ثم أعد المحاولة",
         "en": "The discount {discount} EGP is bigger than the item value {gross} EGP: lower the discount first, then try again",
     },
+    "sale.discount_past_line": {
+        "ar": "«{name}»: الخصم المكتوب عليه {discount} ج أصبح أكبر من قيمته {gross} ج: عدّل خصمه الأول ثم أعد المحاولة",
+        "en": "“{name}”: the discount written on it, {discount} EGP, is now bigger than its value, {gross} EGP: change its discount first, then try again",
+    },
     "sale.invoice_discount_exceeds": {
         "ar": "خصم الفاتورة {discount} ج أكبر من قيمتها {left} ج: قلّل الخصم الأول ثم أعد المحاولة",
         "en": "The invoice discount {discount} EGP is bigger than what is left {left} EGP: lower the discount first, then try again",
@@ -2582,6 +2586,10 @@ MESSAGES.update({
     "returns.bonus_value_needed": {
         "ar": "«{name}»: اشتريته ومعه بونص؛ اكتب قيمة العلبة كما في إيصال المورد (صفر لو لم يحسبها)",
         "en": "“{name}” came with a bonus: write the value of a box as on the supplier's receipt (zero if he counted none)",
+    },
+    "returns.named_line_short": {
+        "ar": "«{name}»: الباقي في الرصيد مما سُجّل {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
+        "en": "“{name}”: only {left} units of what was registered are still in stock and {qty} are asked for: the stock went down since. Cancel the request and correct the register first",
     },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",

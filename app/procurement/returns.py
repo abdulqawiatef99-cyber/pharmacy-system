@@ -40,13 +40,14 @@ def _pack_size(db: Database, ctx: Context, item_id: str) -> int:
     return max(1, int((r["pack_size"] if r else None) or 1))
 
 
-def _unit_cost(db: Database, ctx: Context, item_id: str, batch_id: str | None, supplier_id: str | None) -> Decimal | None:
+def _unit_cost(db: Database, ctx: Context, item_id: str, batch_id: str | None, supplier_id: str | None, *, no_invoice: bool = False) -> Decimal | None:
     """Piasters per base unit, exact (not rounded): what THIS supplier was paid for the lot on its last standing
     invoice. A lot can come from two suppliers at two prices, and the latest price of the lot from anyone
     credited supplier A with supplier B's price (#324 S30). When this supplier never invoiced the lot (opening
     stock, another supplier's lot, no supplier chosen yet): the lowest price paid for the lot, so the proposal
-    never credits more than someone was paid. Untracked stock without such an invoice: the average cost."""
-    if supplier_id:
+    never credits more than someone was paid. Untracked stock without such an invoice: the average cost.
+    `no_invoice`: of the units of the lot that no invoice of this program brought, their own price alone."""
+    if supplier_id and not no_invoice:
         r = db.one("SELECT m.unit_cost FROM stock_movements m JOIN purchase_invoices pi ON pi.id=m.ref_id AND pi.org_id=m.org_id"
                    " WHERE m.org_id=? AND m.branch_id=? AND m.item_id=? AND m.batch_id IS ? AND m.movement_type='purchase'"
                    " AND m.ref_type='purchase_invoice' AND m.unit_cost IS NOT NULL AND pi.supplier_id=? AND pi.status='approved'"
@@ -58,7 +59,7 @@ def _unit_cost(db: Database, ctx: Context, item_id: str, batch_id: str | None, s
             "SELECT m.unit_cost FROM stock_movements m LEFT JOIN purchase_invoices pi ON m.ref_type='purchase_invoice'"
             " AND pi.id=m.ref_id AND pi.org_id=m.org_id WHERE m.org_id=? AND m.branch_id=? AND m.item_id=? AND m.batch_id=?"
             " AND m.movement_type IN ('purchase','opening') AND m.unit_cost IS NOT NULL"
-            " AND coalesce(pi.status,'approved')<>'cancelled'", (ctx.org_id, ctx.branch_id, item_id, batch_id))]
+            " AND coalesce(pi.status,'approved')<>'cancelled'" + (" AND pi.id IS NULL" if no_invoice else ""), (ctx.org_id, ctx.branch_id, item_id, batch_id))]
         if paid:
             return min(paid) * 100
     c = avg_cost(db, ctx.org_id, ctx.branch_id, item_id)
@@ -165,6 +166,8 @@ def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id
 
 def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note: str | None = None, *,
            explicit_unit_values: bool = False, leftovers: bool = False) -> dict:
+    """`leftovers`: the lines come from the register of the expired. What is left of a line may go back in part, and each line says
+    where its units came from: `purchase_line_id`, or none for units that no invoice of this program brought."""
     ctx.require("purchases.approve")
     sup = db.one("SELECT id, name FROM suppliers WHERE id=? AND org_id=?", (supplier_id, ctx.org_id))
     if not sup:
@@ -227,7 +230,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 raise ValidationFailed("قيمة العلبة غير صحيحة")
             line_total = (qty // ps) * box_value
         clean.append((item_id, batch_id, qty, value, line_total, reason, packs is not None or ps > 1, (zero_why or "").strip()[:200],
-                      str(ln.get("purchase_line_id") or "") or None))
+                      str(ln.get("purchase_line_id") or "") if leftovers else None))
     rid, over_cost, for_nothing = new_id(), [], []
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
@@ -241,7 +244,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
         for at, (item_id, batch_id, qty, value, line_total, reason, by_box, zero_why, bought_on) in enumerate(clean):
-            if by_box:
+            if by_box and bought_on != "":
                 # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
                 # than were bought from them — said before the shelf, because it is the rule the screen shows.
                 # Stock no purchase invoice traces (opening balance) has nothing to count boxes against: it keeps
@@ -266,8 +269,8 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             for qty, value, tax, purchase_line_id, bonus in rows:
                 lid = new_id()
                 db.execute("INSERT INTO supplier_return_lines (id, return_id, item_id, batch_id, qty_base, unit_value,"
-                           " reason, purchase_line_id, is_bonus, tax_value) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                           (lid, rid, item_id, batch_id, qty, value, reason, purchase_line_id, bonus, tax))
+                           " reason, purchase_line_id, is_bonus, tax_value, no_invoice) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                           (lid, rid, item_id, batch_id, qty, value, reason, purchase_line_id, bonus, tax, int(bought_on == "")))
                 inv.post_movement(db, ctx, item_id=item_id, qty_delta=-qty, batch_id=batch_id,
                                   movement_type="supplier_return",
                                   unit_cost=avg_cost(db, ctx.org_id, ctx.branch_id, item_id), ref_type="supplier_return",
@@ -336,16 +339,23 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                      zero_why: str = "", for_nothing: list | None = None, leftovers: bool = False, bought_on: str | None = None) -> list[tuple]:
     """`value` is a typed figure per unit; `line_total` a typed figure for the whole line (boxes x the box value the
     screen shows, owner 15/12/2026). Neither: the line is credited at this supplier's own cost. `bought_on`: the purchase
-    line the boxes came on, when the paper names it; its units go first, and at its price."""
-    cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id)
+    line the boxes came on, when the paper names it: its units alone, at its price, and refused when it has fewer left; empty: the
+    units of the lot that no invoice of this program brought, alone, at their own cost."""
+    cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id, no_invoice=bought_on == "")
     # Some clients echo an unchanged unit suggestion. An explicit zero is a zero-credit return.
     proposed = {_half_up(cost) if cost is not None else 0, _unit_value(db, ctx, item_id, batch_id)}
     at_cost = (value is None and line_total is None) or (
         value is not None and not explicit_unit_values and cost is not None and value > 0 and value in proposed)
     want = qty * value if value is not None else line_total       # the typed credit for the line, whole piasters
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
-    if bought_on:
-        receipts = sorted(receipts, key=lambda r: r["line_id"] != bought_on)        # stable: the others stay the oldest first
+    if bought_on is not None:
+        receipts = [r for r in receipts if r["line_id"] == bought_on]
+        left = sum(r["on_shelf"] for r in receipts) if bought_on else inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id) - sum(r["on_shelf"] for r in traced)
+        traced = traced if bought_on else []
+        if qty > left:                    # a count or a write-off took them since: never another invoice's in silence
+            name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["n"]
+            raise Conflict(msg("returns.named_line_short", name=name, left=left, qty=qty), code="return_line_short",
+                           details={"item_id": item_id, "batch_id": batch_id, "left": left, "qty": qty})
     # what this supplier may take back now: the units of his receipts still ON THE SHELF (Codex audit 10/12/2026
     # P1). A receipt whose units were all sold still had «left» and the return took another supplier's units.
     available = sum(r["on_shelf"] for r in receipts)

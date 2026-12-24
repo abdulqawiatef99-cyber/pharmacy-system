@@ -2076,7 +2076,8 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
     receipt first, the way the shelf empties; `took` = those returns as (units, piasters credited for them,
     tax included). A return made from an invoice
     (part 3 item 6b) names its purchase line and is taken from that receipt first; a return by item and lot is
-    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396). If requested, record
+    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396); one that says its goods came
+    with no invoice (`no_invoice`) is taken from what no invoice brought. If requested, record
     excess credit from legacy returns that exhausted a known supplier's receipts before taking all their units.
 
     The sales part is Codex audit 10/12/2026 P1: a receipt whose units were all sold still counted as fully
@@ -2090,7 +2091,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
     for r in db.all(
             "SELECT m.rowid seq, m.id, m.qty_delta, m.movement_type, m.ref_type, m.ref_id, m.ref_line_id,"
             " pi.supplier_id bought_from, sr.supplier_id returned_to, sl.unit_value,"
-            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, pi.status invoice_status"
+            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, sl.no_invoice, pi.status invoice_status"
             " FROM stock_movements m"
             " LEFT JOIN purchase_invoices pi ON m.ref_type='purchase_invoice' AND pi.id=m.ref_id AND pi.org_id=m.org_id"
             " LEFT JOIN supplier_returns sr ON m.movement_type='supplier_return' AND sr.id=m.ref_id AND sr.org_id=m.org_id"
@@ -2116,7 +2117,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             if p:
                 p["left"] = max(p["left"] + r["qty_delta"], 0)
                 p["on_shelf"] = max(p["on_shelf"] + r["qty_delta"], 0)
-        elif r["returned_to"]:
+        elif r["returned_to"] and not r["no_invoice"]:
             n, tax = -r["qty_delta"], r["tax_value"]
             named = by_line.get(r["purchase_line_id"])
             for p in ([named] if named else []) + receipts:
@@ -2137,6 +2138,11 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             # The oldest units on the shelf are the ones that go (Codex audit 10/12/2026 P1), so `left` answers
             # «what does this receipt still own on the shelf», which is the only quantity a supplier may take back.
             gone = -r["qty_delta"]
+            for p in shelf if r["no_invoice"] else ():        # a return of goods no invoice brought names those: the invoices keep theirs
+                if not (p["ref_id"] and p["line_id"]):
+                    take = min(gone, p["on_shelf"])
+                    p["on_shelf"] -= take
+                    gone -= take
             while gone > 0 and shelf:
                 p = shelf[0]
                 if p["on_shelf"] <= 0:
