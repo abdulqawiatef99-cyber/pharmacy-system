@@ -222,6 +222,7 @@ const { chromium } = require('playwright');
   await search.fill(second);
   await search.press('Enter');
   await p.getByText('SYNTHETIC SERVICE FIXTURE', {exact:true}).first().waitFor();
+  await line.locator('.c-total').click();          // the line he presses is the one the strip under the rows speaks of (one text row for each item, 23/12/2026)
   const button = line.getByRole('button', {name:'كارت الصنف', exact:true});
   await button.focus();
   await p.keyboard.press('F3');
