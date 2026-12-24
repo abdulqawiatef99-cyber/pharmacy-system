@@ -8,6 +8,7 @@ from datetime import timedelta
 from app.finance.expenses import profit
 from app.reports import owner, service as reports
 from app.reports.day_review import day_review
+from app.reports.owner_summary import day_totals
 from app.sales.service import Sales, cancelled_later
 from app.core.clock import local_day_bounds
 from tests.helpers import OWNER_PW, needs_browser
@@ -71,6 +72,18 @@ class TestEveryPlaceSaysTheSame(Order):
                 self.assertEqual(got[:2], (net, n), (day, where))
             self.assertEqual(self.read(day)["profit"][2:], (gross, off))
             self.assertEqual(self.read(day)["sale screen"][2], gross)
+
+    def test_the_day_counts_it_among_what_was_cancelled(self):
+        """The owner follows what is cancelled: his bell's line of today and the shift's summary left out an order of yesterday."""
+        sid = self.stage()
+        self.s.void(self.ctx, sid, "العميل لغى الأوردر")
+        for day, n, total in ((YESTERDAY, 0, 0), (TODAY, 1, 21_000)):
+            t, s = day_totals(self.db, self.ctx, day), day_review(self.db, self.ctx, day.isoformat())["sales"]
+            self.assertEqual((t["voids"], t["voids_total"]), (n, total))
+            self.assertEqual((s["voided_count"], s["voided_total"]), (n, total))
+        plan = " ".join(r["detail"] for r in self.db.all("EXPLAIN QUERY PLAN SELECT count(*) n, coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=?"
+                                                         " AND status='voided' AND sale_no IS NOT NULL AND voided_at>=? AND voided_at<?", ("o", "b", "x", "y")))
+        self.assertIn("ix_sales_voided", plan)
 
     def test_the_days_add_up_to_the_two_with_no_order_in_them(self):
         sid = self.stage()
