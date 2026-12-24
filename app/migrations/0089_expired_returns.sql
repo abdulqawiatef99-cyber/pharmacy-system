@@ -1,5 +1,5 @@
 -- 0089: expired medicines go back to the supplier (request 112; decision 715 of 2026 of the Egyptian Drug Authority). Two new
--- empty tables; no old table changes and nothing is moved. Nothing writes here until the owner opens the switch.
+-- empty tables and one column; nothing is moved. Nothing writes here until the owner opens the switch.
 --
 -- A request: what one supplier was asked, on one day, to take. Its days are counted from `requested_on`.
 CREATE TABLE expired_requests (
@@ -45,5 +45,8 @@ CREATE TABLE expired_register (
     undone_by        TEXT REFERENCES users(id),
     undone_at        TEXT
 );
+-- A line of a return whose units no invoice of this program brought (the move, a count), though the lot also holds some that one
+-- did: the supplier's invoices keep theirs.
+ALTER TABLE supplier_return_lines ADD COLUMN no_invoice INTEGER NOT NULL DEFAULT 0 CHECK (no_invoice IN (0, 1));
 CREATE INDEX ix_expired_register_lot ON expired_register(org_id, branch_id, item_id, batch_id);
 CREATE INDEX ix_expired_register_request ON expired_register(request_id);
