@@ -773,26 +773,47 @@ function takeCameraCode(code, format, onCode) {
   }
   return onCode(v) ?? true;                  // what the screen answers of it (the sale: a promise of the line), or that it was taken
 }
-// On a phone a table whose buttons, boxes or marks stand outside the glass is read as cards, each cell with the name of its
-// column (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift, the quantity of a return were beside the
-// screen and nothing said so). A table that fits stays a table, and the printed paper is never touched (app.css .cards).
+// On a phone a table wider than the glass is read as cards, each cell with the name of its column. What decides stood beside
+// the screen and nothing said so (owner's tester 23/12/2026: «اعتمد» of an expense, «عجز» of a shift), and a figure cut in the
+// middle was read as another one (24/12/2026: a day's cash of 55,151.59 read as 51.59). A table that fits stays a table, and
+// the printed paper is never touched (app.css .cards).
 const PHONE = matchMedia("(max-width: 700px)");
-const OWN_PHONE_SHAPE = ".cart, .cards, .phone-rows, .perms, .prSoldT, .lines table, .cnt-list table, table table";
+const OWN_PHONE_SHAPE = ".cart, .phone-rows, .perms, .prSoldT, .lines, .lines table, .cnt-list table, table table, table:has(thead select)";
+const CARD_NAME = ["الصنف", "الاسم", "المورد", "العميل", "الموظف"];      // what the card is about: its name has a line of its own
 function tableCards() {
   if (!PHONE.matches) return;
-  const name = (cells) => { for (const td of cells) { const th = td.closest("table").tHead.rows[0].cells[td.cellIndex];
-    if (td.colSpan === 1 && td.dataset.label === undefined) { const t = (th?.textContent || "").trim(); td.dataset.label = (I18N.on && trString(t)) || t; } } };
-  for (const t of app.querySelectorAll("table.cards")) name(t.querySelectorAll("tbody td:not([data-label])"));       // rows drawn since
+  const say = (words) => { const t = (words || "").trim(); return (I18N.on && trString(t)) || t; }, names = CARD_NAME.flatMap((w) => [w, say(w)]);
   for (const t of app.querySelectorAll("table")) {
-    if (t.matches(OWN_PHONE_SHAPE) || t.tHead?.rows.length !== 1 || [...t.tHead.rows[0].cells].some((c) => c.colSpan > 1)) continue;
-    const out = [...t.querySelectorAll("tbody :is(button, .btn, input, select, .badge)")].some((el) => {
-      const r = el.getBoundingClientRect(); return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1); });
-    if (out) { t.classList.add("cards"); name(t.querySelectorAll("tbody td")); }
+    if (!t.classList.contains("cards")) {
+      const out = () => [...t.querySelectorAll("tbody :is(button, .btn, input, select, .badge)")].some((el) => {
+        const r = el.getBoundingClientRect(); return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1); });
+      if (t.matches(OWN_PHONE_SHAPE) || (t.scrollWidth <= t.clientWidth + 1 && !out())) continue;
+      t.classList.add("cards");
+    }
+    if (!t.querySelector(":is(tbody, tfoot) > tr > :not([data-label])")) continue;       // no row was drawn since
+    const heads = [];                        // the head over each column, one over two columns counted twice
+    for (const th of t.tHead?.rows[t.tHead.rows.length - 1]?.cells || []) {
+      for (let i = +(th.dataset.span || th.colSpan); i > 0; i--) heads.push(th);
+      const all = th.querySelector(":scope > input[type=checkbox][aria-label]");
+      if (all) th.dataset.label = say(all.getAttribute("aria-label"));       // «اختر الكل» stays over the cards, with its words
+    }
+    const about = heads.findIndex((th, i) => i < 3 && names.includes(th.textContent.trim()));       // after a tick or a day at most
+    for (const row of t.querySelectorAll(":scope > :is(tbody, tfoot) > tr")) {
+      let at = 0;
+      for (const cell of row.cells) {
+        const here = at, span = +(cell.dataset.span || cell.colSpan);
+        at += span;
+        if (cell.dataset.label !== undefined) continue;
+        const name = cell.scope === "row" || (row.parentElement === t.tFoot ? here === 0 : here === about && span === 1);
+        if (name) cell.classList.add("card-name"); else if (cell.textContent.trim().length > 40) cell.classList.add("card-wide");
+        cell.dataset.label = name || span > 1 ? "" : say(heads[here]?.textContent.replace(/[▲▼]/g, ""));
+      }
+    }
   }
 }
 let cardsWait = 0;
 const cardsSoon = () => { if (PHONE.matches && !cardsWait) cardsWait = requestAnimationFrame(() => { cardsWait = 0; tableCards(); }); };
-new MutationObserver(cardsSoon).observe(app, { childList: true, subtree: true });
+new MutationObserver(cardsSoon).observe(app, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });      // a part that opens is looked at then
 PHONE.addEventListener("change", cardsSoon);
 const hintHtml = (h) => (!h ? "" : h.kind === "section"
   ? `<p class="badge b-info search-hint">القسم: <bdi>${esc(h.section)}</bdi></p>`
@@ -3843,6 +3864,15 @@ function bindQuickAdd() {
   });
   price.addEventListener("input", warnPrice);
   let timer, seq = 0, res = [], resultsFor = "", newFrom = null;
+  // the answer Enter takes, marked ↵ as on the sale screen; ↑ and ↓ take it further, and none is marked among guesses. The arrows did nothing
+  // here: «ايبوب» ↓ Enter sold the 600 at the sale and wrote the 400 in the purchase (24/12/2026)
+  let at = -1;
+  const mark = (reveal = false) => $("#qaRes").querySelectorAll("[data-qa]").forEach((b, i) => {
+    b.parentElement.classList.toggle("on", i === at);
+    $(".enter", b)?.remove();
+    if (i === at) b.insertAdjacentHTML("beforeend", `<span class="enter"> ↵</span>`);
+    if (reveal && i === at) b.parentElement.scrollIntoView({ block: "nearest" });
+  });
   const resultLabel = (r) => `${r.code ? codeHtml(r) + " " : ""}${itemHtml(r)} <span class="muted">${esc(r.strength_norm || "")} · ${money(r.public_price)} ج</span>`;
   const current = onThisScreen();
   const search = async (v, select, scan) => {
@@ -3853,6 +3883,8 @@ function bindQuickAdd() {
     if (request !== seq || !q.isConnected || v !== q.value.trim()) return;
     res = found.items;
     resultsFor = scan ? "" : v;
+    // one he named, never a guess (item.guess, app/sales/named.py): «voltaren» wrote another spray in the invoice
+    at = scan || /^\d+$/.test(v) ? -1 : res.findIndex((r) => !r.guess);
     const code = found.hint?.kind === "gs1" ? found.hint : null;
     const pickResult = (it) => {
       pick(it);
@@ -3873,13 +3905,14 @@ function bindQuickAdd() {
     } else if (res.length === 1 && (/^\d{6,}$/.test(v) || (/^\d{3,5}$/.test(v) && res[0].code === v))) {
       pick(res[0]);
       return;
-    } else if (select && res.length && !/^\d+$/.test(v)) {
-      pick(res[0]);
+    } else if (select && at >= 0 && res.filter((r) => !r.guess).length === 1) {      // of several he sees them first, as at the sale
+      pick(res[at]);
       return;
     }
-    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.map((r, i) => `<span class="row nowrap"><button type="button"
+    $("#qaRes").innerHTML = (code ? "" : hintHtml(found.hint)) + (res.length && res.every((r) => r.guess) ? '<p class="muted">اختر الصنف بالسهم ↓ أو بالماوس</p>' : "") + (res.map((r, i) => `<span class="row nowrap"><button type="button"
       class="btn small secondary" data-qa="${i}">${resultLabel(r)}</button>${invoiceCardButton("data-qa-card", i, purchaseCardKey())}${labelBtn(r.id)}</span>`).join("") || '<p class="muted">لا توجد نتائج</p>') + newItemButton();
     $("#qaRes").querySelectorAll("[data-qa]").forEach((b) => b.addEventListener("click", () => pickResult(res[+b.dataset.qa])));
+    mark();
   };
   const runSearch = (select, scan = false) => search(q.value.trim(), select, scan)
     .catch((err) => { if (current()) toast(err.message, true); });
@@ -3924,13 +3957,18 @@ function bindQuickAdd() {
     runSearch(true, true);
   });
   q.addEventListener("keydown", (e) => {
+    const v = q.value.trim(), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && !item && res.length && $("[data-qa]", $("#qaRes"))) {
+      e.preventDefault();
+      if (resultsFor === v) { at = Math.min(res.length - 1, Math.max(0, at + step)); mark(true); }      // never an answer to other words
+      return;
+    }
     if (e.key !== "Enter") return;
     e.preventDefault();
     if (item) { entryFields()[0]?.focus(); return; }
     clearTimeout(timer);
-    const v = q.value.trim();
-    if (resultsFor === v && res.length && !/^\d+$/.test(v)) pick(res[0]);
-    else runSearch(true);
+    if (resultsFor !== v || !res.length || /^\d+$/.test(v) && at < 0) runSearch(true);
+    else if (at >= 0) pick(res[at]);
   });
   const openCard = (trigger) => {
     clearTimeout(timer); seq++;
@@ -4192,10 +4230,10 @@ function renderLine(l) {
       <div class="muted small" data-line-item-info>${esc(purchaseItemInfo(l.item))}</div>`;
   } else {
     const c = l.candidates || [];
-    match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" ${draft ? "" : "disabled"}>
+    match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" aria-label="الصنف الصحيح" ${draft ? "" : "disabled"}>
       <option value="">— اختر الصنف الصحيح —</option>
-      ${c.map((x) => `<option value="${esc(x.item_id)}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%)</option>`).join("")}
-    </select>` : `<span class="badge b-err">غير موجود</span>`}
+      ${c.map((x) => `<option value="${esc(x.item_id)}" data-near="${x.score}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%${x.reasons?.[0] === "barcode" ? "، بالباركود" : ""})</option>`).join("")}
+    </select>${draft ? ` <button type="button" class="btn small" data-link="${esc(l.id)}" ${c.some((x) => x.item_id === l.item_id) ? "" : "disabled"}>✓ هو ده</button>` : ""}` : `<span class="badge b-err">غير موجود</span>`}
     </div>`;
   }
   const warning = draft ? purchasePriceWarning(l.item?.public_price, moneyInput(l.public_price)) : "";
@@ -4719,9 +4757,29 @@ app.addEventListener("change", async (e) => {
       : f === "invoice_date" ? dmySent(t)                       // its own ISO, or the text so the server answers him
         : f === "pay_amount" ? (t.value.trim() === "" ? null : exactPiasters(t.value) ?? t.value) : (t.value || null);
     await save(base, { changes: { [f]: v } });
-  } else if (t.dataset.pick && t.value) {
-    await save(`${base}/lines/${t.dataset.pick}`, { changes: { item_id: t.value } });
+  } else if (t.dataset.pick) {
+    const go = $(`[data-link="${t.dataset.pick}"]`);
+    if (go) { go.disabled = !t.value; if (go.dataset.armed) confirmInline(go); }
   }
+});
+
+// The item of a line read from a supplier's file is linked by «✓ هو ده» (or Enter in the list), and by nothing else. The list itself linked: the
+// right guess could not be taken from it, for choosing it again changes nothing, and one ↓ linked the medicine under it, for good (24/12/2026)
+async function linkGuess(go) {
+  const pick = $(`[data-pick="${go.dataset.link}"]`), chosen = pick?.selectedOptions[0], row = go.closest("tr").rowIndex;
+  if (!CUR || !pick.value || go.disabled || PG_SAVING) return;
+  if (+chosen.dataset.near < 0.8 && !confirmInline(go)) {
+    toast(`الصنف ده شبه الاسم المكتوب ${Math.round(chosen.dataset.near * 100)}% بس. لو هو نفس الصنف اضغط تاني، والبرنامج هيفتكره للمورد`, "warn");
+    return;
+  }
+  if (await save(`/api/purchases/${CUR.invoice.id}/lines/${go.dataset.link}`, { changes: { item_id: pick.value } }))
+    [...app.querySelectorAll("[data-link]")].find((b) => b.closest("tr").rowIndex > row && !b.disabled)?.focus();      // the next guess waits for the same press
+}
+app.addEventListener("click", (e) => { const go = e.target.closest?.("[data-link]"); if (go) linkGuess(go); });
+app.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !e.target.matches?.("select[data-pick]")) return;
+  e.preventDefault();
+  $(`[data-link="${e.target.dataset.pick}"]`)?.click();
 });
 
 // «ضريبة الأصناف» (design ب.3, owner 09/12/2026): each line's tax at ITS item's rate over the whole line's net,
@@ -6440,6 +6498,9 @@ async function viewCountSession(id, knownPage = null) {
   // from: the same screen is drawn again from that answer, never «حالة الجرد غير معروفة» with a list under it
   let firstPage = knownPage, readError = null;
   if (!firstPage) {
+    // what stands on the glass until this page answers is another screen's: a code scanned in the box of the count he left drew its item here, and the
+    // quantity was written in that count (QUALITY, 24/12/2026: a phone's late answers). It takes nothing more, and he sees it
+    for (const el of app.querySelectorAll("button, input, select, textarea")) el.disabled = true;
     try { firstPage = await api(`/api/counts/${id}/items?offset=0&limit=${COUNT_PAGE}`); }
     catch (err) { readError = err; }
     if (!current()) return;
@@ -6512,6 +6573,7 @@ async function viewCountSession(id, knownPage = null) {
     $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
   };
   const chooseItem = (it) => {
+    if (!current()) return;                  // asked for on the count he left
     // review P2-3: no form on a closed count, and none while its state is unknown
     if (!entry) return toast(closed ? "الجرد مقفول: لا يوجد تسجيل فيه" : "حالة الجرد غير معروفة: اضغط «إعادة المحاولة»", true);
     foundMode = false;
@@ -6654,9 +6716,8 @@ async function viewCountSession(id, knownPage = null) {
   const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
     const qty = typedCount();
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
-    if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
-    saving = true;
-    const current = onThisScreen();       // the count in front of the cashier now: a POST answers after a move too
+    if (!current() || (saving && !recount && !confirmRepeat)) return;      // QA-29: a double click sends one entry
+    saving = true;                        // current(): this count is still the one in front of him, for a POST answers after a move too
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
@@ -6689,6 +6750,7 @@ async function viewCountSession(id, knownPage = null) {
     // a barcode (from the scanner or the camera) answers only with the item it is; a name typed by hand searches
     const scanOnly = /^\d{8,}$/.test(v) || /\(\d{2}\)/.test(v);
     const found = await findItems(v, 8, "", false, scanOnly), res = found.items;
+    if (!current()) return;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
     if (!res.length) return toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
       : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
@@ -14604,7 +14666,7 @@ async function viewSupplier(id) {
     <label class="chk"><input type="checkbox" name="chq"> بشيك</label>
     <label class="f">رقم الشيك / التحويل <input name="r" placeholder="مطلوب للشيك"></label>
     <label class="f grow">ملاحظة <input name="n"></label></div>
-    <p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
+    <p id="supPayLeft" aria-live="polite"></p><p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
   ${a.balance != null ? `<section class="panel" id="ssRep"><div class="row between"><h2>كشف حساب لفترة (للتقفيل مع المورد)</h2>${reportTools("sst")}</div>${rangeBar("ssRange", "last")}<div id="ssBox"></div></section>` : ""}
   <div class="grid2">
     <section class="panel"><h2>الفواتير</h2><table><thead><tr><th>الرقم</th><th>التاريخ</th><th>الحالة</th><th>الإجمالي</th></tr></thead><tbody>
@@ -14615,14 +14677,19 @@ async function viewSupplier(id) {
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td><td>${esc(l.by_name || "")}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا توجد حركات</td></tr>`}</tbody></table></section>` : ""}
   </div>`;
   document.querySelectorAll("[data-inv]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/purchases/${tr.dataset.inv}`; }));
-  const sp = $("#supPay");
+  const sp = $("#supPay"), owed = a.balance == null ? null : Math.max(0, a.balance);
+  // the sum with its commas and what it leaves him, said as it is typed: 50,000 for 5,000 is seen before it is recorded
+  const say = (paid, off) => { $("#supPayLeft").innerHTML = !paid ? "" : `<b>ستدفع الآن ${money(paid)} ج</b>${owed == null ? "" : ` · المستحق له ${money(owed)} ج · ${off > owed ? `الدفعة أكبر منه بـ ${money(off - owed)} ج` : `الباقي له بعد الدفعة ${money(owed - off)} ج`}`}`; };
   const hint = () => {
     const pct = sp.dm.value === "pct", a = toPiasters(sp.a.value) || 0, d = sp.d.value;
     $("#supDisc").hidden = !sp.dm.value;
     $("#supDiscL").textContent = pct ? "النسبة %" : "الخصم (ج)";
-    if (!sp.dm.value || !a || !d) { $("#supPayHint").textContent = ""; return; }
+    say(a, a);
+    $("#supPayHint").textContent = "";
+    if (!sp.dm.value || !a || !d) return;
     const disc = pct ? discountOf(a, toBp(d)) : toPiasters(d);
     const [paid, off] = pct ? [a - disc, a] : [a, a + disc];
+    say(paid, off);
     $("#supPayHint").textContent = `المدفوع: ${money(paid)} ج · الخصم: ${money(disc)} ج · يقل من حساب المورد: ${money(off)} ج`;
   };
   sp?.querySelectorAll("input, select").forEach((x) => x.addEventListener("input", hint));
@@ -14638,10 +14705,15 @@ async function viewSupplier(id) {
     // percent: the amount typed is what is cleared from the supplier's balance; the program works out the discount
     if (f.dm.value === "pct") Object.assign(body, { settle: toPiasters(f.a.value), discount_bp: toBp(f.d.value) || 0 });
     else Object.assign(body, { amount: toPiasters(f.a.value), discount: f.dm.value === "amt" ? toPiasters(f.d.value) || 0 : 0 });
-    await withBusy(f.querySelector("button:not([type=button])"), async () => {
-      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body });
+    await withBusy(f.querySelector("button:not([type=button])"), async function send(more = {}) {
+      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body: { ...body, ...more } });
         toast(r.discount ? `✓ اتدفع: ${money(r.paid)} ج · الخصم: ${money(r.discount)} ج` : "✓ تم تسجيل الدفعة"); viewSupplier(id); }
-      catch (err) { toast(err.message, true); }
+      catch (err) {
+        if (err.code !== "payment_twice") return toast(err.message, true);
+        const why = (prompt(`${err.message}:`) || "").trim();          // the same sum within a day: another payment only when he says why
+        if (!why) return toast("لم تُسجّل الدفعة مرة ثانية", true);
+        await send({ second_of: err.details.payment_id, second_why: why });
+      }
     });
   });
   if (a.balance == null) return;
@@ -16365,7 +16437,7 @@ function firstCards(h, diff) {
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
-  cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
+  supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
