@@ -1079,6 +1079,10 @@ class Sales:
             raise NotFound(msg("sale.invoice_not_found"))
         s = dict(s)
         self._may_view(ctx, s)
+        if s["status"] != "draft":               # who sold it, and at which drawer: an odd invoice begins with this question (the owner's day, 23/12/2026)
+            s["sold_by"] = (self.db.one("SELECT full_name FROM users WHERE id=?", (s["created_by"],)) or {"full_name": None})["full_name"]
+            s["sold_at"] = (self.db.one("SELECT r.name FROM cash_shifts h JOIN registers r ON r.id=h.register_id AND r.org_id=h.org_id WHERE h.id=? AND h.org_id=?",
+                                        (s.get("shift_id"), ctx.org_id)) or {"name": None})["name"]
         lines = []
         subtotal = discount = 0
         used: dict = {}

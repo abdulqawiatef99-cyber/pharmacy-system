@@ -67,6 +67,7 @@ def swap_layout(q: str) -> str | None:
 # a query meant in English but typed on the Arabic layout comes out as Arabic letters only: the keys that
 # give ك ط ج د ذ و ز ظ are punctuation in English, so a mapped query with ; ' [ ] ` , . / in it was Arabic
 _CLEAN_LATIN = re.compile(r"[a-z0-9\s%+-]+")
+_ARABIC_KEYS = re.compile(r"[;\[\]`]|,(?=[a-z;,])|(?<=[a-z;,]),(?!\s|$)", re.I)      # keys that are signs in English and letters in Arabic, where a letter would stand
 LAYOUT_MIN_KEYS = 3    # fewer letters than this are not read as English ahead of an Arabic spelling guess
 LAYOUT_GUESS_MIN = 0.6  # a guess from the other layout must be this close, as written, to a name in that script
 
@@ -290,6 +291,13 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     own = _own_label(db, ctx.org_id, q)
     if own:                                      # a label this program printed for an item with no barcode (#292)
         return {"items": [own], "hint": None}
+    arabic = next(iter(layout_variants(q)), "") if _ARABIC_KEYS.search(q) else ""
+    if len(_ARABIC.findall(arabic)) >= LAYOUT_MIN_KEYS:
+        # «;,k;,v» is «كونكور» typed with the keyboard left on English: ; and , inside a word are letters there, and no English name holds
+        # them. What was left of it («k v») found other medicines, the first of them marked for Enter (the testers' day, 23/12/2026)
+        rows = _by_name(db, ctx.org_id, arabic, limit, category)
+        if rows:
+            return {"items": rows[:limit], "hint": {"kind": "layout", "query": arabic}}
     codes = _exact_code(db, ctx.org_id, q)
     if re.fullmatch(r"[0-9]{3,5}", q) and codes and codes[0]["code"] == q:
         # Printed short codes are exact identifiers, even if another item's name contains the digits.
