@@ -305,6 +305,18 @@ class TestWhatStopsIt(Two):
         self.merge()
         self.assertEqual(mg.likely(self.db, self.ctx, self.kept)["likely"], [])
 
+    def test_the_check_of_the_data_takes_him_to_the_merge(self):
+        from app.reports.item_health import item_health
+        a, b = self.item("705", name_ar="زاندوبل 5 مجم 20 قرص", public_price=4000), self.item("706", name_ar="زاندوبل 5ملجرام 20قرص", public_price=4000)
+        rows = lambda: {r["item_id"]: (r["merge"], r["text"]) for r in item_health(self.db, self.ctx, key="duplicate_name")["rows"]}      # noqa: E731
+        said = "الاسم ده متسجل 2 مرات (705، 706) — ادمجهم أو فرّق الاسم"
+        self.assertEqual(rows(), {a: (True, said), b: (True, said)})
+        mg.set_on(self.db, self.ctx, {"on": False})
+        self.assertEqual(rows(), {a: (False, said), b: (False, said)})                     # the same words: a row he left stays left
+        mg.set_on(self.db, self.ctx, {"on": True})
+        self.merge(a, b)
+        self.assertEqual(rows(), {})
+
     def test_what_is_not_finished(self):
         with self.db.transaction():
             draft = new_id()

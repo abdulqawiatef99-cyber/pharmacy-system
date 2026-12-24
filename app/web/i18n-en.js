@@ -250,6 +250,8 @@ window.I18N_EN = {
 "الاسم العربي": "Arabic name",
 "الاسم الإنجليزي": "English name",
 "ادمجهم في صنف واحد": "Make them one item",
+"ادمجهم من بطاقته": "Merge from its card",
+"دمج صنفين في واحد بيتفتح من «المستخدمون»": "Making two items one is opened from «Users»",
 "✓ بقوا صنف واحد. «رجّع الدمج» في نفس المكان": "✓ One item now. «Take the merge back» is in the same place",
 "✓ رجعوا صنفين. 0 وحدة اتباعت بعد الدمج فضلت على الصنف ده": "✓ Two items again. 0 units sold after the merge stayed on this one",
 "⚠ رجع 0 وحدة على البطاقة القديمة من مرتجع": "⚠ 0 units came back to the old card with a return",
