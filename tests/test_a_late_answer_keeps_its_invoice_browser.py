@@ -43,6 +43,8 @@ const { chromium } = require('playwright');
   };
   const chosen = async () => { await p.fill('#posCust', 'هدى'); await p.waitForSelector('#posCustRes [data-cust]'); };
   await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
+  // the key held a moment too long: one invoice
+  const tabs = () => p.locator('[data-tab]').count(), had = await tabs(); for (let i = 0; i < 6; i += 1) await p.keyboard.down('Insert'); await p.keyboard.up('Insert'); await p.waitForTimeout(500); out.held = await tabs() - had;
   // the answer comes after the next customer's invoice is open
   await one('address', 500, async (late) => { await p.fill('[data-dl=address]', 'ش تجربة'); await late(); await p.focus('[data-dl=phone]'); });
   await one('kind', 500, async (late) => { await late(); await p.click('#posSide [data-kind=store]'); });
@@ -127,6 +129,8 @@ class TestALateAnswerKeepsItsInvoice(APICase):
                 self.assertEqual(self.on(case["second"]), (["Corvanol x1"], {}), "the next customer's")
                 self.assertEqual(case["open"], case["second"])
         self.assertEqual(sorted(out["cases"]), sorted(want))
+        with self.subTest("a held key"):
+            self.assertEqual(out["held"], 1)
         with self.subTest("two tabs"):
             self.assertEqual(out["tabs"], [True, True])
         # the lines of the invoice he was on, of the one he asked for, and what is left in the box
