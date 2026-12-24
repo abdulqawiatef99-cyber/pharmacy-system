@@ -801,6 +801,8 @@ const hintHtml = (h) => (!h ? "" : h.kind === "section"
   : h.kind === "layout"
   ? `<p class="badge b-warn search-hint">⚠ لوحة المفاتيح كانت على اللغة الأخرى — جارٍ البحث عن: <bdi>${esc(h.query)}</bdi></p>`
   : `<p class="badge b-info search-hint">ℹ لا يوجد اسم مطابق تمامًا — هذه أقرب الأصناف</p>`);
+// the answers of one press of Enter: the one item he named by itself when the others are guesses, else all of them
+const onlyNamed = (r) => { const named = r.items.filter((x) => !x.guess); return named.length === 1 && !r.hint ? named : r.items; };
 // nothing among the answers is what he named (item.guess, app/sales/named.py): Enter takes none of them, and the line says how one is taken
 const guessHtml = (h) => hintHtml(h || { kind: "spelling" }).replace("</p>", ` — <span>لبيع صنف آخر من النتائج اختره بالسهم ↓ أو بالماوس</span></p>`);
 
@@ -8977,7 +8979,7 @@ async function viewExchange() {
       if (!q || q === doing) return;
       doing = q;
       try {
-        const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : r.items;      // gone: the item he named, with nothing left to sell
+        const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
         if (add.q.value.trim() !== q) return;
         if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
         const near = !r.gone && items[0].guess;                  // nothing among them is what he named: shown, and he chooses
@@ -11381,7 +11383,9 @@ function drawPos(tabs) {
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
-    const res = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
+    // gone: the item he named, with nothing left to sell. The only one he named is the answer of his Enter, whatever guesses came with it:
+    // «corvanol 5», Enter, sold the 5 or opened a list of the 5 and the 50, by how fast he had typed
+    const res = found.gone ? [found.gone, ...found.items] : live ? found.items : onlyNamed(found);
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const hasPack = (r) => !isSuspended(r) && (r.is_service || r.available_qty >= r.pack_size);
