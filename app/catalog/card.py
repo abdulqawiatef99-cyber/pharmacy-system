@@ -9,6 +9,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..inventory.service import no_cost
 from .normalize import pack_question, valid_gtin
 from ..core.clock import local_month_sql, local_today, paper_day_sql
 
@@ -230,7 +231,7 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     if ctx.can("costs.read") and branch:
         c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                    (ctx.org_id, branch, item_id))
-        if c and c["avg_cost"] is not None and (it["public_price"] or recent_purchases):
+        if c and not no_cost(c["avg_cost"]) and (it["public_price"] or recent_purchases):
             # exact: avg_cost is decimal pounds per unit; float() and round() (half to even) moved a piaster
             pack_cost = Decimal(c["avg_cost"]) * it["pack_size"] * 100
             out["avg_cost_pack"] = int(pack_cost.quantize(Decimal("1"), ROUND_HALF_UP))

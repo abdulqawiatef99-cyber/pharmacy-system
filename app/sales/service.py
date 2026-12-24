@@ -2127,8 +2127,8 @@ class Sales:
 
         Integer piasters, the same cost the below-cost guard and the profit report use: the branch's average cost of
         the units (`item_costs.avg_cost` is EGP per base unit), the boxes' own cost once that is the way (ADR-032), or the
-        hospital lots' own cost on a hospital-store invoice. None where the cost is not known — the screen says
-        «من غير تكلفة» rather than a made-up figure."""
+        hospital lots' own cost on a hospital-store invoice. None where the cost is not known (nothing on record, or
+        0.00: `no_cost`) — the screen says so rather than a made-up figure."""
         from ..reports import cost_per_lot
         hospital = store_of(s) == "hospital"
         costs = {} if hospital else self._avg_costs(ctx, s["branch_id"], lines)
@@ -2142,19 +2142,19 @@ class Sales:
                 cost = self._hospital_cost(ctx, l.get("allocations") or [])
                 l["cost"], l["cost_unit"] = (cost_piasters(cost) if cost is not None else None), None
             elif own is not None:                # one cost for a unit is said only when every unit has the same one
-                rows = [x for _, part in own[l["id"]] for x in part]
+                rows = [(q, None if inventory.no_cost(c) else c) for _, part in own[l["id"]] for q, c in part]
                 cost, each = _piasters(layers.worth(rows)), {c for _, c in rows}
                 l["cost"] = cost_piasters(cost) if cost is not None else None
                 l["cost_unit"] = cost_piasters(Decimal(each.pop()) * 100) if cost is not None and len(each) == 1 else None
                 l["cost_lots"] = [box(q, c, a.get("pack_price"), a.get("pack_size"))
-                                  for a, part in own[l["id"]] for q, c in part if c is not None]
+                                  for a, part in own[l["id"]] for q, c in part if not inventory.no_cost(c)]
                 # beside each lot of the balance, what is on it: the lots of `get` and these are one list in one order
                 for lot, r in zip(l["item"].get("batches") or (), sellable.get(l["item_id"], ())):
                     lot["boxes"] = [box(q, c, self._pack_price(r, dict(items[l["item_id"]])), l["item"]["pack_size"])
-                                    for q, c in shelf.get((l["item_id"], r["batch_key"]), ()) if c is not None]
+                                    for q, c in shelf.get((l["item_id"], r["batch_key"]), ()) if not inventory.no_cost(c)]
             else:
                 c = costs.get(l["item_id"])
-                unit = Decimal(c) * 100 if c is not None else None
+                unit = None if inventory.no_cost(c) else Decimal(c) * 100
                 l["cost_unit"] = cost_piasters(unit) if unit is not None else None
                 l["cost"] = cost_piasters(unit * l["qty_base"]) if unit is not None else None
             l["margin"] = l["net"] - l["cost"] if l["cost"] is not None else None
@@ -2165,7 +2165,7 @@ class Sales:
         total = Decimal(0)
         for a in allocations:
             c = lot_cost(self.db, ctx.org_id, a.get("batch_id"))
-            if c is None:
+            if inventory.no_cost(c):
                 return None
             total += Decimal(c) * a["qty"] * 100
         return total if allocations else None

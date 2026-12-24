@@ -13,6 +13,7 @@ from ..core.expiry_rules import LAST_DAY
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
+from ..inventory.service import no_cost
 from ..sales.estock_returns import day_returns
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
@@ -127,7 +128,7 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
                     + _SOLD.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id, a.unit_cost, a.pack_size", p):
         d = of(r["item_id"])
         d["sold"][r["pack_size"]] = d["sold"].get(r["pack_size"], 0) + r["q"]
-        if r["unit_cost"] is None:
+        if no_cost(r["unit_cost"]):
             d["unknown"] += r["n"]
         else:
             d["costs"].append((r["unit_cost"], r["q"]))

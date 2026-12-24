@@ -15,6 +15,7 @@ from ..core.clock import paper_day_sql
 from ..core.permissions import Context
 from ..db import Database
 from ..inventory import layers
+from ..inventory.service import no_cost
 
 ITEMS = 20              # the items that change most
 ROWS = 6                # of one item's boxes: the rest are counted together
@@ -47,7 +48,7 @@ def boxes(rows, pack: int, price: int | None, origin: dict[str, dict]) -> list[d
     out: list[dict] = []
     for units, cost, basis, movement, lot_price in rows:
         o = origin.get(movement) or {}
-        cost_pack = cost * pack * 100 if cost is not None else None
+        cost_pack = None if no_cost(cost) else cost * pack * 100
         row = {"cost_pack": int(cost_pack.to_integral_value(ROUND_HALF_UP)) if cost_pack is not None else None,
                "discount_bp": discount_bp(cost_pack, o.get("public_price") or lot_price or price) if cost_pack is not None else None,
                "basis": basis, "supplier": o.get("supplier"), "day": o.get("day")}

@@ -18,6 +18,7 @@ from ..core.errors import NotFound, ValidationFailed
 from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..inventory.service import no_cost
 from .normalize import FORM_GROUP, ingredient_key, normalize_text
 from ..core.clock import local_today
 
@@ -59,7 +60,7 @@ def rank(db: Database, ctx: Context, rows: list[dict], today: date | None = None
             stock[s["item_id"]], expiry[s["item_id"]] = (s["q"] or 0) - gone[s["item_id"]], s["e"]
         for c in db.all(f"SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id IN ({marks})",
                         (ctx.org_id, ctx.branch_id, *ids)):
-            if c["avg_cost"] is not None:
+            if not no_cost(c["avg_cost"]):
                 cost[c["item_id"]] = Decimal(c["avg_cost"])
     show_stock, show_cost = ctx.can("inventory.read"), ctx.can("costs.read")
     keyed = []

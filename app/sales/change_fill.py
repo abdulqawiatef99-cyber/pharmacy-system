@@ -13,6 +13,7 @@ from ..core.errors import ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
+from ..inventory.service import no_cost
 from . import registers
 
 MIN_PRICE, MAX_PRICE = 100, 1000         # piasters: 1 to 10 EGP
@@ -73,7 +74,7 @@ def suggestions(db: Database, ctx: Context, change: int, sale_id: str | None = N
             if price is None or not MIN_PRICE <= price <= top:
                 continue
             margin = None
-            if r["avg_cost"] is not None:
+            if not no_cost(r["avg_cost"]):
                 margin = price - Decimal(r["avg_cost"]) * ps * 100
             cand.append((r, price, first["expiry_date"], margin))
         cand.sort(key=lambda x: ((x[2] or "9999-99")[:7],           # the month: within it, margin decides
