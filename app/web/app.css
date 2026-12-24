@@ -1744,6 +1744,7 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
 .glance > div:hover > a, .glance > div > a:focus-visible { text-decoration: underline; }
 .glance > div:last-child { display: block; }          /* the backup: a sentence with its link */
 .glance .peek { position: relative; z-index: 1; }
+.glance b { text-align: -webkit-match-parent; text-align: match-parent; }          /* under its name in English too */
 .totals b.words { direction: inherit; }       /* words, or a day with «ص / م» after it: read from the right, like the rest */
 .peek { font: inherit; font-size: .875rem; padding: 0 10px; min-height: 28px; border: 1px dashed var(--brand); border-radius: 8px; background: none; color: var(--brand); cursor: pointer; }
 .t-bad { color: var(--err); } .t-low { color: var(--warn); } .t-good { color: var(--ok); }
