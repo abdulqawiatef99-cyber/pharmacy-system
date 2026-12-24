@@ -1747,13 +1747,14 @@ html:has(#prStrip) { scroll-padding-block: 150px 130px; }      /* a box that Tab
   #prStrip { gap: 6px; padding-inline: 8px; }
   #prSum { flex-basis: 100%; text-align: center; }
   #app #prStrip .btn { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 4px; font-size: .8125rem; line-height: 1.25; }
-  #app .prPlan table.cards tr { grid-template-columns: 5.5em minmax(0, 1fr) auto; }
-  #app .prPlan table.cards td { order: 2; grid-column: auto; }
-  #app .prPlan table.cards td:is(:nth-child(1), :nth-child(9), :nth-child(10)) { grid-column: 1 / -1; }
-  #app .prPlan table.cards td:nth-child(n + 11):nth-child(n):nth-child(n) { order: 3; grid-column: auto; }
-  #app .prPlan table.cards td:nth-child(1) { order: 1; display: block; }
-  #app .prPlan table.cards td:is(.prNil, .prP.muted, .prFlags:empty) { display: none; }
-  #app .prPlan table.cards td:is(:nth-child(n + 9), :nth-child(1), :nth-child(2))::before { content: none; }
+  /* over the rules of every table read as cards, whichever they are (the class is said three times for that) */
+  #app .prPlan.prPlan.prPlan table.cards tr { grid-template-columns: 5.5em minmax(0, 1fr) auto; }
+  #app .prPlan.prPlan.prPlan table.cards td { order: 2; grid-column: auto; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(1) { order: 1; grid-column: 1 / -1; display: block; }
+  #app .prPlan.prPlan.prPlan table.cards td:is(:nth-child(9), :nth-child(10)) { grid-column: 1 / -1; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(n + 11) { order: 3; }
+  #app .prPlan.prPlan.prPlan table.cards td:is(.prNil, .prP.muted, .prFlags:empty) { display: none; }
+  #app .prPlan.prPlan.prPlan table.cards td:is(:nth-child(n + 9), :nth-child(1), :nth-child(2))::before { content: none; }
   .prPlan .sp { min-width: 0; flex: 1; }
 }
 
