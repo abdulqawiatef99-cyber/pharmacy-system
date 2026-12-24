@@ -283,7 +283,7 @@ def quick_items(db: Database, ctx: Context, today: date | None = None) -> dict:
     """Buttons for the cashier: items the owner pinned, then the best sellers of the last 30 days
     (by number of sales), up to QUICK_LIMIT."""
     ctx.require("sales.create")
-    from ..sales.service import local_day_bounds
+    from ..sales.service import Sales, local_day_bounds
     today = today or local_today()
     pinned = _visible(ctx, db.all(f"SELECT {_COLS} FROM items WHERE org_id=? AND status='active' AND quick_pin=1"
                                   " ORDER BY coalesce(name_en, name_ar)", (ctx.org_id,)))[:QUICK_LIMIT]
@@ -300,13 +300,10 @@ def quick_items(db: Database, ctx: Context, today: date | None = None) -> dict:
         p["pinned"] = True
     rows = pinned + top
     if rows and ctx.branch_id and ctx.can("inventory.read"):
-        ids = [r["id"] for r in rows]
-        q = {r["item_id"]: r["q"] for r in db.all(
-            f"SELECT sb.item_id, sum(sb.qty) q FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
-            f" AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'"
-            f" AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id", (ctx.org_id, ctx.branch_id, *ids))}
+        # what the sale itself can sell of it, for a press sells one: a box past its date left the button open and a balance on it
+        lots = Sales(db, today)._stock_many(ctx, ctx.branch_id, [r["id"] for r in rows])
         for r in rows:
-            r["stock_qty"] = q.get(r["id"], 0)
+            r["stock_qty"] = sum(x["qty"] for x in lots[r["id"]] if not (x["expired"] or x["recalled"]))
     # U2-34: the services (blood pressure, injection...) as their own quick group, never pushed out by best sellers
     services = _visible(ctx, db.all(f"SELECT {_COLS} FROM items WHERE org_id=? AND status='active' AND is_service=1"
                                     " ORDER BY coalesce(name_ar, name_en) LIMIT 12", (ctx.org_id,)))

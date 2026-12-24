@@ -65,4 +65,4 @@ class TestPosDeliveryWiring(__import__("unittest").TestCase):
         self.assertNotIn('document.querySelectorAll("[data-kind]").forEach', js)
         h = js[js.index('document.querySelectorAll("#posSide [data-kind]")'):][:700]
         self.assertIn("POS.kindBusy", h)
-        self.assertIn("await fillFromCustomer()", h)
+        self.assertIn("await fillFromCustomer(", h)
