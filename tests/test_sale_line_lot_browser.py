@@ -88,6 +88,11 @@ CASHIER = HEAD + r"""
   const out = { line: await lines(), help: await p.innerText('.keys') };
   await p.keyboard.press('ArrowUp'); await p.keyboard.press('Alt+ArrowDown'); await p.waitForTimeout(300);
   out.dialog = await dlg();
+  // a code that says the batch and no expiry: the box is of a recalled batch, whatever else is on the shelf
+  await p.fill('#posQ', code2); await p.keyboard.press('Enter');
+  await p.waitForFunction(() => /L2/.test(document.querySelector('#toast')?.innerText || ''));
+  out.recalled = [await p.innerText('#toast'), (await lines()).length];
+  await p.fill('#posQ', code3); await p.keyboard.press('Enter'); await total('200.00');         // the same code of another batch
   console.log(JSON.stringify(out));
 """ + TAIL
 
@@ -140,8 +145,16 @@ class TestTheLotsOnTheSaleScreen(APICase):
         sold = self.db.all("SELECT batch_id, sum(qty_base) q FROM sale_allocations GROUP BY batch_id")
         self.assertEqual({r["batch_id"]: r["q"] for r in sold}, {self.lot["L2-11000"]: 2, self.lot["L1-10000"]: 2, self.lot["L3-13000"]: 2})
 
-    def test_without_the_right_the_date_is_only_read(self):
-        out = run_node(self, CASHIER, "cashier", STAFF_PW)
+    def test_without_the_right_the_date_is_only_read_and_a_recalled_box_is_refused(self):
+        from app.db import new_id
+        self.db.conn.execute("PRAGMA foreign_keys=OFF")
+        with self.db.transaction():
+            self.db.execute("INSERT INTO recall_matches (id, org_id, notice_item_id, item_id, batch_id, match_basis, qty_in_stock, status)"
+                            " VALUES (?,?,'x',?,?,'batch_only',2,'confirmed')", (new_id(), self.ctx.org_id, self.item, self.lot["L2-11000"]))
+        self.db.conn.execute("PRAGMA foreign_keys=ON")
+        out = run_node(self, CASHIER, "cashier", STAFF_PW, *(f"https://id.example/01/06221000012345/10/{no}" for no in ("L2", "L1")))
+        self.assertEqual(out["recalled"][1], 1)                       # the line that was there, and no other
+        self.assertIn("سحب", out["recalled"][0])
         self.assertEqual([(x["button"], x["exp"]) for x in out["line"]], [(False, f"06/{YEAR + 1}")])
         self.assertIsNone(out["dialog"])
         self.assertNotIn("Alt+↓", out["help"])
