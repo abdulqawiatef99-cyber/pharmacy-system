@@ -106,6 +106,23 @@ class TestTheClaimSaysWhatIsWrong(WiringCase):
         self.assertIn("لسه ماتسجلتش", text)
         self.assertNotIn("المطالبة مسجلة", text)
 
+    def test_the_same_number_of_invoices_and_the_same_total_of_other_goods(self):
+        """The recorded invoice was cancelled and another was sold: as many invoices, and cost + half of the profit comes to the same amount, of goods that sell and cost another figure."""
+        span, d, first = self.recorded()
+        with self.db.transaction():                    # out of the month, as if it had never been of this claim
+            self.db.execute("UPDATE sales SET customer_id=NULL WHERE id=?", (d["id"],))
+        value = 2 * first - 1000
+        other = cat.create_item(self.db, self.ctx, {"name_en": "Probe Of The Same Total", "public_price": value})
+        self.stock(other, 1, "10")
+        self.sold(other, [{"method": "credit", "amount": value}])
+        again = hk.claim(self.db, self.ctx, "shibin", *span, regen=hk.issued_claims(self.db, self.ctx, "shibin")["claims"][0]["id"])
+        self.assertEqual((again["total"], again["invoices"], again["pharmacy"]["value"]), (first, 1, value))
+        out = {k: " ".join(x["text"] for x in v) for k, v in run_node(self, SCRIPT, "owner", OWNER_PW, *span, "ar").items() if k != "red"}
+        self.assertIn("لسه ماتسجلتش", out["read"])
+        self.assertNotIn("المطالبة مسجلة", out["read"])
+        self.assertIn("المطالبة مسجلة", out["recorded"])                       # «حدّث المطالبة» was pressed: now it is
+        self.assertNotIn("لسه ماتسجلتش", out["recorded"])
+
     def test_the_three_sentences_in_english(self):
         span, _, first = self.recorded()
         self.what_is_wrong()
