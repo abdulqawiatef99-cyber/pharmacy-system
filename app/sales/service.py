@@ -1360,6 +1360,8 @@ class Sales:
                     raise discount_denied(self.db, ctx, l["discount_bp"])
         if any(l["lot_key"] is not None and l["lot_by"] == ctx.user_id for l in preview["lines"]):
             ctx.require("sales.pick_lot")       # the right may have been taken away since he chose, as with a discount
+        if any(l["price_set"] is not None and l["price_by"] == ctx.user_id for l in preview["lines"]):
+            ctx.require("sales.price")          # the same of a price he typed (security review 23/12/2026)
         if preview["invoice_discount_amount"]:
             # U2-0: a line removed after the invoice discount was typed can leave it bigger than the invoice;
             # completing would swallow the items silently (independent review on U2-0)
