@@ -3,6 +3,7 @@ lot's own discount on his sale line and on the item's card once it is open. Inve
 """
 from __future__ import annotations
 
+import json
 import unittest
 from base64 import b64decode
 from dataclasses import replace
@@ -181,6 +182,18 @@ class TestThePage(Case):
         r = cost_per_lot.report(self.db, self.ctx)
         self.assertEqual(r["change"], {"day": today(), "step": -1000, "back": 1000})                  # 70.00 for 80.00, then 90.00 for 80.00
         self.assertEqual(r["shelf"]["value_layers"], 24000)                                           # what the three were bought at
+
+    def test_a_line_of_two_costs_is_no_difference_once_it_is_closed_again(self):
+        """Codex on 972: a box of 80 and one of 90 on one line, sold while the boxes' own costs were read. Closed again, the page
+        counted the two at the last one's cost."""
+        self.open_now()
+        sale = self.sell(self.x, 2)
+        self.assertEqual(self.costs(sale), [(1, "80.000000"), (1, "90.000000")])
+        with self.db.transaction():
+            self.db.execute("UPDATE org_settings SET value=? WHERE org_id=? AND key=?", (
+                json.dumps({"from": date.today().replace(day=1).isoformat(), "until": today()}), self.ctx.org_id, layers.KEY))
+        now = cost_per_lot.report(self.db, self.ctx)["months"][-1]
+        self.assertEqual((now["cost"], now["cost_layers"], now["difference"]), (17000, 17000, 0))
 
     def test_units_with_no_cost_at_all_are_told_apart(self):
         y = self.item("Nocostin Tab")

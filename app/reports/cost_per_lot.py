@@ -114,19 +114,19 @@ def report(db: Database, ctx: Context) -> dict:
     def keep():
         if lot is not None and (left := lot.open()):
             shelf.setdefault(key[0], []).append((key[1], left))
-    for r, at, made, took in layers.replay(db, ctx.org_id, ctx.branch_id):
+    for r, at, made, took, written in layers.replay(db, ctx.org_id, ctx.branch_id):
         if at is not lot:
             keep()
             lot, key = at, (r["item_id"], r["batch_key"])
         for l in made:
             l.movement = r["id"]
         if r["kind"] not in ("sale", "sale_return") or r["ref_type"] not in ("sale", "sale_void") or r["ref_id"] in voided \
-                or r["charged"] is None or any(t.cost is None for t in took):
+                or written is None or any(t.cost is None for t in took):
             continue
         n = next((n for n, (lo, hi) in enumerate(edges) if lo <= r["created_at"] < hi), None)
         if n is not None:
             own = sum((t.cost * t.qty for t in took), Decimal(0))
-            step = own + Decimal(r["charged"]) * r["qty_delta"]           # qty_delta is below zero when goods leave
+            step = own - written
             for of, k in ((moved[n], r["item_id"]), (by_sale[n], r["ref_id"])):
                 of[k] = of.get(k, Decimal(0)) + step
             if r["kind"] == "sale":
