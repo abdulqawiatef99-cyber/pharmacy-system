@@ -1041,9 +1041,8 @@ class Sales:
                     qty = quantities[i] + (add if i == target else 0)
                     if not qty:
                         continue
-                    try:
-                        plan = self._plan(ctx, sale, {"item_id": iid, "qty_base": qty, "lot_key": lines[i]["lot_key"] if i < len(lines) else None},
-                                          item, used, batches=batches)
+                    try:                         # each line with its own lot and its own price: a price typed for it does not move with the lots
+                        plan = self._plan(ctx, sale, {**(lines[i] if i < len(lines) else {}), "item_id": iid, "qty_base": qty}, item, used, batches=batches)
                     except Conflict:             # a tied line whose lot has gone takes nothing: its own row says so
                         continue
                     if any(a["unit_price"] is None for a in plan):

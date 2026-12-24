@@ -167,6 +167,17 @@ class TestTheChosenLot(LotCase):
         self.assertEqual((it["next_pack_price"], it["available_qty"]), (11000, 4))       # 2027 is taken: the next box is 2028
         self.assertEqual(self.s.add_line(self.ctx, sid, self.item, packs=1)["total"], 21000)
 
+    def test_the_price_told_before_the_next_scan_keeps_a_price_typed_for_another_line(self):
+        sid, d = self.sale((1, None), (1, 2))                      # 2027 at 100, then a second line
+        other = max(d["lines"], key=lambda l: l["line_no"])["id"]
+        self.s.update_line(self.ctx, sid, other, price=11500, price_note="اتفاق")
+        d = self.s.update_line(self.ctx, sid, other, lot=None)     # its box is no longer chosen, its price stays
+        self.assertEqual((self.takes(d), d["total"]), ([[(1, 2)], [(2, 2)]], 21500))
+        it = dict(self.db.one("SELECT * FROM items WHERE id=?", (self.item,)))
+        self.s.quote_items(self.ctx, sid, [it])
+        # the first line takes 2028 now and the second one 2029, still at its 115: the invoice grows by 110 (Codex on 978)
+        self.assertEqual((it["next_pack_price"], self.s.add_line(self.ctx, sid, self.item, packs=1)["total"]), (11000, 32500))
+
     def test_the_return_goes_back_to_the_same_lot_and_gives_what_was_paid(self):
         sid, d = self.sale((1, 3))
         d = self.finish(sid)
