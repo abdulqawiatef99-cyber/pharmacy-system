@@ -9746,7 +9746,7 @@ async function viewItemHealth() {
         ${rows.map((x, i) => `<tr data-row="${i}"><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}${x.sold ? `<div class="muted small">اتباع في ${x.sold} فاتورة</div>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
-          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}" style="white-space:normal;text-align:start">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
+          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
             ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}" data-ask="${esc(x.ask || "")}">صحّح العبوة</button>` : ""}${can ? `<button type="button" class="btn small secondary" data-leave>سيبه كده</button>` : ""}</div></td></tr>`).join("")}</tbody></table>
         ${all > rows.length ? `<p><button class="btn secondary" id="ihMore">اعرض أكتر (${rows.length} من ${all})</button></p>` : ""}`
         : `<p class="t-ok">مفيش مشاكل${only ? " من النوع ده" : ""} في ${r.items_checked} صنف.</p>`;
@@ -10431,7 +10431,7 @@ async function viewProcurement() {
     && [...st.chips].every((c) => prChip[c](r)) && (!st.sup || supOf(r) === st.sup));
   const sideCell = (r) => r.suppliers.length ? r.suppliers.map((s) => `<div class="${s.supplier_id === supOf(r) ? "" : "muted"}">${s.supplier_id === supOf(r) ? "<b>" : ""}${esc(s.supplier || "—")}: ${prPct(s.discount_bp)}${s.paid_bp !== null && s.paid_bp !== undefined ? `، بعد الضريبة ${prPct(s.paid_bp)}` : ""}${s.prev_bp !== null && s.prev_bp !== undefined ? ` (قبلها ${prPct(s.prev_bp)})` : ""}${s.active ? "" : " · موقوف"}${s.supplier_id === supOf(r) ? "</b>" : ""}</div>`).join("") : "—";
   const supSel = (r) => `<select class="prSup" data-id="${esc(r.item_id)}"><option value="">بدون مورد</option>${st.all.map((s) => `<option value="${esc(s.id)}" ${s.id === supOf(r) ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>`;
-  const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}" style="width:5em;min-width:0">`;
+  const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}">`;
   const addBtn = (r) => `<button type="button" class="btn small ${st.order[r.item_id] ? "secondary" : ""} prAdd" data-id="${esc(r.item_id)}">${st.order[r.item_id] ? "في الطلبية ✓" : "ضيف للطلبية"}</button>`;
   // «أصناف خلصت ووقف بيعها»: what the plan's rule forgets because it ran out, with the plan's own quantity box, supplier and button
   const monthOf = (mo) => `<bdi dir="ltr">${esc(mo.slice(5))}/${esc(mo.slice(0, 4))}</bdi>`;
@@ -10714,7 +10714,7 @@ async function viewProcurement() {
       try {
         const r = await api("/api/procurement/message", { method: "POST", body: { supplier_id: sid, lines: lines(sid) } });
         $("#prMsg").innerHTML = `<h3>نص الرسالة لـ ${esc(supName(sid))} (البرنامج ما بيبعتهاش: انسخها وابعتها بنفسك)</h3>
-          <textarea id="prMsgText" rows="10" style="width:100%">${esc(r.text)}</textarea>
+          <textarea id="prMsgText" rows="10">${esc(r.text)}</textarea>
           <button type="button" class="btn small" id="prMsgCopy">انسخ</button>`;
         $("#prMsgCopy").addEventListener("click", () => { $("#prMsgText").select(); try { navigator.clipboard.writeText($("#prMsgText").value); } catch { /* old browser */ } toast("اتنسخت"); });
       } catch (er) { toast(er.message, true); }

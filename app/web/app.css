@@ -1724,3 +1724,6 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
   .phone-rows td:nth-child(n + 3) { grid-column: 1 / -1; }
   .phone-rows textarea { inline-size: 100%; min-inline-size: 0; }
 }
+/* a ready correction is a sentence on a button, and the message of an order takes the whole width (no style attribute: the page's own policy drops it) */
+#ihOut [data-take] { text-align: start; }
+#prMsgText { inline-size: 100%; }
