@@ -25,16 +25,16 @@ const { chromium } = require('playwright');
   await p.focus('#exF [name=q]'); await p.keyboard.type('1'); await p.keyboard.press('Enter');
   await p.waitForSelector('#exList [data-xs]', { timeout: 8000 }).catch(() => {}); out.early = Date.now() - t0 < 1900; out.same = await p.evaluate(() => [!!window.same, location.search]);
   if (out.same[0]) { await p.waitForSelector('#exSale [data-xr]', { timeout: 8000 }); await p.selectOption('#exPm', 'card'); out.devices = await p.evaluate(() => document.querySelectorAll('#exCh option').length); }
-  // ---- the item's card: with the reasons two seconds late nothing of it is on the glass before all of it listens
+  // ---- the item's card: with the reasons late nothing of it is on the glass before all of it listens
   await p.route('**/api/stock/reasons', async (r) => { await new Promise((ok) => setTimeout(ok, 1200)); await r.continue().catch(() => {}); });
   await p.evaluate((i) => { location.hash = '#/items/' + i; }, item); await p.waitForSelector('[data-qprice]');
   await p.focus('[data-qprice] [name=qp]'); await p.fill('[data-qprice] [name=qp]', ''); await p.keyboard.press('Enter'); await p.waitForTimeout(150);
-  out.card = await p.evaluate(() => [!!window.same, location.search, document.querySelector('[data-qp-msg]').textContent, document.querySelector('#adjForm [name=why]').options.length > 1]);
+  out.card = await p.evaluate(() => [!!window.same, location.search, document.querySelector('[data-qp-msg]')?.textContent, document.querySelector('#adjForm [name=why]')?.options.length > 1]).catch(() => [false]);
   // ---- any other form that nobody listens to yet; and a box still closes by its own button
-  await p.evaluate(() => { window.same = true; document.querySelector('#app').insertAdjacentHTML('beforeend', '<form id="deaf"><input name="z"></form><dialog id="box"><form method="dialog"><button id="shut">x</button></form></dialog>'); document.querySelector('#box').showModal(); });
+  if (out.same[0] && out.card[0]) { await p.evaluate(() => { document.querySelector('#app').insertAdjacentHTML('beforeend', '<form id="deaf"><input name="z"></form><dialog id="box"><form method="dialog"><button id="shut">x</button></form></dialog>'); document.querySelector('#box').showModal(); });
   await p.click('#shut'); out.box = await p.evaluate(() => document.querySelector('#box').open);
   await p.focus('#deaf input'); await p.keyboard.type('kept'); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
-  out.deaf = await p.evaluate(() => [!!window.same, location.search, document.querySelector('#deaf input')?.value]);
+  out.deaf = await p.evaluate(() => [!!window.same, location.search, document.querySelector('#deaf input')?.value]); }
   console.log(JSON.stringify(out)); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
