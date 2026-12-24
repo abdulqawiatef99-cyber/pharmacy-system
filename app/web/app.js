@@ -848,6 +848,10 @@ document.addEventListener("invalid", (e) => {
   shown.focus?.();
 }, true);
 
+// Enter in a form whose screen does not listen to it yet, its answer still on the way: the browser sent the form by itself, the program was opened again
+// and what was typed was gone (24/12/2026). No form of the program is ever sent by the browser; the ones of a box (method=dialog) only close it
+document.addEventListener("submit", (e) => { if (e.target.getAttribute("method") !== "dialog") e.preventDefault(); });
+
 // The one sentence a write says when the approval box it needed was left behind on another screen (approvalLeftScreen
 // below). It is a note, not a failure, so toast() keeps it yellow even when a screen's catch asks for a red one.
 const APPROVAL_LEFT_SCREEN = "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني";
@@ -8847,7 +8851,6 @@ async function viewExchange() {
     <div id="exList" class="mt"></div></section><div id="exSale"></div>`;
   $("#exF").q.focus();
   let sale = null, draft = null, findings = [];
-  CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);   // card devices (Codex P2 on #396)
   const H = (t) => `<span class="muted small">${t}</span>`;
   // what comes back of each line, in units: boxes and strips are typed apart, each beside its own word (a strip was returned as a box)
   const typedBack = () => {
@@ -8900,6 +8903,7 @@ async function viewExchange() {
     try {
       one = (await api(`/api/returns/find?q=${encodeURIComponent($("#exF").q.value)}`)).sales.find((x) => x.id === id);
       full = await api(`/api/sales/${id}`);
+      CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);   // card devices (Codex P2 on #396). Asked for here: the search listens from the first moment
     } catch (e) { if (shown === id) shown = null; throw e; }
     if (shown !== id) return;                   // another one was pressed since
     sale = one;
