@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import re
 
+from . import merge_items
 from ..core.numbers import normalize_digits
 from ..core.permissions import Context
 from ..db import Database
-from . import gs1, merge_items
+from . import gs1
 from .normalize import normalize_barcode, normalize_text, spelling_key, spelling_sql
 
 # Windows Arabic (101) layout: English key -> Arabic character
