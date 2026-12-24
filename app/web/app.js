@@ -310,6 +310,7 @@ const I18N_FULL_TEXT = [
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
+  [/لم يتم البيع — لم يُضف إلى الفاتورة: (.+)\. راجع الفاتورة واضغط تاني/g, "The sale was not completed — not added to the invoice: $1. Check the invoice and press again"],
   [/سعر الـ(\S+) \(ج\)/g, "Price of the $1 (EGP)"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
   [/البرنامج يبيع من (\S+) فقط: راجع الراكد قبل عرضه/g, "The program has been selling only since $1: check the slow stock before offering it"],
@@ -11103,7 +11104,7 @@ const posPay = () => {
 };
 // The entry lives only as long as its invoice is open: freed on completion, cancel/delete, and by viewPos for any
 // invoice that is no longer in the list of open drafts (closed or completed elsewhere).
-const posPayFree = (id) => { POS_PAY.delete(id); };
+const posPayFree = (id) => { POS_PAY.delete(id); MISSED.delete(id); };
 const posPayPrune = (open) => { for (const id of [...POS_PAY.keys()]) if (!open.has(id)) POS_PAY.delete(id); };
 for (const f of ["method", "channel", "split", "parts"]) Object.defineProperty(POS, f, { get: () => posPay()[f], set: (v) => { posPay()[f] = v; }, enumerable: true });
 // #81: no receipt unless the cashier asks (F4) or the owner's amount rule picks one. An explicit choice wins
@@ -11277,6 +11278,7 @@ function drawPos(tabs) {
       <label class="small muted"><input type="checkbox" id="posAll" ${posShowAll() ? "checked" : ""}> اعرض كمان الأصناف اللي رصيدها صفر</label>
       <div id="posRes" class="results"></div>
       </div>
+      <div id="posMissed" role="alert"></div>
       ${quickAbove() ? `<div id="posQuick"></div>` : ""}
       <section class="panel" id="posCart"></section>
       </div>
@@ -11390,12 +11392,15 @@ function drawPos(tabs) {
     const exactShort = scanOnly || !short || got[0]?.code === v || got[0]?.code === `E${v}`;
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
-    if (!live && got.length === 1 && refuseSuspended(got[0])) return false;
+    if (!live && got.length === 1 && refuseSuspended(got[0])) { if (given != null) scanMissed(v, got, "الصنف موقوف"); return false; }
     if (!live && got.length === 1 && !got[0].guess && sellable(got[0]) && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(got[0], unit);
-      return addItem(got[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(got[0])}` : "",
+      const work = addItem(got[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(got[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null);
+      return given == null ? work : work.then((r) => { if (r === false && SALE?.id === saleId) scanMissed(v, got, POS.addFail); return r; });
     }
+    if (given != null) scanMissed(v, got, got.length > 1 ? "الكود على أكثر من صنف: اختر الصنف من النتائج"
+      : !got.length ? "الكود غير مسجل على أي صنف" : got[0].expired_qty > 0 ? "منتهية الصلاحية لا تُباع" : "رصيده في البرنامج صفر");
     res = got;                                              // the answers in hand are the ones on the screen, no others
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
@@ -11605,10 +11610,15 @@ async function newTab() {
 // (the item card's barcode field is scanned on purpose).
 // asked at each key of a scan: the browser keeps this list, while a search would walk the whole of a long invoice each time
 const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open && !d.classList.contains("soft"));      // a «soft» card leaves the screen behind it usable
+// The Enter of the next box closed the legal warning unread, and that box was on no invoice (24/12/2026): it waits, and is added when his hand closes it
+const legalOpen = () => !!$("#regDlg")?.open;
 const posScanStop = globalThis.PharmScan?.installScanDetector({
-  active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && !dialogOpen(),
+  active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || legalOpen()),
   skip: (el) => el?.id === "posQ",
-  onScan: (code, el, at) => { POS.scanAt = at; POS.scan(code); },
+  onScan: (code, el, at) => {
+    POS.scanAt = at;
+    if (legalOpen()) $("#regDlg").addEventListener("close", () => POS.scan(code), { once: true }); else POS.scan(code);
+  },
 });
 document.addEventListener("keydown", (e) => {
   // The pharmacy scanner (HH360) sends F12 with each barcode (#81): never open the browser's tools, and on the
@@ -11833,6 +11843,24 @@ function qtyDialog(it, qty = 0, title = "الكمية", avail = null) {
   });
 }
 
+// What a scan did not put on the invoice stays in sight until he closes it. His eyes are on the boxes: the next scan wiped the answer, and an expired
+// box, or one that nobody paid for, went out in the bag (24/12/2026). «إتمام البيع» says it once and waits for a second press (complete)
+const MISSED = new Map();                      // sale -> [{ code, ids, what, why, told }]
+const missedNow = () => MISSED.get(SALE?.id) || [];
+function drawMissed() {
+  const box = $("#posMissed");
+  if (!box) return;
+  box.innerHTML = missedNow().map((m, i) => `<p class="badge b-err">✕ <span>لم يُضف إلى الفاتورة:</span> <b>${m.what}</b> — <span>${esc(m.why)}</span> <button type="button" class="btn small secondary" data-seen="${i}">تمام</button></p>`).join("");
+  box.querySelectorAll("[data-seen]").forEach((b) => b.addEventListener("click", () => { missedNow().splice(+b.dataset.seen, 1); drawMissed(); $("#posQ")?.focus(); }));
+}
+function scanMissed(code, rows, why) {
+  const list = missedNow().filter((m) => m.code !== code);
+  list.push({ code, ids: rows.map((r) => r.id), what: rows.length === 1 ? itemHtml(rows[0]) : `<bdi>${esc(code)}</bdi>`, name: rows.length === 1 ? itemText(rows[0]) : code,
+    why: String(why || "صنف لم يُضف للفاتورة").replace(/[\s.]+$/u, "") });
+  MISSED.set(SALE.id, list);
+  drawMissed();
+  if (!CAM) beep(false);                         // the camera has its own sounds
+}
 function pendingPosAdds(sid) {
   return [...POS.adding].filter(([, saleId]) => saleId === sid).map(([work]) => work);
 }
@@ -11906,6 +11934,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   SALE = update;
   if (update.said) note = [note, update.said].filter(Boolean).join(" · ");
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
+  if (MISSED.has(sid)) MISSED.set(sid, missedNow().filter((m) => !m.ids.includes(item.id)));      // it is on the invoice after all
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
     toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
@@ -12225,7 +12254,7 @@ function renderCart(findings = null) {
   const restoreTyped = keepTypedQty();
   const restoreLines = keepInvoiceScroll("#posCart .invoice-lines");
   $("#posSafety").innerHTML = "";
-  refreshTabLabel();
+  refreshTabLabel(); drawMissed();
   const lastNo = Math.max(0, ...s.lines.map((l) => l.line_no));
   // U2-21: dispensing notes, shown once per invoice (a toast the first time) and kept as one line above the items
   const dn = regAlertFresh(s);       // owner 10/12/2026: the first warning, the moment the item enters the invoice
@@ -12943,10 +12972,12 @@ async function complete(findings = null) {
     if (active?.dataset?.dl || active?.dataset?.pa || active?.closest?.("[data-qline], [data-qty]") || isDiscField(active)) active.blur();
     app.inert = true;
     // A barcode can be resolving while the cart is still empty. Wait for work started before F9.
-    const added = await Promise.all(pendingPosAdds(sid));
+    const added = await Promise.all(pendingPosAdds(sid)), missed = missedNow().filter((m) => !m.told);
     // a scan that never reached the invoice used to end the press with nothing on screen at all
-    if (added.includes(false)) {          // the reason the scan gave stays in the sentence (D1)
-      const why = String(POS.addFail || "صنف لم يُضف للفاتورة").replace(/[\s.،,]+$/u, "");   // a reason with its own full stop
+    if (added.includes(false) || missed.length) {          // the reason the scan gave stays in the sentence (D1)
+      const why = missed.length > 1 || !added.includes(false) ? `لم يُضف إلى الفاتورة: ${missed.map((m) => m.name).join("، ")}`
+        : String(POS.addFail || "صنف لم يُضف للفاتورة").replace(/[\s.،,]+$/u, "");   // a reason with its own full stop
+      missed.forEach((m) => { m.told = true; });
       POS.addFail = null;
       POS.again = false;                  // the invoice is not what the cashier pressed on: a fresh press, never a replay (Codex P1 #674)
       toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
