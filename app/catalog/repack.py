@@ -229,6 +229,18 @@ def sold_before(db: Database, ctx: Context, since: str, until: str | None = None
     return out
 
 
+def _received_before(db: Database, org_id: str, item_id: str, batch_id: str | None) -> bool:
+    return bool(db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND item_id=? AND coalesce(batch_id,'')=?"
+                       " AND qty_delta>0 AND coalesce(ref_type,'')<>'pack_fix' AND rowid<=? LIMIT 1",
+                       (org_id, item_id, batch_id or "", corrected_seq(db, org_id, item_id))))
+
+
+def lot_before_correction(db: Database, org_id: str, item_id: str, batch_id: str | None) -> bool:
+    """Was this lot received before the item's latest pack correction? Its receipts then count in units of the old size, so nothing
+    of it goes back to a supplier (`guard_reversal` refuses that at the ledger): whoever offers such a return says so first."""
+    return bool(corrected_at(db, org_id, item_id)) and _received_before(db, org_id, item_id, batch_id)
+
+
 def guard_reversal(db: Database, org_id: str, item_id: str, movement_type: str, ref_type: str | None,
                    ref_id: str | None, batch_id: str | None = None) -> None:
     """After a pack correction, refuses what would count in old-size units:
@@ -251,9 +263,6 @@ def guard_reversal(db: Database, org_id: str, item_id: str, movement_type: str, 
             if doc and doc["d"] and doc["d"] < fixed:
                 raise Conflict(msg, code="pack_corrected_after")
         return
-    old_lot = db.one("SELECT 1 FROM stock_movements WHERE org_id=? AND item_id=? AND coalesce(batch_id,'')=?"
-                     " AND qty_delta>0 AND coalesce(ref_type,'')<>'pack_fix' AND rowid<=? LIMIT 1",
-                     (org_id, item_id, batch_id or "", corrected_seq(db, org_id, item_id)))
-    if old_lot:
+    if _received_before(db, org_id, item_id, batch_id):
         raise Conflict("التشغيلة دي اتستلمت قبل تصحيح عدد الوحدات في العبوة، فمينفعش ترجع للمورد أو تتلغي فاتورتها"
                        " بالكميات القديمة. اعملها بتسوية مخزون", code="pack_corrected_after")

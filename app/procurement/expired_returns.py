@@ -16,6 +16,7 @@ import json
 from contextlib import closing
 from datetime import date, timedelta
 
+from ..catalog import repack
 from ..core import audit
 from ..core.clock import local_today, paper_day_sql
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
@@ -74,12 +75,27 @@ def _traced(r: dict) -> bool:
     return bool(r["line_id"] and r["supplier_id"] and r["invoice_status"] == "approved")
 
 
+def _stuck(name: str, then: str) -> str:
+    """Said wherever such a lot is met, in the same words: it cannot go back by this road, and what to do instead."""
+    return f"«{name}»: عُدّل عدد وحدات العبوة بعد استلام هذه التشغيلة، فلا ترجع للمورد من هنا. {then}"
+
+
+WRITE_OFF = "صفّرها من «تصفير المنتهي جماعي»"
+
+
 def _parts(db: Database, ctx: Context, lot: dict, kept: dict[str, int]) -> list[dict]:
     """The free units of one expired lot by where they came from: {"qty", "line_id", "invoice_id", "supplier_id"}; the last part
-    has no line: units no purchase invoice of this program brought (the move, a count)."""
+    has no line: units no purchase invoice of this program brought (the move, a count). A lot received before its item's pack was
+    corrected is one part, whole, under the invoice that brought it, and `blocked`: its receipts count in units of the old size, so
+    they cannot say which of today's units an invoice brought (3 boxes of «1» read as 6 units were shown as 3 of the invoice and 3 that
+    no invoice brought), and no return of it is accepted at the ledger."""
     from ..purchasing.service import lot_receipts
     free, out = lot["qty"] - sum(kept.values()), []
-    for r in lot_receipts(db, ctx, ctx.branch_id, lot["item_id"], lot["batch_id"]):
+    receipts = lot_receipts(db, ctx, ctx.branch_id, lot["item_id"], lot["batch_id"]) if free > 0 else []
+    if free > 0 and repack.lot_before_correction(db, ctx.org_id, lot["item_id"], lot["batch_id"]):
+        first = next((r for r in receipts if _traced(r)), None) or {}
+        return [{"qty": free, "line_id": first.get("line_id"), "invoice_id": first.get("ref_id"), "supplier_id": first.get("supplier_id"), "blocked": True}]
+    for r in receipts:
         if free <= 0:
             break
         if _traced(r):
@@ -173,7 +189,7 @@ def early(db: Database, ctx: Context) -> list[dict]:
                      " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.batch_key=?", (ctx.org_id, ctx.branch_id, x["item_id"], x["batch"]))
         need, pack = x["packs"], max(int(lot["pack_size"] or 1), 1)
         for p in reversed(_parts(db, ctx, {"item_id": x["item_id"], "batch_id": x["batch"], "qty": lot["qty"]}, {})):
-            n = min(need, p["qty"] // pack)
+            n = 0 if p.get("blocked") else min(need, p["qty"] // pack)            # a return of it would be refused: not offered to a supplier
             if n > 0:
                 need -= n
                 out.append({**{k: x[k] for k in ("item_id", "expiry_date", "days_left")}, **{k: lot[k] for k in ("name_en", "name_ar", "pack_size", "base_unit_name")}, "batch_id": x["batch"],
@@ -246,12 +262,16 @@ def board(db: Database, ctx: Context) -> dict:
     rows = _rows(db, ctx, " AND r.request_id IS NULL")
     asked = _requests(db, ctx, today)
     of_line: dict[str, dict[str, int]] = {}                                             # lot: what stands of each invoice's units
+    stuck: dict[str, bool] = {}
     for r in (*rows, *(x for q in asked if not q["closed"] for x in q["rows"])):      # somebody wrote them off, or counted fewer, since
         mine, line = kept.get(r["batch_id"], {}), r["purchase_line_id"] or ""
         if r["batch_id"] not in of_line:
             of_line[r["batch_id"]] = got = {x["line_id"]: x["on_shelf"] for x in lot_receipts(db, ctx, ctx.branch_id, r["item_id"], r["batch_id"]) if _traced(x)}
             got[""] = r["balance"] - sum(got.values())                                   # what no invoice of this program brought
         r["short"] = r["balance"] < sum(mine.values()) or of_line[r["batch_id"]].get(line, 0) < mine.get(line, 0)
+        if r["batch_id"] not in stuck:                                                   # the pack was corrected after the row was written
+            stuck[r["batch_id"]] = repack.lot_before_correction(db, ctx.org_id, r["item_id"], r["batch_id"])
+        r["blocked"] = stuck[r["batch_id"]]
     return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "rules": RULES, "longest": MAX_LINES, "waiting": waiting, "register": rows, "requests": asked,
             "coming": [{k: r[k] for k in ("item_id", "name_en", "name_ar", "pack_size", "base_unit_name", "expiry_date", "qty")} for r in coming],
             "share": _share(db, ctx, today, {x["supplier_id"] for x in (*waiting, *rows, *asked) if x["supplier_id"]}, names),
@@ -337,6 +357,8 @@ def set_aside(db: Database, ctx: Context, lines) -> dict:
                 raise ValidationFailed(f"«{name}»: اكتب رقم التشغيلة المطبوع على العلبة", code="box_batch_required", details={"batch_id": batch_id})
             if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
                 raise ValidationFailed(f"«{name}»: الكمية غير صحيحة")
+            if repack.lot_before_correction(db, ctx.org_id, lot["item_id"], batch_id):
+                raise Conflict(_stuck(name, WRITE_OFF), code="pack_corrected_after", details={"batch_id": batch_id})
             parts = _parts(db, ctx, lot, held(db, ctx).get(batch_id, {}))
             part = next((p for p in parts if p["line_id"] == line_id), None)
             if not part or qty > part["qty"]:
@@ -392,10 +414,12 @@ def ask(db: Database, ctx: Context, supplier_id, rows, requested_on=None) -> dic
     with db.transaction():
         if not db.one("SELECT 1 FROM suppliers WHERE id=? AND org_id=?", (str(supplier_id or ""), ctx.org_id)):
             raise NotFound("المورد غير موجود")
-        found = db.all("SELECT id FROM expired_register WHERE org_id=? AND branch_id=? AND undone_at IS NULL AND request_id IS NULL AND supplier_id=?"
-                       " AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, ctx.branch_id, supplier_id, json.dumps(rows)))
+        found = _rows(db, ctx, " AND r.request_id IS NULL AND r.supplier_id=? AND r.id IN (SELECT value FROM json_each(?))", (supplier_id, json.dumps(rows)))
         if len(found) != len(set(rows)):
             raise Conflict("سطر من المختار دخل طلبًا آخر أو تغيّر مورده. حدّث الشاشة", code="expired_row_asked")
+        for r in found:                                # the pack was corrected after the row was written: its receipt would be refused
+            if repack.lot_before_correction(db, ctx.org_id, r["item_id"], r["batch_id"]):
+                raise Conflict(_stuck(r["name_en"] or r["name_ar"], f"أخرجها من السجل، ثم {WRITE_OFF}"), code="pack_corrected_after", details={"row": r["id"]})
         key = (ctx.org_id, ctx.branch_id)
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'expired_request',1) ON CONFLICT(org_id, branch_id, kind) DO NOTHING", key)
         no = db.one("SELECT next_no FROM branch_counters WHERE org_id=? AND branch_id=? AND kind='expired_request'", key)["next_no"]
