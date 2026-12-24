@@ -353,6 +353,47 @@ class TestTheRequest(Expired):
         self.take(q, {lot: 1})                                                       # the one that is still its own
         self.assertEqual(self.owed(self.sup) - before, -8000)
 
+    def test_goods_of_the_move_never_go_back_on_an_invoice_of_the_same_lot(self):
+        """Codex on 974: two of the move at 50.00 and two bought at 80.00 stood in one lot; the two of the move were put apart, and his receipt
+        took the two that were bought, at 160.00."""
+        lot = self.item("Zan Mixed Lot")
+        self.buy(lot, 2, 8000)
+        batch = self.expire(lot)
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=lot, qty_delta=2, batch_id=batch, movement_type="opening", unit_cost=Decimal("50"))
+        mine = {w["line_id"]: w for w in self.board()["waiting"] if w["item_id"] == lot}
+        bought = next(k for k in mine if k)
+        self.assertEqual({k: w["qty"] for k, w in mine.items()}, {bought: 2, None: 2})
+        [r] = er.set_aside(self.db, self.ctx, [self.line(mine[None], supplier_id=self.sup, invoice_no="B-9")])["rows"]
+        self.rows[lot], before = r, self.owed(self.sup)
+        self.take(self.ask(r), {lot: 2})
+        self.assertEqual(self.owed(self.sup) - before, -10000)                         # their own cost
+        self.assertEqual([(w["line_id"], w["qty"]) for w in self.board()["waiting"] if w["item_id"] == lot], [(bought, 2)])      # those that were bought still wait
+        # and those go back on their invoice after it, at its price
+        [r] = er.set_aside(self.db, self.ctx, [self.line(next(w for w in self.board()["waiting"] if w["item_id"] == lot))])["rows"]
+        self.rows[lot], before = r, self.owed(self.sup)
+        self.take(self.ask(r), {lot: 2}, no="R-10")
+        self.assertEqual((self.owed(self.sup) - before, self.balance(lot)), (-16000, 0))
+
+    def test_goods_of_the_move_that_are_gone_are_refused_too(self):
+        lot = self.item("Zan Mixed Gone")
+        self.buy(lot, 1, 8000)
+        self.sell(lot, 1)
+        batch = self.db.one("SELECT id FROM batches WHERE item_id=?", (lot,))["id"]
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=lot, qty_delta=2, batch_id=batch, movement_type="opening", unit_cost=Decimal("50"))
+        self.buy(lot, 2, 8000)
+        self.expire(lot)
+        [r] = er.set_aside(self.db, self.ctx, [self.line(next(w for w in self.board()["waiting"] if w["item_id"] == lot and not w["line_id"]), supplier_id=self.sup)])["rows"]
+        with self.db.transaction():                    # a count took one of the lot, and the oldest are those of the move
+            inv.post_movement(self.db, self.ctx, item_id=lot, qty_delta=-1, batch_id=batch, movement_type="adjustment")
+        self.rows[lot] = r
+        q = self.ask(r)
+        self.assertTrue(next(x["short"] for x in self.board()["requests"][0]["rows"] if x["item_id"] == lot))
+        self.refused("return_line_short", self.take, q, {lot: 2})
+        self.take(q, {lot: 1})
+        self.assertEqual(self.balance(lot), 2)
+
     def test_a_request_is_never_longer_than_one_return(self):
         self.assertEqual(self.board()["longest"], 200)
         self.refused("request_too_long", er.ask, self.db, self.ctx, self.sup, [str(n) for n in range(201)])
