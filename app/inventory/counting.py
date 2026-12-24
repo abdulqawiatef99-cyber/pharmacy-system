@@ -836,8 +836,10 @@ class Counting:
             costed = bool(c) and not inventory.no_cost(c["avg_cost"])
             worth = Decimal(c["avg_cost"]) * r["difference"] if costed else None
             if costed and per_lot and r["difference"]:       # the very boxes the approval takes or adds (ADR-032)
-                worth = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
-                                        r["difference"], Decimal(c["avg_cost"]), bool(bk)) or worth
+                own = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
+                                      r["difference"], Decimal(c["avg_cost"]), bool(bk))
+                if own is not None:
+                    worth, costed = own, bool(own)           # boxes at 0.00 have none, whatever the item's mean is
             r["value"] = str(worth.quantize(Decimal("0.01"), ROUND_HALF_UP)) \
                 if costed and ctx.can("costs.read") else None
             # the same figure in integer piasters, through the sale's own cost rule and nothing of its own: the
@@ -1263,7 +1265,7 @@ class Counting:
                 posted += 1
                 if diff < 0:
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units - diff, loss_value + value
-                    if inventory.no_cost(adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], r["item_id"])):
+                    if not r["cost_known"]:
                         loss_nocost += 1
             if zero_uncounted:
                 for u in v["uncounted_with_stock"]:

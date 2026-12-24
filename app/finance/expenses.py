@@ -16,6 +16,7 @@ from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..core.clock import local_today
+from ..inventory.service import no_cost
 
 DEFAULT_CATEGORIES = ["إيجار", "كهرباء ومياه", "رواتب وأجور", "مستهلكات (أكياس، إيصالات، حبر)", "نظافة",
                       "صيانة", "مواصلات وتوصيل", "تليفون وإنترنت", "ضرائب ورسوم", "أخرى"]
@@ -214,7 +215,6 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     """Owner only. Gross profit = sales (after discounts and returns) - cost of what was sold.
     Net profit = gross - approved expenses of the same period."""
     ctx.require("costs.read")
-    from ..inventory.service import no_cost
     from ..sales.service import day_refunds, day_return_cost, local_day_bounds
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
