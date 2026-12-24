@@ -2057,7 +2057,8 @@ class Sales:
         """The allocations this line has just written, as one row for each cost its units left at (ADR-032): the lots stay in their
         order and every other column as it was. The reports, the claim and the return read these rows. Returns [(units, EGP a
         unit)] of the line."""
-        rows = [dict(r) for r in self.db.all("SELECT * FROM sale_allocations WHERE sale_line_id=? ORDER BY rowid", (line_id,))]
+        rows = [dict(r) for r in self.db.all("SELECT a.* FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id"
+                                             " WHERE a.sale_line_id=? AND l.org_id=? AND l.sale_id=? ORDER BY a.rowid", (line_id, ctx.org_id, sale_id))]
         moved = {r["batch_id"]: layers.left_at(self.db, ctx.org_id, r["id"]) for r in self.db.all(
             "SELECT id, batch_id FROM stock_movements WHERE org_id=? AND ref_type='sale' AND ref_id=? AND ref_line_id=?",
             (ctx.org_id, sale_id, line_id))}
@@ -2066,7 +2067,8 @@ class Sales:
         for n, row in enumerate(own):
             if n < len(rows):                          # over the rows written, first: a return takes the newest row before the others
                 row["id"] = rows[n]["id"]
-                self.db.execute(f"UPDATE sale_allocations SET {', '.join(f'{c}=:{c}' for c in row)} WHERE id=:id", row)
+                self.db.execute(f"UPDATE sale_allocations SET {', '.join(f'{c}=:{c}' for c in row)} WHERE id=:id AND sale_line_id IN"
+                                " (SELECT id FROM sale_lines WHERE org_id=:_org AND sale_id=:_sale)", {**row, "_org": ctx.org_id, "_sale": sale_id})
             else:
                 row["id"] = new_id()
                 self.db.execute(f"INSERT INTO sale_allocations ({', '.join(row)}) VALUES ({', '.join(f':{c}' for c in row)})", row)
