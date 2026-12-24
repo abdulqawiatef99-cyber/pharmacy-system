@@ -4184,10 +4184,10 @@ function renderLine(l) {
       <div class="muted small" data-line-item-info>${esc(purchaseItemInfo(l.item))}</div>`;
   } else {
     const c = l.candidates || [];
-    match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" ${draft ? "" : "disabled"}>
+    match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" aria-label="الصنف الصحيح" ${draft ? "" : "disabled"}>
       <option value="">— اختر الصنف الصحيح —</option>
-      ${c.map((x) => `<option value="${esc(x.item_id)}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%)</option>`).join("")}
-    </select>` : `<span class="badge b-err">غير موجود</span>`}
+      ${c.map((x) => `<option value="${esc(x.item_id)}" data-near="${x.score}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%${x.reasons?.[0] === "barcode" ? "، بالباركود" : ""})</option>`).join("")}
+    </select>${draft ? ` <button type="button" class="btn small" data-link="${esc(l.id)}" ${c.some((x) => x.item_id === l.item_id) ? "" : "disabled"}>✓ هو ده</button>` : ""}` : `<span class="badge b-err">غير موجود</span>`}
     </div>`;
   }
   const warning = draft ? purchasePriceWarning(l.item?.public_price, moneyInput(l.public_price)) : "";
@@ -4711,9 +4711,29 @@ app.addEventListener("change", async (e) => {
       : f === "invoice_date" ? dmySent(t)                       // its own ISO, or the text so the server answers him
         : f === "pay_amount" ? (t.value.trim() === "" ? null : exactPiasters(t.value) ?? t.value) : (t.value || null);
     await save(base, { changes: { [f]: v } });
-  } else if (t.dataset.pick && t.value) {
-    await save(`${base}/lines/${t.dataset.pick}`, { changes: { item_id: t.value } });
+  } else if (t.dataset.pick) {
+    const go = $(`[data-link="${t.dataset.pick}"]`);
+    if (go) { go.disabled = !t.value; if (go.dataset.armed) confirmInline(go); }
   }
+});
+
+// The item of a line read from a supplier's file is linked by «✓ هو ده» (or Enter in the list), and by nothing else. The list itself linked: the
+// right guess could not be taken from it, for choosing it again changes nothing, and one ↓ linked the medicine under it, for good (24/12/2026)
+async function linkGuess(go) {
+  const pick = $(`[data-pick="${go.dataset.link}"]`), chosen = pick?.selectedOptions[0], row = go.closest("tr").rowIndex;
+  if (!CUR || !pick.value || go.disabled || PG_SAVING) return;
+  if (+chosen.dataset.near < 0.8 && !confirmInline(go)) {
+    toast(`الصنف ده شبه الاسم المكتوب ${Math.round(chosen.dataset.near * 100)}% بس. لو هو نفس الصنف اضغط تاني، والبرنامج هيفتكره للمورد`, "warn");
+    return;
+  }
+  if (await save(`/api/purchases/${CUR.invoice.id}/lines/${go.dataset.link}`, { changes: { item_id: pick.value } }))
+    [...app.querySelectorAll("[data-link]")].find((b) => b.closest("tr").rowIndex > row && !b.disabled)?.focus();      // the next guess waits for the same press
+}
+app.addEventListener("click", (e) => { const go = e.target.closest?.("[data-link]"); if (go) linkGuess(go); });
+app.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !e.target.matches?.("select[data-pick]")) return;
+  e.preventDefault();
+  $(`[data-link="${e.target.dataset.pick}"]`)?.click();
 });
 
 // «ضريبة الأصناف» (design ب.3, owner 09/12/2026): each line's tax at ITS item's rate over the whole line's net,
