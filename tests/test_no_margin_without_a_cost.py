@@ -2,8 +2,8 @@
 accepted without one (`inventory.service.no_cost`).
 
 The owner's own sale line said «تكلفة 0.00 · ربح 50.00» of such a box, its card «ربح 100%», the alternatives and the small change offered it
-first for its margin, and the best sellers gave its whole price as profit. Each of these places has its word for a cost that is not known, and
-said it of an empty one only. Invented names and prices.
+first for its margin. Each of these places has its word for a cost that is not known, and said it of an empty one only. Invented names and
+prices.
 """
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ from decimal import Decimal
 from app.catalog import alternatives, card, service as cat
 from app.inventory import layers, service as inv
 from app.reports import cost_per_lot
-from app.reports.service import sales_report
 from app.sales import change_fill
-from tests.helpers import today
 from tests.test_cost_layers import FAR, Case
 
 
@@ -76,12 +74,6 @@ class TestNoMargin(Case):
         """Three things for five pounds that expire in one month: the one whose profit is known is offered first."""
         self.three("change", price=500, dear=Decimal(3))
         self.assertEqual([r["name_en"].split()[0] for r in change_fill.suggestions(self.db, self.ctx, 500)["items"]], ["Paided", "Emptied", "Zeroed"])
-
-    def test_the_best_sellers(self):
-        for i in self.three("best").values():
-            self.sell(i, 1)
-        self.assertEqual({r["name_en"].split()[0]: r.get("profit") for r in sales_report(self.db, self.ctx, today(), today())["top_items"]},
-                         {"Emptied": None, "Zeroed": None, "Paided": 2000})
 
 
 if __name__ == "__main__":

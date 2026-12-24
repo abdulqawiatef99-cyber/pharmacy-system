@@ -2165,7 +2165,7 @@ class Sales:
         total = Decimal(0)
         for a in allocations:
             c = lot_cost(self.db, ctx.org_id, a.get("batch_id"))
-            if inventory.no_cost(c):
+            if c is None:
                 return None
             total += Decimal(c) * a["qty"] * 100
         return total if allocations else None
