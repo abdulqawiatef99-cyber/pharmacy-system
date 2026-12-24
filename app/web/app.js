@@ -11903,7 +11903,8 @@ function pendingPosAdds(sid) {
   return [...POS.adding].filter(([, saleId]) => saleId === sid).map(([work]) => work);
 }
 
-function trackPosAdd(work, sid = SALE.id) {
+function trackPosAdd(work) {
+  const sid = work.sid || SALE.id;              // addItem says it when the scan was made on an invoice he has left since
   const pending = work.catch((er) => {
     POS.addWhy = er.message;
     if (SALE?.id === sid) { toast(er.message, true); POS.addFail = er.message; }   // kept for the finish press (D1)
@@ -11956,11 +11957,11 @@ function addItem(item, packs, units, scanned = false, note = "", box = null, sid
   if (refuseSuspended(item)) return;
   if (!sid && POS.opening) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
   const on = sid || SALE.id;
-  return trackPosAdd(addPosLine(box ? { ...item, box } : item, packs, units, scanned, note, on), on);
+  return trackPosAdd(Object.assign(addPosLine({ ...item, box, sid: on }, packs, units, scanned, note), { sid: on }));
 }
 
-async function addPosLine(item, packs, units, scanned, note = "", sid = SALE.id) {
-  const body = { item_id: item.id, packs, units, client_ref: newKey() }, box = item.box;
+async function addPosLine(item, packs, units, scanned, note = "") {
+  const sid = item.sid, body = { item_id: item.id, packs, units, client_ref: newKey() }, box = item.box;
   // its expiry, its batch, or both: a batch alone is enough to refuse a recalled box. One that could be read two ways is sent as such, and chooses no lot
   if (box?.expiry || box?.batch) body.box = { expiry: box.expiry || null, batch: box.batch || null, guessed: !!box.guessed };
   let update;
