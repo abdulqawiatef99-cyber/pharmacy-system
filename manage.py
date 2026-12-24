@@ -878,6 +878,8 @@ def cmd_update(a, s):
             if previous := state.get("previous"):
                 su.verify_selected_release(home, releases.installer_root(root), previous)
             releases.rollback(home)
+            # in the update log too, like a start that was undone: «آخر التحديثات» counts the next update from here
+            releases.log_event(home, step="rollback", ok=True, release=state["active"]["id"], database=False)
             print("Previous code selected. Restart the program; no database restore was performed.")
             return
         return _smart_update(a, s, root)
@@ -952,7 +954,7 @@ def cmd_reset_owner_password(a, s):
     pw = getpass.getpass("كلمة السر الجديدة (10 حروف على الأقل): ")
     if getpass.getpass("اكتبها تاني للتأكيد: ") != pw:
         sys.exit("الكلمتين مش زي بعض؛ متغيّرش حاجة. (passwords differ; nothing changed)")
-    problems = security.check_password_policy(pw)
+    problems = security.check_password_policy(pw, owner["username"])
     if problems:
         sys.exit("؛ ".join(problems) + " (nothing changed)")
     now = accounts.iso(accounts.utcnow())

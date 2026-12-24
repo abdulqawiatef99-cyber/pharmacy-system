@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.permissions import Context
 from ..db import Database
+from ..sales.estock_returns import day_returns
 from ..sales.service import line_fixed, line_gross_as_sold, retail_value
 from . import sales_split
 from .service import _period, local_buckets
@@ -135,7 +136,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
     def p(uid: str) -> dict:
         return people.setdefault(uid, {"user_id": uid, "n": 0, "gross": 0, "discount": 0, "total": 0, "lines": 0,
                                        "returns_n": 0, "returns": 0, "returned_on_his": 0, "voids_n": 0, "voids": 0,
-                                       "shifts": 0, "short_n": 0, "difference": 0, "warnings": 0, "overrides": 0,
+                                       "shifts": 0, "short_n": 0, "difference": 0, "small": 0, "warnings": 0, "overrides": 0,
                                        "hours": None})
     for r in db.all("SELECT s.created_by u, count(*) n, sum(s.subtotal) g, sum(s.discount_total) d, sum(s.total) t,"
                     " sum((SELECT count(*) FROM sale_lines l WHERE l.sale_id=s.id)) lines, sum(s.returned_total) ret FROM sales s"
@@ -146,16 +147,22 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
     for r in db.all("SELECT r.created_by u, count(DISTINCT coalesce(r.part_of,r.id)) n, sum(r.total) t FROM sale_returns r JOIN sales s ON s.id=r.sale_id"
                     " WHERE r.org_id=? AND s.branch_id=? AND r.created_at>=? AND r.created_at<? GROUP BY r.created_by", (o, b, lo, hi)):
         p(r["u"]).update(returns_n=r["n"], returns=r["t"])
+    for x in day_returns(db, o, b, lo, hi):                # of the old program's invoices
+        p(x["user_id"])["returns_n"] += 1
+        p(x["user_id"])["returns"] += x["refund"]
     for r in db.all("SELECT voided_by u, count(*) n, sum(total) t FROM sales WHERE org_id=? AND branch_id=? AND status='voided'"
                     " AND voided_at>=? AND voided_at<? GROUP BY voided_by", (o, b, lo, hi)):
         p(r["u"]).update(voids_n=r["n"], voids=r["t"])
     see_cash = ctx.can("cash.see_expected")
-    for r in db.all("SELECT closed_by u, count(*) n, sum(difference<0) short, sum(difference) diff FROM cash_shifts"
-                    " WHERE org_id=? AND branch_id=? AND status='closed' AND closed_at>=? AND closed_at<? GROUP BY closed_by", (o, b, lo, hi)):
+    from ..sales.cash import SMALL_DIFFERENCE
+    for r in db.all("SELECT closed_by u, count(*) n, sum(difference<=-?) short, sum(difference) diff,"
+                    " sum(CASE WHEN abs(difference)<? THEN difference ELSE 0 END) small FROM cash_shifts"
+                    " WHERE org_id=? AND branch_id=? AND status='closed' AND closed_at>=? AND closed_at<? GROUP BY closed_by",
+                    (SMALL_DIFFERENCE, SMALL_DIFFERENCE, o, b, lo, hi)):
         x = p(r["u"])
         x["shifts"] = r["n"]
         if see_cash:
-            x.update(short_n=r["short"], difference=r["diff"])
+            x.update(short_n=r["short"], difference=r["diff"], small=r["small"])
     for r in db.all("SELECT user_id u, sum(decision='acknowledged') w, sum(decision='overridden') ov FROM safety_events"
                     " WHERE org_id=? AND at>=? AND at<? GROUP BY user_id", (o, lo, hi)):
         if r["u"] in people or r["w"] or r["ov"]:
@@ -177,7 +184,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
         x["discount_bp"] = int(round(x["discount"] * 10000 / x["gross"])) if x["gross"] else 0
         x["per_hour"] = _per(x["total"], Decimal(str(x["hours"]))) if x["hours"] else None
         if not see_cash:
-            x.pop("difference"), x.pop("short_n")
+            x.pop("difference"), x.pop("short_n"), x.pop("small")
         rows.append(x)
     rows.sort(key=lambda x: -x["total"])
     return _out(d1, d2, rows, see_cash=see_cash)
@@ -185,7 +192,7 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
 
 # ------------------------------------------------------------------ drawer closings
 def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
-    from ..sales.cash import sale_counted_on_shift
+    from ..sales.cash import sale_counted_on_shift, small_difference
 
     ctx.require("cash.see_expected")
     d1, d2, lo, hi = _period(date_from, date_to)
@@ -208,12 +215,33 @@ def shift_closings(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         " WHERE c.org_id=? AND c.branch_id=? AND c.status='closed' AND c.closed_at>=? AND c.closed_at<? ORDER BY c.closed_at DESC",
         (ctx.org_id, ctx.branch_id, lo, hi))]
     diffs = [r["difference"] or 0 for r in rows]
-    return _out(d1, d2, rows, totals={"n": len(rows), "short_n": sum(d < 0 for d in diffs), "over_n": sum(d > 0 for d in diffs),
-                                      "short": sum(d for d in diffs if d < 0), "over": sum(d for d in diffs if d > 0),
-                                      "net": sum(diffs)})
+    small, real = [d for d in diffs if small_difference(d)], [d for d in diffs if not small_difference(d)]
+    return _out(d1, d2, rows, totals={"n": len(rows), "short_n": sum(d < 0 for d in real), "over_n": sum(d > 0 for d in real),
+                                      "short": sum(d for d in real if d < 0), "over": sum(d for d in real if d > 0),
+                                      # each too small to be a shortage; a hundred of them are still money
+                                      "small_n": len(small), "small": sum(small), "net": sum(diffs)})
 
 
 # ------------------------------------------------------------------ returns
+def _old_returns(db: Database, ctx: Context, lo: str, hi: str, window: int, by_method: dict) -> list[dict]:
+    """The rows of the returns made of the old program's invoices, their money added to `by_method`. Nobody of this program sold
+    them, so none is marked as another person's; a return written before its age was kept is not marked as late."""
+    rows = []
+    for x in day_returns(db, ctx.org_id, ctx.branch_id, lo, hi):
+        for way, amount in x["by_method"].items():
+            by_method[way] = by_method.get(way, 0) + amount
+        who = db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (x["customer_id"], ctx.org_id))
+        items = [{**db.one("SELECT name_en, name_ar, pack_size, base_unit_name FROM items WHERE id=? AND org_id=?",
+                           (g["item_id"], ctx.org_id)), "qty": g["qty_delta"]} for g in x["goods"]]
+        rows.append({"id": x["return_id"], "at": x["at"], "total": x["refund"], "reason": x["reason"], "created_by": x["user_id"],
+                     "by_name": x["by_name"], "sale_id": None, "sale_no": None, "old_invoice": x["sales_id"], "completed_at": None,
+                     "sold_by": None, "sold_by_name": None, "customer": who["name"] if who else None, "items": items,
+                     "method_label": "، ".join(METHODS[way] for way in x["by_method"]), "age_days": x["age_days"],
+                     "refund_payments": [{"method": way, "amount": v, "channel": None} for way, v in x["by_method"].items()],
+                     "late": (x["age_days"] or 0) > window, "other_seller": False})
+    return rows
+
+
 def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     ctx.require("sales.totals")
     from ..sales.service import _local_date, return_window_days
@@ -262,6 +290,8 @@ def returns_report(db: Database, ctx: Context, date_from: str, date_to: str) -> 
         d["late"] = d["age_days"] is not None and d["age_days"] > window
         d["other_seller"] = d["created_by"] != d["sold_by"]
         rows.append(d)
+    rows += _old_returns(db, ctx, lo, hi, window, by_method)
+    rows.sort(key=lambda r: r["at"], reverse=True)
     sold = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                   " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, lo, hi))["t"]
     total = sum(r["total"] for r in rows)

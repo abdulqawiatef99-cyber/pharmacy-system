@@ -9,6 +9,7 @@ from ..core.errors import Conflict
 from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import pharmacy_tz
+from ..sales.estock_returns import day_returns
 
 
 def _egp(p: int | None) -> str:
@@ -37,13 +38,20 @@ def _voids_of(db: Database, s) -> list[dict]:
 
 
 def _cash_refunds_of(db: Database, s) -> list[dict]:
-    """Cash refunds paid from this shift's drawer (found through their drawer movement, as the shift report)."""
-    return [dict(r) for r in db.all(
+    """Cash refunds paid from this shift's drawer (found through their drawer movement, as the shift report), those of the old
+    program's invoices among them."""
+    paid = {m["ref_id"] for m in db.all("SELECT ref_id FROM cash_movements WHERE shift_id=? AND org_id=? AND kind='refund'",
+                                        (s["id"], s["org_id"]))}
+    old = [{"id": x["return_id"], "sale_id": None, "sale_no": f"إي ستوك {x['sales_id']}", "total": x["by_method"]["cash"],
+            "created_at": x["at"], "reason": x["reason"], "by_name": x["by_name"], "sold_by_name": None}
+           for x in day_returns(db, s["org_id"], s["branch_id"], s["opened_at"], s["closed_at"] or "9999-12-31")
+           if x["return_id"] in paid]
+    return sorted(old + [dict(r) for r in db.all(
         "SELECT coalesce(r.part_of,r.id) id, r.sale_id, x.sale_no, r.total, r.created_at, r.reason, u.full_name by_name, c.full_name sold_by_name"
         " FROM sale_returns r JOIN cash_movements m ON m.ref_id=r.id AND m.kind='refund' AND m.org_id=r.org_id"
         " JOIN sales x ON x.id=r.sale_id AND x.org_id=r.org_id LEFT JOIN users u ON u.id=r.created_by"
         " LEFT JOIN users c ON c.id=x.created_by WHERE m.shift_id=? AND m.org_id=? ORDER BY r.created_at",
-        (s["id"], s["org_id"]))]
+        (s["id"], s["org_id"]))], key=lambda r: r["created_at"])
 
 
 def tab_losses_of(db: Database, s) -> list[dict]:
@@ -83,12 +91,13 @@ def day_totals(db: Database, ctx: Context, day=None, branch_id: str | None = Non
                " JOIN sale_returns r ON r.id=m.ref_id AND r.org_id=h.org_id"
                " WHERE h.org_id=? AND h.branch_id=? AND h.opened_at<? AND (h.closed_at IS NULL OR h.closed_at>=?)"
                " AND r.created_at>=? AND r.created_at<?", (ctx.org_id, branch, hi, lo, lo, hi))
-    return {"voids": v["n"], "voids_total": v["t"], "cash_refunds": r["n"], "cash_refunds_total": r["t"]}
+    old = [x["by_method"]["cash"] for x in day_returns(db, ctx.org_id, branch, lo, hi) if x["by_method"].get("cash")]
+    return {"voids": v["n"], "voids_total": v["t"], "cash_refunds": r["n"] + len(old), "cash_refunds_total": r["t"] + sum(old)}
 
 
 def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
     ctx.require("cash.see_expected")
-    from ..sales.cash import CashDrawer
+    from ..sales.cash import CashDrawer, difference_word
     r = CashDrawer(db).report(ctx, shift_id)
     if r["status"] != "closed":
         raise Conflict("الملخص بيطلع بعد قفل الشيفت", code="shift_open")
@@ -117,7 +126,7 @@ def shift_summary(db: Database, ctx: Context, shift_id: str) -> dict:
         f"المرتجع: {_egp(r['returns_total'])} ج ({r['returns_count']}) · الملغي: {r['voided_count']} فاتورة",
         f"الخصومات: {_egp(r['discount_total'])} ج",
         f"المتوقع في الخزينة: {_egp(r['expected_cash'])} ج · المعدود: {_egp(r['counted_cash'])} ج · "
-        + ("مطابق" if not diff else f"{'عجز' if diff < 0 else 'زيادة'} {_egp(abs(diff))} ج"),
+        + difference_word(diff) + (f" {_egp(abs(diff))} ج" if diff else ""),
     ]
     shift = db.one("SELECT * FROM cash_shifts WHERE id=? AND org_id=?", (shift_id, ctx.org_id))
     voids = [{"sale_id": v["id"], "sale_no": v["sale_no"], "amount": v["total"], "cash": v["paid_cash"],

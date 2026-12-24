@@ -74,9 +74,11 @@ const { chromium } = require('playwright');
   await p.waitForTimeout(800);
   const linesAfterScan = await p.locator('table.cart [data-minus]').count();
   const qty = await p.evaluate(() => lineQty(document.querySelector('table.cart tbody tr')));
+  // the scan left the box empty by itself. (Playwright empties an empty box with the Delete key, and that key takes the item
+  // just scanned out of the invoice, 23/12/2026.)
+  const emptied = await p.inputValue('#posQ');
   // Codex on #42: a slow answer for "صنف" arrives after the text became "1" -> it must not show
   await p.route('**/api/items?q=*', async (route) => { await new Promise((r) => setTimeout(r, 1200)); await route.continue(); });
-  await p.locator('#posQ').fill('');
   await p.locator('#posQ').pressSequentially('صنف', { delay: 30 });
   await p.waitForTimeout(400);                                             // the search for "صنف" has started
   await p.locator('#posQ').fill('1');
@@ -90,7 +92,7 @@ const { chromium } = require('playwright');
   await p.waitForTimeout(3500);
   const linesAfterTwoScans = await p.locator('table.cart [data-minus]').count();
   const qtys = await p.evaluate(() => [...document.querySelectorAll('table.cart tbody tr')].map((r) => lineQty(r)));
-  console.log(JSON.stringify({ listed, linesAfterTyping, linesAfterScan, qty, staleShown, linesAfterTwoScans, qtys }));
+  console.log(JSON.stringify({ listed, linesAfterTyping, linesAfterScan, qty, emptied, staleShown, linesAfterTwoScans, qtys }));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -134,6 +136,7 @@ class TestLiveSearchInBrowser(APICase):
         self.assertEqual(out["linesAfterTyping"], 0)            # and nothing was added
         self.assertEqual(out["linesAfterScan"], 1)              # the scan added it once
         self.assertTrue(re.match(r"^1\b", out["qty"]), out["qty"])
+        self.assertEqual(out["emptied"], "")
         self.assertEqual(out["staleShown"], 0)                  # an old answer never shows for new text
         self.assertEqual(out["linesAfterTwoScans"], 2)          # two quick scans: both items are in the sale
         self.assertEqual(sorted(int(re.match(r"\d+", q).group()) for q in out["qtys"]), [1, 2], out["qtys"])

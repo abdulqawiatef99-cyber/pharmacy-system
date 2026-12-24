@@ -54,7 +54,7 @@ class TestReturn(_Base):
         m = self.db.one("SELECT m.qty_delta, m.unit_cost, m.movement_type, b.batch_no, b.expiry_date FROM stock_movements m"
                         " JOIN batches b ON b.id=m.batch_id WHERE m.ref_type='estock_sale_return'")
         self.assertEqual((m["qty_delta"], m["unit_cost"], m["movement_type"], m["batch_no"], m["expiry_date"]),
-                         (7, "10.000000", "sale_return", "1-12", "2027-01-01"))
+                         (7, "10.000000", "sale_return", "1-12", "2027-01-31"))    # 01/2027 on the box, as the move stores it
         self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='estock.sale_return'")["n"], 1)
 
     def test_same_key_writes_nothing_twice(self):
@@ -195,3 +195,23 @@ class TestCodexReview346b(_Base):
         self.assertFalse(self.db.one("SELECT 1 FROM stock_movements WHERE ref_type='estock_sale_return'"))
         r = self.ret({1: 3}, key="int")                       # an int key alone is the same line
         self.assertEqual(r["lines"], {"1": 3})
+
+
+class TestALineWithNoDate(Base):
+    """1900-01-01 is E-Stock's «no date». The move reads it so; a box of such a line went back into a lot expired since 1900."""
+
+    def test_it_comes_back_into_the_lot_the_move_made(self):
+        from tests.test_estock_db_import import product, stock_row
+        from tests.test_estock_sold_unit import BOX, archive, sale
+        t = archive()
+        t["Products"].append(product(16, "206", "Zanrazor", sell_price="100.0000", buy_price="70.0000"))
+        t["Product_Amount"].append(stock_row(40, 16, 1, "3", "70.0000", "1900-01-01T00:00:00"))
+        for sid, exp in ((1, "1900-01-01T00:00:00"), (2, ""), (3, "2150-01-01T00:00:00"), (4, "2028-03-01T00:00:00")):
+            sale(t, sid, 16, 1, BOX, "100.0000", cost="70.0000", small=1, exp_date=exp, counter_id="1")
+        self.assertTrue(self.run_import(tables=t)["ok"])
+        CashDrawer(self.db).open(self.ctx, 100000)
+        for sid in (1, 2, 3, 4):
+            er.return_items(self.db, self.ctx, str(sid), {"1": 1}, reason="رجع من العميل", key=f"k{sid}")
+        self.assertEqual([(r["batch_no"], r["expiry_date"], r["qty"]) for r in self.db.all(
+            "SELECT b.batch_no, b.expiry_date, s.qty FROM stock_balances s JOIN batches b ON b.id=s.batch_key WHERE s.item_id=?"
+            " ORDER BY b.expiry_date", (self.item("206")["id"],))], [("1-1", None, 6), ("1-1", "2028-03-31", 1)])

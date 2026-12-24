@@ -12,6 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.days import read_day
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..core.clock import local_today
@@ -175,6 +176,8 @@ def totals(db: Database, ctx: Context, *, status: str | None = None, month: str 
 
 
 def decide(db: Database, ctx: Context, eid: str, approve: bool, reason: str | None = None) -> dict:
+    if not isinstance(approve, bool):           # yes or no: the word "false" approved the expense (#268)
+        raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "approve"})
     e = get(db, ctx, eid)
     if e["status"] != "pending":
         raise Conflict("سبق اتخاذ قرار في هذا المصروف")
@@ -211,29 +214,29 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     """Owner only. Gross profit = sales (after discounts and returns) - cost of what was sold.
     Net profit = gross - approved expenses of the same period."""
     ctx.require("costs.read")
-    from ..sales.service import local_day_bounds
+    from ..sales.service import day_refunds, day_return_cost, local_day_bounds
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except ValueError:
         raise ValidationFailed("الفترة غير صحيحة")
     if d2 < d1:
         raise ValidationFailed("الفترة غير صحيحة")
-    lo, _ = local_day_bounds(d1)
-    _, hi = local_day_bounds(d2)
+    p = (ctx.org_id, ctx.branch_id, local_day_bounds(d1)[0], local_day_bounds(d2)[1])
     s = db.one("SELECT count(*) n, coalesce(sum(total - delivery_fee),0) sales, coalesce(sum(delivery_fee),0) fees,"
-               " coalesce(sum(discount_total),0) discount, coalesce(sum(returned_total),0) returns,"
                # U2-14: cash rounding, its own line (not sales), less what returns gave back
-               " coalesce(sum(rounding - coalesce((SELECT sum(r.rounding) FROM sale_returns r WHERE r.sale_id=sales.id"
-               " AND r.org_id=sales.org_id),0)),0) rounding FROM sales"
-               " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?",
-               (ctx.org_id, ctx.branch_id, lo, hi))
-    cost, unknown = Decimal(0), 0
+               " coalesce(sum(discount_total),0) discount, coalesce(sum(rounding),0) rounding FROM sales"
+               " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?", p)
+    # a return counts on the day it was made, with its cost, as on the sales page and in the day's review (#146): taken off
+    # the invoice's day, a month already read lost money when something of it came back after it ended
+    back = day_refunds(db, *p)
+    returns = back["total"] - back["rounding"]
+    back_cost, unknown = day_return_cost(db, *p)
+    cost = -back_cost * 100
     # one row per distinct unit cost (M-054): the sum of cost * qty is the same, added per cost instead of per allocation
     # row (561,616 rows took 2.1 s in Python); a row without a cost still counts once, as before
-    for a in db.all("SELECT a.unit_cost, sum(a.qty_base - a.returned_qty) q, count(*) n FROM sale_allocations a JOIN sale_lines l"
+    for a in db.all("SELECT a.unit_cost, sum(a.qty_base) q, count(*) n FROM sale_allocations a JOIN sale_lines l"
                     " ON l.id=a.sale_line_id JOIN sales x ON x.id=l.sale_id WHERE x.org_id=? AND x.branch_id=?"
-                    " AND x.status='completed' AND x.completed_at>=? AND x.completed_at<? GROUP BY a.unit_cost",
-                    (ctx.org_id, ctx.branch_id, lo, hi)):
+                    " AND x.status='completed' AND x.completed_at>=? AND x.completed_at<? GROUP BY a.unit_cost", p):
         if a["unit_cost"] is None:
             unknown += a["n"]
         else:
@@ -242,7 +245,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     from . import reconcile
     claim = reconcile.claim_discounts(db, ctx.org_id, d1.isoformat(), d2.isoformat())        # F108: lowers revenue
     supplier_disc = reconcile.discounts_received(db, ctx.org_id, d1.isoformat(), d2.isoformat())   # F106
-    revenue = s["sales"] - s["returns"] - claim
+    revenue = s["sales"] - returns - claim
     exp = [dict(r) for r in db.all(
         "SELECT c.name category, sum(e.amount) amount FROM expenses e JOIN expense_categories c ON c.id=e.category_id"
         " WHERE e.org_id=? AND e.branch_id=? AND e.status='approved' AND e.spent_on BETWEEN ? AND ? GROUP BY c.id ORDER BY 2 DESC",
@@ -252,9 +255,9 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     expenses_total = sum(e["amount"] for e in exp)
     gross = revenue - cost_p + s["fees"]
     return {"from": d1.isoformat(), "to": d2.isoformat(), "invoices": s["n"], "sales": s["sales"], "discount": s["discount"],
-            "returns": s["returns"], "revenue": revenue, "delivery_fees": s["fees"], "cost": cost_p, "gross_profit": gross,
-            "gross_margin_pct": round(gross / revenue * 100, 1) if revenue else None, "expenses": exp,
-            "claim_discounts": claim, "supplier_discounts": supplier_disc, "cash_rounding": s["rounding"],
+            "returns": returns, "revenue": revenue, "delivery_fees": s["fees"], "cost": cost_p, "gross_profit": gross,
+            "gross_margin_pct": round(gross / revenue * 100, 1) if revenue > 0 else None, "expenses": exp,
+            "claim_discounts": claim, "supplier_discounts": supplier_disc, "cash_rounding": s["rounding"] - back["rounding"],
             "expenses_total": expenses_total, "net_profit": gross - expenses_total + supplier_disc,
             "unknown_cost_lines": unknown,
             "pending_expenses": dict(pending)}

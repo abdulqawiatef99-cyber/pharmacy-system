@@ -40,9 +40,15 @@ def _aliases(sql: str) -> dict[str, str]:
     return out
 
 
-def _reads_history(detail: str, aliases: dict[str, str] | None = None) -> bool:
+def _open_invoices_only(sql: str, alias: str) -> bool:
+    """The statement asks this table for the invoices still open: a handful, however many years stand behind them."""
+    return re.search(rf"\b{alias}\.status\s*=\s*'draft'", sql) is not None
+
+
+def _reads_history(detail: str, aliases: dict[str, str] | None = None, sql: str = "") -> bool:
     """True when a plan step reads a growing table whole: a SCAN, an index built on the fly for the query
-    (AUTOMATIC ... INDEX: a scan each time), or a SEARCH narrowed only by columns all the history shares."""
+    (AUTOMATIC ... INDEX: a scan each time), or a SEARCH narrowed only by columns all the history shares
+    (the state of an invoice is one of them, unless it is the open ones that are asked for)."""
     words = detail.split()
     if len(words) < 2 or (aliases or {}).get(words[1], words[1]) not in GROWING:
         return False
@@ -50,7 +56,7 @@ def _reads_history(detail: str, aliases: dict[str, str] | None = None) -> bool:
         return True
     if words[0] == "SEARCH" and "(" in detail:
         cols = {c.split("=")[0].split(">")[0].split("<")[0].strip() for c in detail[detail.index("(") + 1:-1].split(" AND ")}
-        return cols <= BROAD
+        return cols <= BROAD and not ("status" in cols and _open_invoices_only(sql, words[1]))
     return False
 
 
@@ -63,6 +69,12 @@ class TestPlanReader(unittest.TestCase):
         self.assertTrue(_reads_history("SCAN m", names))
         self.assertTrue(_reads_history("SEARCH s USING INDEX ix_sales_org (org_id=? AND branch_id=? AND status=?)", names))
         self.assertFalse(_reads_history("SEARCH s USING INDEX ix_x (org_id=? AND completed_at>?)", names))
+        # the open invoices are a handful; the completed ones are the whole history, by the same index
+        step = "SEARCH s USING INDEX ix_sales_org (org_id=? AND branch_id=? AND status=?)"
+        self.assertFalse(_reads_history(step, names, sql + " AND s.status='draft'"))
+        self.assertTrue(_reads_history(step, names, sql + " AND s.status='completed'"))
+        self.assertTrue(_reads_history(step, names, sql + " AND s.status='completed' AND l.status='draft'"))
+        self.assertTrue(_reads_history("SCAN s", names, sql + " AND s.status='draft'"))
         self.assertFalse(_reads_history("SCAN items", _aliases("SELECT * FROM items WHERE 1")))
         self.assertEqual(_aliases("SELECT * FROM sales WHERE id=?"), {"sales": "sales"})
 
@@ -86,7 +98,7 @@ class QueryRecorder:
         for s in dict.fromkeys(self.selects()):
             names = _aliases(s)
             for row in self.db.conn.execute("EXPLAIN QUERY PLAN " + s).fetchall():
-                if _reads_history(row[3], names):
+                if _reads_history(row[3], names, s):
                     out.append((row[3], " ".join(s.split())[:200]))
         return out
 

@@ -127,8 +127,8 @@ class TestLongShiftReport(DocCase):
         cfg = rs.get(self.db, self.ctx.org_id)
         rows = docs.shift_rows("صيدلية تجربة", self.long_report(), cfg)
         t = "\n".join(f"{a} {b}" for _, a, b in rows)
-        self.assertIn("و 175 فاتورة آجلة كمان (الكشف كامل على الشاشة)", t)
-        self.assertIn("و 80 فتح للخزينة من غير بيع كمان (الكشف كامل على الشاشة)", t)
+        self.assertIn("و 175 فاتورة آجلة أخرى (الكشف كامل على الشاشة)", t)
+        self.assertIn("و 80 مرة فتح للخزينة بدون بيع أخرى (الكشف كامل على الشاشة)", t)
 
     @unittest.skipUnless(escpos.shaping_available(), "The real paper height needs libraqm (missing on Windows CI)")
     def test_the_summarised_report_fits_on_the_paper(self):

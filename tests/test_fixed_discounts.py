@@ -362,15 +362,16 @@ class CodexKeyboardCompletion(unittest.TestCase):
         body = _JS[start:submit]
         self.assertIn("isDiscField(active)) active.blur()", body)
         self.assertLess(body.index("active.blur()"), body.index("await finishSale("))
-        handler = _JS[submit:submit + 550]
+        handler = _JS[submit:_JS.index('const custBox = $("#posCust")', submit)]
         self.assertIn("const saved = await POS.saving;", handler)
-        self.assertIn("if (saved === false) { POS.saving = null; return; }", handler)
+        # nothing is sold after a save that failed, and the press says so (23/12: it used to end in silence)
+        self.assertRegex(handler, r"if \(saved === false\) \{[^}]*POS\.saving = POS\.refused = null;\s*toast\([^;]*;\s*return;\s*\}")
         # UX-27 PR2: the EGP fields (line and invoice) are discount fields too
         self.assertIn('const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");', _JS)
         for fn in (r"\nasync function patchLine\(", r"const invDisc = async \(mode\) =>"):
-            block = _JS[_re.search(fn, _JS).start():][:900]
+            block = _JS[_re.search(fn, _JS).start():][:1500]
             self.assertIn("POS.saving = (async () =>", block, fn)
-            self.assertIn("return false; }", block, fn)                       # a failed save stops the sale
+            self.assertRegex(block, r"return false;\s*\}", fn)                 # a failed save stops the sale
 
 
 class CodexReview400Round5(FixedCase):

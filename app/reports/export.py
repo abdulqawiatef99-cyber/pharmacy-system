@@ -63,8 +63,10 @@ def xlsx(spec: dict) -> bytes:
     if not isinstance(sheets, list) or not 1 <= len(sheets) <= MAX_SHEETS:
         raise ValidationFailed("لا يوجد جدول للتصدير")
     wb = Workbook()
+    wb.properties.creator = None                      # no author, instead of the library's name as one
     wb.remove(wb.active)
     used: set[str] = set()
+    room = Alignment(horizontal="right", indent=1)    # a figure never touches the words of the column on its right
     for sh in sheets:
         cols, rows = sh.get("columns") or [], sh.get("rows") or []
         if not cols or len(rows) > MAX_ROWS:
@@ -116,7 +118,10 @@ def xlsx(spec: dict) -> bytes:
                         _text(cell, v)
                 except (TypeError, ValueError):
                     _text(cell, v)
-                widths[j - 1] = max(widths[j - 1], min(60, len(str(v)) + 2))
+                figure = isinstance(cell.value, (int, float))
+                if figure:
+                    cell.alignment = room
+                widths[j - 1] = max(widths[j - 1], min(60, len(str(v)) + (5 if figure else 2)))
         if sh.get("total"):
             tr = r0 + len(rows) + 1
             for j, v in enumerate(sh["total"], 1):
@@ -129,6 +134,8 @@ def xlsx(spec: dict) -> bytes:
                     cell.value = v
                 else:
                     _text(cell, v)
+                if isinstance(cell.value, (int, float)):
+                    cell.alignment = room
                 cell.font = Font(bold=True)
         for j, w in enumerate(widths, 1):
             ws.column_dimensions[get_column_letter(j)].width = w

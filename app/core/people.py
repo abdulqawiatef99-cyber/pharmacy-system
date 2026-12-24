@@ -11,10 +11,10 @@ from . import accounts, approvals, audit, security
 from .clock import local_date_of, local_day_bounds
 from .errors import DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from .messages import msg
-from .numbers import whole_number
+from .numbers import normalize_digits, whole_number
 from .permissions import (APPROVER_ROLES, DEFAULT_ROLES, GROUPS, PERMISSIONS, PIN_LOGIN_ROLES, ROLE_ORDER, Context)
 
-WEAK_PINS = {"1234", "12345", "123456", "4321", "54321", "654321", "1212", "2580", "0852"}
+WEAK_PINS = {"2580", "0852", "102030", "010203"}
 # Wrong PINs typed for one approver in one day of the pharmacy before the approval box closes for him. Only his own
 # password sign-in opens it again; his account, his password and his quick PIN sign-in are never locked (owner 02/12).
 APPROVAL_PINS_A_DAY = 20
@@ -30,10 +30,20 @@ def _member(db: Database, ctx: Context, user_id: str) -> dict:
     return dict(m)
 
 
+def _easy_pin(pin: str) -> bool:
+    """What a colleague tries first: one digit over and over, a run up or down (0123, 7890, 987654), a piece that repeats
+    (1212, 123123), pairs (1122, 112233), and a year somebody could be born in or that we are in."""
+    d = [int(c) for c in pin]
+    steps = {(b - a) % 10 for a, b in zip(d, d[1:])}
+    return ("".join(map(str, d)) in WEAK_PINS or len(steps) == 1 and steps <= {0, 1, 9}
+            or any(d == d[:n] * (len(d) // n) for n in (2, 3)) or d[::2] == d[1::2]
+            or len(d) == 4 and 1940 <= int(pin) <= 2039)
+
+
 def _check_pin_format(pin: str) -> None:
-    if not pin.isdigit() or not 4 <= len(pin) <= 6:
+    if not pin.isdecimal() or not 4 <= len(pin) <= 6:
         raise ValidationFailed(msg("auth.pin_length"))
-    if len(set(pin)) == 1 or pin in WEAK_PINS:
+    if _easy_pin(pin):
         raise ValidationFailed(msg("auth.pin_weak"))
 
 
@@ -41,7 +51,7 @@ def _check_pin_format(pin: str) -> None:
 def set_pin(db: Database, ctx: Context, user_id: str, pin: str) -> None:
     if user_id != ctx.user_id:
         ctx.require("users.manage")
-    pin = str(pin or "").strip()
+    pin = normalize_digits(pin or "").strip()
     _check_pin_format(pin)
     if _member(db, ctx, user_id)["role_code"] == "owner" and user_id != ctx.user_id:
         raise Forbidden("الرقم السري للمالك يغيّره هو فقط", code="owner_locked")   # #131
@@ -62,7 +72,9 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str, asked_by: C
     if u is None or not u["pin_hash"]:
         security.dummy_verify(str(pin))
         raise generic
-    if not security.verify_password(str(pin), u["pin_hash"]):
+    typed, number = str(pin), normalize_digits(pin)          # ٢٥٨٠ on a phone is the 2580 of the till
+    if not security.verify_password(number, u["pin_hash"]) and not (
+            typed != number and security.verify_password(typed, u["pin_hash"])):      # set before 23/12/2026 with those digits
         _failed_pin(db, u, org_id, asked_by)
         raise generic
     return dict(u)
@@ -371,7 +383,7 @@ def reset_password(db: Database, ctx: Context, user_id: str, password: str,
     m = _member(db, ctx, user_id)
     if m["role_code"] == "owner" and user_id != ctx.user_id:
         raise Forbidden("كلمة سر المالك يغيّرها هو فقط", code="owner_locked")
-    problems = security.check_password_policy(password)
+    problems = security.check_password_policy(password, m["username"])
     if problems:
         raise ValidationFailed("؛ ".join(problems))
     with db.transaction():       # failed_logins/locked_until: unused legacy columns, only zeroed here (never a lock)

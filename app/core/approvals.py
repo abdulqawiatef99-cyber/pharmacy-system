@@ -7,6 +7,7 @@ grant is only issued against one. A write grant may authorize that write once.
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import threading
 import time
@@ -17,6 +18,9 @@ from .messages import msg
 from .permissions import APPROVER_ROLES, OWNER_DECISION, PASSWORD_SESSION_PERMISSIONS, Context
 
 TTL_SECONDS = 90
+# An invoice someone else sold, opened by an approval, is read again while its return is made (its figures, the page drawn
+# after the save). Reading one invoice that is on the screen already: the longer time opens nothing more.
+INVOICE_TTL = 600
 CHALLENGE_TTL = 300
 MAX_GRANTS = 500
 DISCOUNT = "discount"
@@ -25,6 +29,8 @@ CASH_REFUND = "sales.refund_other_method"
 # with his own PIN typed fresh and a written reason, like the cash refund: alone at night there is nobody else.
 COURIER_OVERRIDE = "cash.close"
 COURIER_OVERRIDE_ACTIONS = frozenset({"POST /api/cash/close", "POST /api/cash/open"})
+# The rights a return is saved with that are not asked for while its figures are only shown (nothing is written then)
+SEEN_BEFORE_THE_SAVE = frozenset({"sales.return_late", "sales.return_restricted"})
 
 
 @dataclass(frozen=True)
@@ -153,11 +159,12 @@ def issue(ctx: Context, session: str, approver_id: str, action: str, perm: str, 
                 == (subject, approver_id, action, intent)):
             perms |= old.perms
             del _grants[key]
-        grant = Grant(subject, approver_id, action, frozenset(perms), now + TTL_SECONDS, intent)
+        ttl = INVOICE_TTL if intent is None and re.fullmatch(r"GET /api/sales/[^/]+", action) else TTL_SECONDS
+        grant = Grant(subject, approver_id, action, frozenset(perms), now + ttl, intent)
         if intent is not None and (perm == CASH_REFUND
                                    or (perm == COURIER_OVERRIDE and action in COURIER_OVERRIDE_ACTIONS)):
             _challenges[_digest(challenge_token)] = replace(origin, pin_confirmed=True)
-        return _store(_grants, grant, now), TTL_SECONDS
+        return _store(_grants, grant, now), ttl
 
 
 def apply(ctx: Context, session: str, token: str, action: str, access_of,

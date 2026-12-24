@@ -6,6 +6,8 @@ might be. Nothing is changed here: the screen's «صحّح» button opens the it
 Checks (worst first):
 - pack_vs_name: the count written in the name (e.g. «21TAB») does not fit the pack size. Real case: RANXAPIN 10MG
   21TAB with a pack of 6 strips; 21 tablets cannot be 6 equal strips, the real box is 3 strips of 7.
+- sold_in_parts: the card says «box of 1» and the old program sold it by the strip or the sachet (estock_parts), most
+  often sold first. The order counts each of them as a box, and the program cannot sell one, until its pack is corrected.
 - unit_price_split: the box price does not divide by the units in it, so units sold one by one add up to a different
   total than the box (strip price × strips ≠ box price).
 - no_public_price: public price 0 or missing (not a service) — the person's own «بدون سعر» tick too, marked
@@ -26,8 +28,10 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 
-from ..catalog.normalize import parse_name
+from ..catalog.normalize import pack_question, parse_name
 from ..core.permissions import Context
+from ..dataimport.estock_parts import sold_in_parts
+from ..dataimport.migration_review import WHOLE_PACK
 from ..db import Database
 
 ORDER = {"bad": 0, "warn": 1}
@@ -91,7 +95,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     org = ctx.org_id
     costs = ctx.can("costs.read")
     items = db.all(
-        "SELECT i.id, i.code, i.name_en, i.name_ar, i.name_norm, i.pack_size, i.base_unit_name, i.public_price,"
+        "SELECT i.id, i.code, i.name_en, i.name_ar, i.name_norm, i.dosage_form, i.pack_size, i.base_unit_name, i.public_price,"
         " i.is_service, coalesce(i.no_price,0) no_price, coalesce(sb.q,0) stock, coalesce(sb.no_exp,0) no_exp"
         " FROM items i LEFT JOIN (SELECT s.item_id, sum(s.qty) q,"
         "   sum(CASE WHEN s.qty>0 AND (s.batch_key='' OR b.expiry_date IS NULL) THEN s.qty ELSE 0 END) no_exp"
@@ -117,12 +121,20 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     bc_rows = db.all("SELECT barcode, item_id FROM item_barcodes WHERE org_id=?", (org,))
     out: list[dict] = []
     credit: dict[str, int] | None = None              # review g8: one grouped query, only once a pack problem shows
+    parts = sold_in_parts(db, ctx, {i["id"] for i in items if (i["pack_size"] or 1) <= 1 and not i["is_service"]} - {
+        r["entity_id"] for r in db.all("SELECT entity_id FROM audit_log WHERE org_id=? AND action=?", (org, WHOLE_PACK))})
     for it in items:
         ps, pub, svc = max(1, it["pack_size"] or 1), it["public_price"], bool(it["is_service"])
-        pk = pack_problem(it["name_en"] or it["name_ar"] or "", ps, it["base_unit_name"])
+        pk, part = pack_problem(it["name_en"] or it["name_ar"] or "", ps, it["base_unit_name"]), parts.get(it["id"])
+        if credit is None and (part or pk and not svc):
+            credit = open_credit_by_item(db, ctx)
+        if part:
+            out.append(_row(it, "sold_in_parts", "bad", f"الكارت بيقول العلبة 1، واتباع {part['times']} مرة في إي ستوك بـ"
+                            f" {_egp(part['price'])} والعلبة بـ {_egp(part['box'])}: غالبًا جزء من {part['part']}."
+                            " عدّ اللي جوه العلبة وصحّح العبوة", suggest=[part["part"]], pack_size=ps, times=part["times"],
+                            ask=pack_question(it["dosage_form"], it["name_en"], it["name_ar"]) or "strips",
+                            open_credit=credit.get(it["id"], 0)))
         if pk and not svc:
-            if credit is None:
-                credit = open_credit_by_item(db, ctx)
             out.append(_row(it, "pack_vs_name", "bad", pk["text"], suggest=pk["suggest"], pack_size=ps,
                             open_credit=credit.get(it["id"], 0)))
         if not svc and ps > 1 and pub and pub % ps:
@@ -165,7 +177,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             if it:
                 out.append(_row(it, "barcode_is_other_code", "warn",
                                 f"الباركود {b['barcode']} هو نفسه كود صنف تاني — المسح ممكن يجيب الصنف الغلط"))
-    out.sort(key=lambda r: (ORDER[r["status"]], r["key"], r["name"]))
+    out.sort(key=lambda r: (ORDER[r["status"]], r["key"], -r.get("times", 0), r["name"]))
     counts: dict[str, int] = {}
     for r in out:
         counts[r["key"]] = counts.get(r["key"], 0) + 1

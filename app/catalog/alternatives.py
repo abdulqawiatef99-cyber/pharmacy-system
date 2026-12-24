@@ -15,6 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit
 from ..core.errors import NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import FORM_GROUP, ingredient_key, normalize_text
@@ -48,8 +49,8 @@ def rank(db: Database, ctx: Context, rows: list[dict], today: date | None = None
         # expired stock is not "in stock" and never outranks one that can be handed over (#324 S40)
         day = today.isoformat()
         for s in db.all(f"SELECT sb.item_id, sum(sb.qty) q,"
-                        f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x,"
-                        f" min(CASE WHEN sb.qty>0 AND b.expiry_date>=? THEN b.expiry_date END) e"
+                        f" sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END) x,"
+                        f" min(CASE WHEN sb.qty>0 AND {LAST_DAY}>=? THEN b.expiry_date END) e"
                         f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                         f" WHERE sb.org_id=? AND sb.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'"
                         f" AND sb.item_id IN ({marks}) GROUP BY sb.item_id",

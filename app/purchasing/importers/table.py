@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 from ...catalog.normalize import normalize_text
 from ..model import (ExtractedInvoice, ExtractedLine, normalize_percent_column, parse_date,
-                     parse_decimal, parse_expiry, parse_int, parse_percent, parse_qty_bonus)
+                     parse_decimal, parse_file_expiry, parse_int, parse_percent, parse_qty_bonus)
 
 # field -> synonyms (already normalized: lowercase, Arabic letters unified)
 HEADERS: dict[str, list[str]] = {
@@ -196,7 +196,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
     signed = any(_has_percent_sign(v.get("discount_pct")) for v in raw_lines)
     values = [parse_percent(v.get("discount_pct")) if not _is_fraction_text(v.get("discount_pct"))
               else parse_decimal(v.get("discount_pct")) for v in raw_lines]
-    discounts, converted = (values, False) if signed else normalize_percent_column(values)
+    discounts, converted = (values, False) if signed or _percent_by_its_sums(raw_lines, values) else normalize_percent_column(values)
     if converted:
         inv.warnings.append("discount_fraction_converted")
 
@@ -221,7 +221,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
             elif f == "discount_pct":
                 val = disc
             elif f == "expiry_date":
-                val, prec = parse_expiry(raw)
+                val, prec = parse_file_expiry(raw)
                 line.expiry_precision = prec
             else:
                 val = parse_decimal(raw)
@@ -241,6 +241,22 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
         inv.warnings.append("no_lines")
         inv.titles_only = not any(str(c).strip() for r in rows[hi + 1:] for c in r if c is not None)
     return inv
+
+
+def _percent_by_its_sums(raw_lines: list[dict[str, Any]], discounts: list) -> bool:
+    """Do the sheet's own net prices or line totals say that its small discounts are per cents as written (0.5 is half a
+    per cent, #284)? Each line that fits one of the two readings votes; without such a line the column is read as before."""
+    votes = 0
+    for vals, disc in zip(raw_lines, discounts):
+        price, net, total = (parse_decimal(vals.get(f)) for f in ("public_price", "unit_net_price", "line_total"))
+        qty = parse_int(vals.get("qty")) or (parse_qty_bonus(vals.get("qty")) or (0,))[0]
+        if net is None and total is not None and qty > 0:
+            net = total / qty
+        if disc and 0 < disc <= 1 and price and price > 0 and net is not None:
+            as_fraction, as_percent = (abs(price * (1 - disc / part) - net) for part in (1, 100))
+            if min(as_fraction, as_percent) * 200 <= price:           # within half a per cent of the price: rounding, not a tax
+                votes += 1 if as_percent < as_fraction else -1
+    return votes > 0
 
 
 def _has_percent_sign(v) -> bool:

@@ -44,7 +44,7 @@ def _when(cfg: dict, iso: str | None) -> str:
 def _rest(items: list | None, limit: int, what: str) -> Rows:
     """One line counting the detail lines left off the paper, or nothing when they all fit."""
     extra = len(items or []) - limit
-    return [("detail", f"و {extra} {what} كمان (الكشف كامل على الشاشة)", "")] if extra > 0 else []
+    return [("detail", f"و {extra} {what} أخرى (الكشف كامل على الشاشة)", "")] if extra > 0 else []
 
 
 def _name(it: dict, cfg: dict) -> str:
@@ -62,7 +62,7 @@ def return_rows(org: str, x: dict, cfg: dict) -> Rows:
     exchange = x["exchange"]
     parts = exchange["refund_due"] if exchange else x["refund_payments"]
     total_back = exchange["settled"]["refund"] if exchange else r["total"]
-    sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%Y-%m-%d")
+    sold = accounts.parse_iso(sale["completed_at"]).astimezone().strftime("%d/%m/%Y")
     out: Rows = [("title", cfg.get("title") or org, "")]
     out.extend(("center", ln, "") for ln in cfg.get("lines") or () if ln)
     if cfg.get("header"):
@@ -90,7 +90,7 @@ def return_rows(org: str, x: dict, cfg: dict) -> Rows:
 
 def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     """Closing report (as the /shift-report page): sales, cash, counted money, difference, drawer, signatures."""
-    from ..sales.cash import DENOMINATIONS
+    from ..sales.cash import DENOMINATIONS, difference_word
     t = lambda iso: _when(cfg, iso)  # noqa: E731
     m = _amount
     k = r["cash_by_kind"]
@@ -131,7 +131,10 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     if r["counted_cash"] is not None:             # a shift still open has not been counted (the print answered 500)
         out.append(("total", "المعدود", m(r["counted_cash"])))
     if r["status"] == "closed":
-        out.append(("total", "مطابق" if not diff else ("عجز" if diff < 0 else "زيادة"), m(abs(diff or 0))))
+        out.append(("total", difference_word(diff), m(abs(diff or 0))))
+        # as its page says it: a courier's cash recorded by mistake and corrected to credit after the close is no real shortage
+        out.extend(("row", f"من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل", m(c["cash_amount"]))
+                   for c in r.get("delivery_corrections") or [])
     if r["by_channel"]:
         out.append(("rule", "", ""))
         for c in r["by_channel"]:
@@ -150,10 +153,10 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
         out.extend(("row", f"خصم {d['name'] or ''} ({d['n']} فاتورة)", m(d["total"])) for d in disc)
     fl = r.get("float_left")
     if r["status"] == "closed" and fl is not None:
-        out.extend([("rule", "", ""), ("row", "الفكة اللي فضلت في الخزينة", m(fl))])
+        out.extend([("rule", "", ""), ("row", "الفكة المتروكة في الخزينة", m(fl))])
         keep = (r.get("float_split") or {}).get("keep") or {}
         out.extend(("row", f"{int(d) / 100:g} × {n}", m(int(d) * n)) for d, n in sorted(keep.items(), key=lambda kv: -int(kv[0])))
-        out.append(("row", "اتحوّل للخزينة الرئيسية", m((r["counted_cash"] or 0) - fl)))
+        out.append(("row", "المحوَّل إلى الخزينة الرئيسية", m((r["counted_cash"] or 0) - fl)))
         if r.get("float_short"):
             out.append(("row", "الفكة للشيفت الجاي ناقصة", m(r["float_short"])))
             if r.get("float_target"):
@@ -167,7 +170,7 @@ def shift_rows(org: str, r: dict, cfg: dict) -> Rows:
     for d in r["drawer_manual"][:DRAWER_LINES]:
         why = f"{t(d['at'])} {d.get('by') or ''} — {d.get('reason') or ''}" + (f" : {d['note']}" if d.get("note") else "")
         out.append(("detail", why + (" (فشل)" if d.get("outcome") == "failed" else ""), ""))
-    out.extend(_rest(r["drawer_manual"], DRAWER_LINES, "فتح للخزينة من غير بيع"))
+    out.extend(_rest(r["drawer_manual"], DRAWER_LINES, "مرة فتح للخزينة بدون بيع"))
     out.extend([("rule", "", ""), ("small", "توقيع الكاشير: ..................", ""),
                 ("small", "توقيع المستلم: ..................", "")])
     return out
@@ -185,14 +188,14 @@ def slip_rows(org: str, r: dict, cfg: dict) -> Rows:
                  ("small", f"إلى {_when(cfg, r['closed_at'])} ({r['closed_by_name'] or ''})", ""),
                  ("rule", "", ""), ("row", "رصيد البداية (الفكة)", _amount(r["opening_cash"] or 0))]
     if r["counted_cash"] is None:
-        out.append(("row", "الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه", ""))
+        out.append(("row", "الشيفت ما زال مفتوحًا: اطبع الإيصال بعد إغلاقه", ""))
     else:
-        out.append(("row", "اللي اتعده في الخزينة", _amount(r["counted_cash"])))
+        out.append(("row", "ما عُدّ في الخزينة", _amount(r["counted_cash"])))
         if r["float_left"] is not None:
-            out.extend([("row", "الفكة اللي فضلت للشيفت الجاي", _amount(r["float_left"])),
-                        ("total", "اللي بيتسلّم", _amount(r["counted_cash"] - r["float_left"]))])
+            out.extend([("row", "الفكة المتروكة للشيفت التالي", _amount(r["float_left"])),
+                        ("total", "المبلغ المسلَّم", _amount(r["counted_cash"] - r["float_left"]))])
     out.extend([("rule", "", ""), ("small", "الاسم والتوقيع: ................", ""),
-                ("small", "ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.", "")])
+                ("small", "هذا إيصال التسليم فقط. تفاصيل الشيفت الكاملة للمالك والمدير.", "")])
     return out
 
 

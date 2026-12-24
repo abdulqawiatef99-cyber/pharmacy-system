@@ -4,12 +4,16 @@ from __future__ import annotations
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
+from math import lcm
 
-from ..core import notify
+from ..core import accounts, notify
 from ..core.errors import ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
+from ..sales.estock_returns import day_returns
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
 from ..core.clock import pharmacy_tz
@@ -66,6 +70,8 @@ def sales_report(db: Database, ctx: Context, date_from: str, date_to: str) -> di
         h["total"] += r["total"] or 0
     for when, r in local_buckets(db, "r.created_at", refund_cols, RETURN_ACTIVITY, p):
         add_day(when, r)
+    for x in day_returns(db, *p):                          # of the old program's invoices
+        add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {"returns": x["refund"], "refund_total": x["refund"]})
     daily = [days[k] for k in sorted(days)]
     by_hour = [hours[k] for k in sorted(hours)]
     by_user = [dict(r) for r in db.all(
@@ -89,6 +95,17 @@ _RETURNED = ("(s.returned_total > 0 OR EXISTS (SELECT 1 FROM sale_returns r WHER
              " AND r.org_id=s.org_id))")
 
 
+def units_sold(sold: dict, pack: int | None) -> tuple[int, int]:
+    """`sold`: units by the pack the item had when they were sold. Their sum, never rounded, and the pack whose units it counts:
+    today's (ten boxes sold while the card said «box of 1» are 240 sachets once it says 24), or, when that would leave a part
+    of a unit (a sachet of a box of 24, and the card says «box of 1» now), the smaller unit they were sold in."""
+    pack = pack or 1
+    boxes = sum((Fraction(q, then or pack) for then, q in sold.items()), Fraction(0))
+    if (boxes * pack).denominator != 1:
+        pack = lcm(pack, *(then for then, q in sold.items() if then and q))
+    return int(boxes * pack), pack
+
+
 def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[dict]:
     """Items sold in the period, net of their returns through the period end.
 
@@ -102,14 +119,14 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
     by_item: dict[str, dict] = {}
 
     def of(item_id: str) -> dict:
-        return by_item.setdefault(item_id, {"item_id": item_id, "qty": 0, "revenue": 0, "unknown": 0, "costs": []})
+        return by_item.setdefault(item_id, {"item_id": item_id, "sold": {}, "revenue": 0, "unknown": 0, "costs": []})
 
-    # 1. what was kept and at which recorded cost: one row per item and cost (exact: the stored decimal unit
-    #    costs, never SQLite REAL). Every completed line has at least one allocation, so every item sold is here
-    for r in db.all("SELECT l.item_id, a.unit_cost, sum(a.qty_base - a.returned_qty) q, count(*) n"
-                    + _SOLD.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id, a.unit_cost", p):
+    # 1. what was kept, in which pack and at which recorded cost: one row per item, pack and cost (exact: the stored
+    #    decimal unit costs, never SQLite REAL). Every completed line has at least one allocation, so every item sold is here
+    for r in db.all("SELECT l.item_id, a.unit_cost, a.pack_size, sum(a.qty_base - a.returned_qty) q, count(*) n"
+                    + _SOLD.format(allocations=_ALLOCATIONS) + " GROUP BY l.item_id, a.unit_cost, a.pack_size", p):
         d = of(r["item_id"])
-        d["qty"] += r["q"]
+        d["sold"][r["pack_size"]] = d["sold"].get(r["pack_size"], 0) + r["q"]
         if r["unit_cost"] is None:
             d["unknown"] += r["n"]
         else:
@@ -143,7 +160,7 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
         for a in allocs:
             restored = kept[a["id"]] - (a["qty_base"] - a["returned_qty"])
             if restored:
-                item["qty"] += restored
+                item["sold"][a["pack_size"]] = item["sold"].get(a["pack_size"], 0) + restored
                 if a["unit_cost"] is not None:
                     item["costs"].append((a["unit_cost"], restored))
         item["revenue"] += outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["line_id"],
@@ -158,9 +175,12 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
         i = names.get(d["item_id"], {})
         if i.get("hidden") and not ctx.can("items.hidden"):
             i = {**i, "name_en": "—", "name_ar": None}       # masked as in Invoices (#324 R7)
+        qty, counted_in = units_sold(d["sold"], i.get("pack_size"))
         out = {"item_id": d["item_id"], "name_en": i.get("name_en"), "name_ar": i.get("name_ar"),
                "pack_size": i.get("pack_size"), "base_unit_name": i.get("base_unit_name"),
-               "qty": d["qty"], "revenue": d["revenue"]}
+               "qty": qty, "revenue": d["revenue"]}
+        if counted_in != (i.get("pack_size") or 1):          # a smaller unit than today's: its own pack, and not today's name
+            out.update(pack_size=counted_in, base_unit_name=None)
         if show_cost and not d["unknown"]:
             cost = sum((Decimal(c) * q * 100 for c, q in d["costs"]), Decimal(0))
             out["profit"] = d["revenue"] - cost_piasters(cost)
@@ -191,7 +211,7 @@ def expiry_strip(db: Database, ctx: Context, months: int, today: date | None = N
     cutoff = out["cutoff"]
     hidden = int(ctx.can("items.hidden"))
     n = db.one(
-        "SELECT count(*) n, coalesce(sum(CASE WHEN b.expiry_date < ? THEN 1 ELSE 0 END), 0) expired"
+        f"SELECT count(*) n, coalesce(sum(CASE WHEN {LAST_DAY} < ? THEN 1 ELSE 0 END), 0) expired"
         " FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key JOIN items i ON i.id=sb.item_id"
         " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
         " AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?)",
@@ -223,8 +243,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
     # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
     # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
     # one flag per list: with one flag for both, the screen could not say which list was cut (M-044)
-    for list_name, cond, args in (("expired", "b.expiry_date < ?", (today.isoformat(),)),
-                                  ("near_expiry", "b.expiry_date >= ? AND b.expiry_date <= ?",
+    for list_name, cond, args in (("expired", f"{LAST_DAY} < ?", (today.isoformat(),)),
+                                  ("near_expiry", f"{LAST_DAY} >= ? AND b.expiry_date <= ?",
                                    (today.isoformat(), soon))):
         rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
@@ -334,7 +354,7 @@ def home(db: Database, ctx: Context) -> dict:
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
                    " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, soon))["c"]
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
+                         f" AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
         if expired:
             out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports"})
         if n - expired > 0:

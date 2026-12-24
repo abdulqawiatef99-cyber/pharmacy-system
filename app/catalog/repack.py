@@ -13,12 +13,16 @@ Each balance change is an append-only 'adjustment' movement (ref_type 'pack_fix'
 Refused while the item is on an unfinished sale or in an open stock count (both hold base units of the old size).
 After it, a return or void of a sale completed before the correction, or the cancel of a purchase approved before
 it, would put back old-size units; `inventory.service.post_movement` refuses those (`guard_reversal`).
+What the ledger wrote before it stays as it was written, in the older pack's units: whoever adds up past sales takes the
+difference from `sold_before`, and whoever compares with a past cost asks `cost_now` (the order asked for a twenty-fourth
+of what had been sold, and the next purchase at the same price was stopped as a strange one).
 Open credit invoices that sold the item are only counted and shown (U3-1): their money does not change.
 """
 from __future__ import annotations
 
 import json
 from decimal import Decimal
+from fractions import Fraction
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
@@ -27,6 +31,9 @@ from ..db import Database
 from ..inventory import service as inv
 
 ACTION = "item.pack_corrected"
+# in the select list of a reader of past figures (its parameter: the pharmacy): was any pack ever corrected? Nearly always none,
+# and then nothing else is asked
+ANY_SQL = f"(SELECT count(*) FROM audit_log WHERE org_id=? AND action='{ACTION}')"
 
 
 def _half_up_scale(q: int, num: int, den: int) -> int:
@@ -149,6 +156,77 @@ def corrected_seq(db: Database, org_id: str, item_id: str) -> int:
         return int(json.loads(r["after_json"]).get("ledger_seq") or 0) if r else 0
     except (TypeError, ValueError):
         return 0
+
+
+def cost_now(movement, pack: int, older: list[tuple[int, int, str]]) -> Decimal:
+    """The unit cost of a past movement (its `unit_cost` and its rowid as `position`) for one unit of today's `pack`: the box
+    bought at 227.52 before it was corrected to 24 sachets cost 9.48 a sachet. `older`: the item's own from older_packs()."""
+    cost = Decimal(movement["unit_cost"])
+    then = next((was for upto, was, _ in older if movement["position"] <= upto), pack)
+    return cost if then == pack else cost * then / pack
+
+
+def older_packs(db: Database, org_id: str, item_ids=None) -> dict[str, list[tuple[int, int, str]]]:
+    """{item: [(ledger position just before a correction, the pack until then, when), ...]}, oldest first."""
+    ids = None if item_ids is None else json.dumps(list(item_ids))
+    out: dict[str, list[tuple[int, int, str]]] = {}
+    for r in db.all("SELECT entity_id, before_json, after_json, at FROM audit_log WHERE org_id=? AND action=?"
+                    " AND (? IS NULL OR entity_id IN (SELECT value FROM json_each(?))) ORDER BY at, rowid", (org_id, ACTION, ids, ids)):
+        try:
+            out.setdefault(r["entity_id"], []).append(
+                (int(json.loads(r["after_json"])["ledger_seq"]), max(1, int(json.loads(r["before_json"])["pack_size"])), r["at"]))
+        except (TypeError, ValueError, KeyError):       # a record that does not say where it stands moves nothing
+            continue
+    return out
+
+
+def _packs(db: Database, org_id: str, item_ids) -> dict[str, int]:
+    return {r["id"]: max(1, int(r["pack_size"] or 1)) for r in db.all(
+        "SELECT id, pack_size FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))", (org_id, json.dumps(list(item_ids))))}
+
+
+def _micro(at: str) -> str:
+    """A time as text, to the microsecond: the database's own default writes three digits, the audit six."""
+    return at.rstrip("Z").ljust(26, "0")
+
+
+def uploaded_now(db: Database, org_id: str, rows) -> list[dict]:
+    """Months of sales uploaded for the forecast (rows of consumption_history: `item_id`, `qty_base`, `created_at`, ANY_SQL as
+    `corrected`), each in the units of the pack its item has today. What was uploaded stays as it was written and is converted here, exact:
+    a figure rounded at the correction was gone for good (one unit of a box of 24 became no box; Codex on 941)."""
+    rows = [dict(r) for r in rows]
+    older = older_packs(db, org_id, {r["item_id"] for r in rows}) if rows and rows[0]["corrected"] else {}
+    now = _packs(db, org_id, older) if older else {}
+    for r in rows:
+        then = next((was for _, was, at in older.get(r["item_id"], ()) if _micro(r["created_at"]) < _micro(at)), None)
+        if then and r["item_id"] in now:
+            r["qty_base"] = Fraction(r["qty_base"] * now[r["item_id"]], then)
+    return rows
+
+
+def sold_before(db: Database, ctx: Context, since: str, until: str | None = None, *, item_ids=None, part: str = "''",
+                part_args=(), own_lots: str = "") -> dict[tuple[str, str], Fraction]:
+    """What to add to the units sold from `since` (up to `until`) to have them in the units of today's pack: ten boxes sold
+    while the card said «box of 1» are 240 sachets once it says 24, so 230 more than the ledger's 10. Net of returns, by item
+    and by `part` (an SQL expression on the movement m: its month); `own_lots`: a condition on its lot b. Only corrected items
+    are in the answer, and nothing of the ledger is changed."""
+    older = older_packs(db, ctx.org_id, item_ids)
+    if not older:
+        return {}
+    now = _packs(db, ctx.org_id, older)
+    spans = [(iid, start, upto, pack) for iid, steps in older.items() if iid in now
+             for start, (upto, pack, _) in zip([0, *(upto for upto, _, _ in steps)], steps) if pack != now[iid]]
+    out: dict[tuple[str, str], Fraction] = {}
+    for r in db.all(
+            f"SELECT m.item_id i, {part} p, json_extract(j.value,'$[3]') pack, -sum(m.qty_delta) units FROM json_each(?) j"
+            " CROSS JOIN stock_movements m LEFT JOIN batches b ON b.id=m.batch_id WHERE m.org_id=? AND m.branch_id=?"
+            " AND m.item_id=json_extract(j.value,'$[0]') AND m.rowid>json_extract(j.value,'$[1]')"
+            " AND m.rowid<=json_extract(j.value,'$[2]') AND m.movement_type IN ('sale','sale_return') AND m.created_at>=?"
+            " AND (? IS NULL OR m.created_at<?)" + own_lots + " GROUP BY m.item_id, p, pack",
+            (*part_args, json.dumps(spans), ctx.org_id, ctx.branch_id, since, until, until)):
+        key = (r["i"], r["p"])
+        out[key] = out.get(key, Fraction(0)) + int(r["units"]) * (Fraction(now[r["i"]], r["pack"]) - 1)
+    return out
 
 
 def guard_reversal(db: Database, org_id: str, item_id: str, movement_type: str, ref_type: str | None,

@@ -48,7 +48,7 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    - if the refund is larger than what is left of all parts, the return is refused.
    - The account part needs the invoice's customer mapped to a program customer (`map_customers`).
 6. **Stock back** into the item's batch for that E-Stock batch: batch number `store-counter` (as the import),
-   expiry = the line's `exp_date`, cost per base unit = `buy_price / pack` (6 decimals, as the import). Service
+   expiry = the line's `exp_date` (its first of a month is the month's end, as the move stores it), cost per base unit = `buy_price / pack` (6 decimals, as the import). Service
    items take no stock.
 7. **Permissions**: `sales.return`; the E-Stock cashier is never the current user, so `sales.return_others`;
    older than the return window (`return_window_days`): `sales.return_late`; an item of a no-return category
@@ -65,6 +65,21 @@ must not refund more than was paid, put stock back twice, or lose track of what 
    return (every readable return document, twenty or more, has a mark on its line), an invoice with no mark on its lines
    is free, and one with a mark stays held: how much of it is this row's, and its money, are not known. Before 22/12/2026
    one such row refused every old invoice (40 of 40 tried on the pharmacy's PC).
+10. **The hospital's claim** (`hikma_claim.claim`): the old invoices of its branches were claimed by hand before the move, so
+   what came off the account for one of them is taken off the claim of the period the return was made in, on the line of
+   the earlier claims' returns: cost and half the margin for the pharmacy's goods, half the margin for the hospital's own.
+   What was paid at the counter was never claimed and takes nothing off.
+   The goods were the hospital's own only when all of it is known: the invoice is of a branch of the hospital this pharmacy
+   bills; its store had stock in the table the move read (`import_runs.report.source`, kept in the archive); and the move took
+   none of it (every row it took says its store, `import_rows.raw`; a lot's number may be missing and proves nothing). Anything
+   less, a store that was empty included, and the goods are the pharmacy's. That it bills the hospital is known before its
+   first claim is recorded: the hospital's store is open, or a branch's customer was chosen by hand, or a claim is on record;
+   the old program's codes alone (50, 10) do not say it. The hospital's goods go back into a lot of the hospital's, never onto
+   the pharmacy's shelf or its average cost, and the return's record says whose they were (`owner`).
+11. **The reports of the day** (`day_returns`): the return counts on the day it was made, as any return of an earlier invoice, by
+   the way its money went back and with the cost its goods had: the day's review, the sale screen, the sales report, the
+   profit, the returns report, the staff's report, the check before the close and the owner's summary of the shift. The
+   reports that go by invoice do not carry it, for its invoice is not among theirs.
 
 ## Not here
 Supplier returns against an old E-Stock purchase (same pattern over `Purchase_details`), screens, receipts.

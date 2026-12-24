@@ -209,6 +209,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "تنبيهات السلامة الدوائية تحتاج قرارًا قبل إتمام البيع: افتح كل تنبيه واختر القرار أو اكتب سبب التجاوز، ثم أتمم البيع",
         "en": "Drug safety alerts need a decision before completing the sale: open each alert, choose the decision or type the override reason, then complete the sale",
     },
+    "sale.safety_reason_short": {
+        "ar": "سبب الاستمرار قصير: اكتبه في {n} حروف على الأقل، ثم أتمم البيع",
+        "en": "The reason for going on is too short: write at least {n} letters, then complete the sale",
+    },
     "sale.patient_phone_required": {
         "ar": "صرف السودوإفيدرين يحتاج رقم الهاتف المحمول للمريض (11 رقمًا) في خانة بيانات المريض، للتحقق من عدم الصرف له خلال أسبوع",
         "en": "Dispensing pseudoephedrine needs the patient's mobile number (11 digits) in the patient box, to check it was not dispensed to him within a week",
@@ -1067,6 +1071,35 @@ MESSAGES.update({
         "ar": "{name}: تعود الموافقة عندما يسجّل الدخول بكلمة المرور من جديد، والأفضل أن يغيّر رقمه السري",
         "en": "{name}: approval comes back when he signs in with his password again, and it is better that he changes his PIN",
     },
+    # what an approval opens, line by line (core/approval_words.py)
+    "approval.open_colleague": {"ar": "فتح فاتورة باعها شخص آخر", "en": "Open an invoice someone else sold"},
+    "approval.fact_invoice": {"ar": "رقم الفاتورة", "en": "Invoice"},
+    "approval.fact_old_invoice": {"ar": "رقمها في البرنامج القديم", "en": "Its number in the old program"},
+    "approval.fact_seller": {"ar": "البائع", "en": "Sold by"},
+    "approval.fact_sold_at": {"ar": "وقت البيع", "en": "Sold at"},
+    "approval.fact_late": {"ar": "مدة المرتجع", "en": "Return period"},
+    "approval.late": {"ar": "مرّ {age} يومًا، والمدة {days}", "en": "{age} days have passed, the period is {days}"},
+    "approval.fact_goods": {"ar": "يرجع للمخزون", "en": "Back to stock"},
+    "approval.fact_more": {"ar": "وأصناف أخرى", "en": "And more items"},
+    "approval.fact_new_total": {"ar": "فاتورة الاستبدال", "en": "Replacement invoice"},
+    "approval.fact_refund": {"ar": "يُرد للعميل", "en": "Refund to the customer"},
+    "approval.fact_reason": {"ar": "السبب", "en": "Reason"},
+    "approval.fact_customer": {"ar": "العميل", "en": "Customer"},
+    "approval.fact_total": {"ar": "إجمالي الفاتورة", "en": "Invoice total"},
+    "approval.fact_credit": {"ar": "آجل على حسابه", "en": "On his account"},
+    "approval.fact_owes_now": {"ar": "عليه الآن", "en": "He owes now"},
+    "approval.fact_owes_after": {"ar": "عليه بعدها", "en": "He will owe"},
+    "approval.fact_limit": {"ar": "حد الآجل", "en": "Credit limit"},
+    "approval.fact_warning": {"ar": "التنبيه", "en": "Warning"},
+    "approval.fact_item": {"ar": "الصنف", "en": "Item"},
+    "approval.fact_before": {"ar": "القيمة قبل الخصم", "en": "Value before the discount"},
+    "approval.fact_amount": {"ar": "المبلغ", "en": "Amount"},
+    "approval.fact_from": {"ar": "يسلّمه", "en": "Handed over by"},
+    "approval.fact_supplier": {"ar": "المورد", "en": "Supplier"},
+    "approval.fact_count": {"ar": "عدد الأصناف", "en": "Number of items"},
+    "approval.fact_price_now": {"ar": "السعر الآن", "en": "Price now"},
+    "approval.fact_price_new": {"ar": "السعر الجديد", "en": "New price"},
+    "approval.fact_change": {"ar": "تغيير الرصيد", "en": "Stock change"},
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1588,6 +1621,10 @@ MESSAGES.update({
         "ar": "عدد الوحدات في العبوة غير صحيح: اكتب رقمًا 1 أو أكثر في خانة «عدد الوحدات في العبوة» ثم احفظ",
         "en": "The number of units in the pack is not valid: write 1 or more in the units-in-pack field, then save",
     },
+    "catalog.price_not_erased": {
+        "ar": "سعر الصنف لا يُمسح: اكتب السعر الجديد في خانة «السعر» أو أعده كما كان، ثم احفظ",
+        "en": "An item's price is not erased: write the new price in the price field, or put it back as it was, then save",
+    },
     "catalog.price_negative": {
         "ar": "السعر لا يكون بالسالب: اكتب سعرًا صفرًا أو أكثر في خانة «السعر» ثم احفظ",
         "en": "The price cannot be negative: write a price of zero or more in the price field, then save",
@@ -1667,6 +1704,18 @@ MESSAGES.update({
     "attach.file_type": {
         "ar": "الملف لازم يكون صورة (JPG أو PNG أو WEBP) أو PDF: اختر ملفًا آخر ثم ارفعه مرة أخرى",
         "en": "The file has to be an image (JPG, PNG or WEBP) or a PDF: choose another file and upload it again",
+    },
+    "upload.picture_unreadable": {
+        "ar": "هذه الصورة لا تُفتح، ملفها ناقص أو تالف: التقطها مرة أخرى أو احفظها من جديد ثم ارفعها",
+        "en": "This picture does not open, its file is incomplete or damaged: take it again or save it again, then upload it",
+    },
+    "upload.picture_dimensions": {
+        "ar": "أبعاد الصورة أكبر مما يعرضه الجهاز: التقطها بدقة أقل ثم ارفعها",
+        "en": "The picture is wider and higher than this PC can show: take it at a lower resolution, then upload it",
+    },
+    "upload.pdf_unreadable": {
+        "ar": "ملف PDF هذا ناقص أو تالف ولا يُفتح: احفظه من جديد ثم ارفعه",
+        "en": "This PDF is incomplete or damaged and does not open: save it again, then upload it",
     },
     "attach.problem_required": {
         "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",
@@ -1976,6 +2025,10 @@ MESSAGES.update({
     "auth.pin_weak": {
         "ar": "هذا الرقم السري سهل التخمين، اختر غيره",
         "en": "That PIN is too easy to guess: choose another",
+    },
+    "auth.password_easy": {
+        "ar": "كلمة المرور سهلة التخمين: اكتب كلمتين مختلفتين وبعدهما أرقام. الأرقام وحدها أو اسم المستخدم لا تكفي",
+        "en": "That password is too easy to guess: type two different words followed by digits. Digits alone or the user name are not enough",
     },
     # ------------------------------------------- الإيصال بلغة العميل (جزء ج، 21/12)
     "print.receipt_lang_invalid": {

@@ -10,7 +10,8 @@ Mit Khalaf, each a customer of the pharmacy. The rules are the agreed ones (runb
   only in part is still charged whole, as it always was, and the screen says so by name until its own change lands.
 Lines are per item, by value high → low. The period's sales are net of returns through the period end.
 Returns made inside the period for sales of an earlier period are taken off on
-their own line («يُخصم: مرتجعات عن مطالبات سابقة»). The totals are reconciled with the customer's account.
+their own line («يُخصم: مرتجعات عن مطالبات سابقة»), those of the old program's invoices (E-Stock) among them.
+The totals are reconciled with the customer's account.
 An issued claim (`issue`) is kept, and the same days — or any day overlapping them — are refused until the owner
 regenerates it on purpose with a written reason, so an old period's returns are never deducted twice (M-109).
 Claims are issued oldest period first, per branch and customer: a claim whose period starts before the last issued
@@ -201,6 +202,17 @@ def settings(db: Database, org_id: str) -> dict:
     return out
 
 
+def bills(db: Database, org_id: str) -> bool:
+    """Whether this pharmacy bills the hospital, known before its first claim is recorded too: the hospital's store is open, a
+    branch's customer was chosen by hand, or a claim is on record. The old program's codes alone (50, 10) say nothing: in
+    another pharmacy they are any two customers."""
+    from ..inventory import hospital_store
+    if hospital_store.enabled(db, org_id) or db.one("SELECT 1 FROM hikma_claims WHERE org_id=? LIMIT 1", (org_id,)):
+        return True
+    st = _stored(db, org_id)
+    return any(isinstance(st.get(k), dict) and st[k].get("customer_id") for k in BRANCHES)
+
+
 def save_settings(db: Database, ctx: Context, branch: str, customer_id: str | None,
                   advance: int | None = DEFAULT_ADVANCE) -> dict:
     ctx.require("settings.manage")
@@ -321,7 +333,7 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
     """The claim's lines for these invoices. `unpaid(sale_ids)` answers what was paid at the counter for each of
     them (see `_counter_paid`): an invoice settled at the till is left out whole, every other invoice is read
     exactly as before."""
-    from ..sales.service import kept_at, line_fixed, outstanding_value, returns_history
+    from ..sales.service import _rule_as_sold, kept_at, line_fixed, outstanding_value, returns_history
     if not sale_ids:
         return []
     hist = returns_history(db, org, sale_ids, dated=True)
@@ -347,11 +359,13 @@ def _lines(db: Database, org: str, sale_ids: list[str], end: str, unpaid=None) -
             history = [r for r in events if r["returned_at"] < end]
             value = outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["id"], history, **fx)
             parts = [(kept[a["id"]], a) for a in allocs]
+            priced = _rule_as_sold(allocs, l["discount_bp"], l["line_total"], line_fixed(l))
             for owner, (v, cost, owned) in _by_owner(value, parts).items():
                 if not owned:
                     continue
+                # gross: before the line's discount, as the sale priced it (two strips of a box of three at 10.00 are 6.66, never 6.67)
                 out.append({"item_id": l["item_id"], "name": l["name"], "code": l["code"], "owner": owner,
-                            "qty": sum(q for q, _ in owned), "value": v, "cost": cost,
+                            "qty": sum(q for q, _ in owned), "value": v, "gross": priced(owned), "cost": cost,
                             "no_cost": any(_no_cost(a["unit_cost"]) for _, a in owned)})
     return out
 
@@ -366,9 +380,10 @@ def _hospital_at(db: Database, org: str, sale_ids: list[str], end: str) -> tuple
         value += x["value"]
         cost += x["cost"]
         g = lines.setdefault(x["item_id"], {"item_id": x["item_id"], "name": x["name"], "code": x["code"], "qty": 0,
-                                            "value": 0, "cost": Decimal(0), "no_cost": False})
+                                            "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
         g["qty"] += x["qty"]
         g["value"] += x["value"]
+        g["gross"] += x["gross"]
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     return value, cost, list(lines.values())
@@ -467,8 +482,9 @@ def uncovered_gap(db: Database, org: str, branch: str, customer_id: str | None, 
                   " AND s.completed_at<?", (org, customer_id, lo, hi, lo))["n"]
     voids = db.one("SELECT count(*) n FROM sales WHERE org_id=? AND customer_id=? AND status='voided'"
                    " AND voided_at>=? AND voided_at<? AND completed_at<?", (org, customer_id, lo, hi, lo))["n"]
+    from ..sales.estock_returns import claim_returns
     return {"from": start.isoformat(), "to": end.isoformat(), "invoices": int(n),
-            "returns": int(back) + int(voids)}
+            "returns": int(back) + int(voids) + len(claim_returns(db, org, customer_id, lo, hi))}
 
 
 def last_issued(db: Database, org: str, branch: str, customer_id: str | None) -> dict | None:
@@ -757,7 +773,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             db.execute("UPDATE hikma_claims SET branch=?, date_from=?, date_to=?, customer_id=?, total=?, due=?,"
                        " previous_returns=?, advance=?, net=?, invoices=?, note=?, snapshot=?, updated_by=?,"
                        " updated_at=? WHERE id=? AND org_id=?",
-                       (branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(db), regen, ctx.org_id))
+                       (branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(), regen, ctx.org_id))
             audit.record(db, ctx, "hikma_claim.correct", "hikma_claim", regen,
                          before=_row_figures(before),
                          after=_audit_figures(r, note))
@@ -774,7 +790,7 @@ def issue(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
             db.execute("INSERT INTO hikma_claims (id, org_id, branch, date_from, date_to, customer_id, total, due,"
                        " previous_returns, advance, net, invoices, note, snapshot, created_by, created_at)"
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (rid, ctx.org_id, branch, r["from"], r["to"], *figures, ctx.user_id, _stamp(db)))
+                       (rid, ctx.org_id, branch, r["from"], r["to"], *figures, ctx.user_id, _stamp()))
             audit.record(db, ctx, "hikma_claim.issue", "hikma_claim", rid,
                          after=_audit_figures(r, note) | {"branch": branch})
             row = dict(db.one("SELECT * FROM hikma_claims WHERE id=? AND org_id=?", (rid, ctx.org_id)))
@@ -819,9 +835,16 @@ def _row_figures(row) -> dict:
         | ({"counter_store": {k: line.get(k) for k in ("value", "cost", "due", "back")}} if line else {})
 
 
-def _stamp(db: Database) -> str:
-    """The database's own clock, the one every other row is stamped with (never the machine's)."""
-    return db.one("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') t")["t"]
+def _is_recorded(row, now: dict) -> bool:
+    """The recorded claim says these figures, every one it kept: its total alone is reached by other invoices too."""
+    return row["invoices"] == now["invoices"] and _row_figures(row) == _audit_figures(now, row["note"])
+
+
+def _stamp() -> str:
+    """The claim's own moment, written as a cancel's and a return's are, to the microsecond: they are compared as text, and
+    «…42.323Z» reads as later than «…42.323903Z»."""
+    from ..core.accounts import iso, utcnow
+    return iso(utcnow())
 
 
 def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str, regen: str | None = None) -> dict:
@@ -989,9 +1012,10 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
 
     rows: dict[tuple, dict] = {}
     for x in _lines(db, org, sales, hi, unpaid):
-        g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "cost": Decimal(0), "no_cost": False})
+        g = rows.setdefault((x["owner"], x["item_id"]), {**x, "qty": 0, "value": 0, "gross": 0, "cost": Decimal(0), "no_cost": False})
         g["qty"] += x["qty"]
         g["value"] += x["value"]
+        g["gross"] += x["gross"]
         g["cost"] += x["cost"]
         g["no_cost"] = g["no_cost"] or x["no_cost"]
     # The period's invoices as the screen lists them, each with how it was paid and what was paid at the counter, so
@@ -1146,6 +1170,18 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
                                           "sale_no": v["sale_no"], "completed_at": v["completed_at"]}
         back_rows.append({"sale_no": v["sale_no"], "sold_at": v["completed_at"],
                           "returned_at": v["voided_at"], "value": line_value})
+    # Review of 23/12/2026: an invoice of the old program was claimed by hand, before this program kept any claim, and a return
+    # of it is written in its own record, not in `sale_returns`. What came off the account in this period comes off here
+    # too, each by the rule of the store it was sold from.
+    from ..sales.estock_returns import claim_returns
+    old_rows = claim_returns(db, org, cid, lo, hi)
+    old = {owner: [0, Decimal(0)] for owner in OWNERS}
+    for x in old_rows:
+        for part in (old, pv):
+            part[x["owner"]][0] += x["value"]
+            part[x["owner"]][1] += x["cost"]
+        in_period[x["return_id"]] = x
+        back_rows.append({"sale_no": x["sales_id"], "sold_at": None, "returned_at": x["returned_at"], "value": x["value"]})
     back_v = sum(v for v, _ in pv.values())
     back_c = _p(sum((c for _, c in pv.values()), Decimal(0)))
     back = back_rows
@@ -1178,6 +1214,11 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
         after = {owner: (before[owner][0] - taken[owner][0], opening[owner][1] - taken[owner][1])
                  for owner in OWNERS}
         back_due += _total(before) - _total(after)
+    if old_rows:
+        # no claim of ours carried those invoices, so the reversal is measured on this one: its own total before those goods
+        # and after them, each side rounded once, which is one rounding on what is left to pay (M-109)
+        full = {owner: (out[owner]["value"], out[owner]["value"] - exact[owner]) for owner in OWNERS}
+        back_due += _total(full) - _total({o: (full[o][0] - old[o][0], full[o][1] - old[o][1]) for o in OWNERS})
     # The two stores' halves are carried exact and the claim's total is rounded once; the rounded half is then shared
     # out between the stores by largest remainder, so each store is within a piastre of its exact half and the two
     # dues add up to that one total (M-109).
@@ -1291,19 +1332,20 @@ def claim(db: Database, ctx: Context, branch: str, date_from: str, date_to: str,
     sold = out["pharmacy"]["value"] + out["hospital"]["value"]
     account_net = acct["debit"] + acct["back"]
     no_cost = sum(1 for o in ("pharmacy", "hospital") for l in out[o]["lines"] if l.get("no_cost"))
+    no_cost += sum(1 for x in old_rows if x["no_cost"])
     if on:                       # the counter line is the claim's too: its items with no cost are warned the same way
         no_cost += sum(1 for l in counter_store["lines"] if l.get("no_cost"))
+    now = {"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv, "total": due, "advance": adv,
+           "invoices": len(sales), "pharmacy": out["pharmacy"], "hospital": out["hospital"],
+           "previous_returns": {"value": back_v, "cost": back_c, "due": back_due}, "counter_store": counter_store}
     return {"branch": branch, "title": st["title"], "customer_id": cid, "from": d1.isoformat(), "to": d2.isoformat(),
             "pharmacy": out["pharmacy"], "hospital": out["hospital"],
             "previous_returns": {"rows": back, "value": back_v, "cost": back_c, "due": back_due,
                                  "by_owner": {owner: pv[owner][0] for owner in OWNERS},
                                  "reversed": sorted(in_period)},
-            "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "note", "created_at")} if issued else None,
-            "fingerprint": _fingerprint({"from": d1.isoformat(), "to": d2.isoformat(), "due": due, "net": due - adv,
-                                         "total": due, "advance": adv, "invoices": len(sales),
-                                         "pharmacy": out["pharmacy"], "hospital": out["hospital"],
-                                         "previous_returns": {"value": back_v, "cost": back_c, "due": back_due},
-                                         "counter_store": counter_store}),
+            "saved": {k: issued[k] for k in ("id", "date_from", "date_to", "total", "note", "created_at")}
+            | {"same": _is_recorded(issued, now)} if issued else None,
+            "fingerprint": _fingerprint(now),
             "counter_store": counter_store,
             "due": due, "advance": adv, "net": due - adv, "next_advance": adv, "total": due - adv + adv,
             "invoices": len(sales), "no_cost_lines": no_cost,

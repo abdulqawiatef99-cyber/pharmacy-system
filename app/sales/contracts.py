@@ -84,13 +84,15 @@ def apply(db: Database, sid: str) -> None:
     k = db.one("SELECT k.* FROM customers c JOIN contracts k ON k.id=c.contract_id AND k.is_active=1 WHERE c.id=?",
                (s["customer_id"],)) if s and s["customer_id"] else None
     db.execute("UPDATE sales SET contract_id=? WHERE id=?", (k["id"] if k else None, sid))
-    for l in db.all("SELECT l.id, l.discount_bp, l.discount_amount, l.discount_source, i.is_imported FROM sale_lines l"
-                    " JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (sid,)):
+    for l in db.all("SELECT l.id, l.discount_bp, l.discount_amount, l.discount_source, l.discount_by, l.discount_approved_by,"
+                    " i.is_imported FROM sale_lines l JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (sid,)):
         if (l["discount_bp"] and l["discount_source"] != "contract") or l["discount_amount"]:
             continue                       # a typed percent or a typed EGP discount (update 1) stays
         bp = (k["discount_imported_bp"] if l["is_imported"] else k["discount_local_bp"]) if k else 0
-        db.execute("UPDATE sale_lines SET discount_bp=?, discount_source=?, discount_by=NULL, discount_approved_by=NULL WHERE id=?",
-                   (bp, "contract" if bp else None, l["id"]))
+        now = (bp, "contract" if bp else None, None, None)
+        if now != (l["discount_bp"], l["discount_source"], l["discount_by"], l["discount_approved_by"]):     # not written again as it is
+            db.execute("UPDATE sale_lines SET discount_bp=?, discount_source=?, discount_by=?, discount_approved_by=? WHERE id=?",
+                       (*now, l["id"]))
 
 
 TICKET_FIELDS = {"name": ("ticket_name", 80), "ref": ("ticket_ref", 40), "number": ("ticket_no", 40)}
@@ -226,8 +228,8 @@ def claim(db: Database, ctx: Context, contract_id: str, date_from: str, date_to:
     for the pharmacy store, half the margin for the hospital's store) is applied by whoever makes the claim
     from these figures; this only gathers them, each line marked with its source.
 
-    E-Stock line values come from its archive: sale = total_sell (else amount x sell_price - disc_money)
-    minus what came back at the money E-Stock kept for it; cost = what stayed x buy_price. To be checked once against
+    E-Stock line values come from its archive: sale = total_sell (else amount x sell_price - disc_money), less its share of
+    a discount on the whole invoice, minus what came back at the money E-Stock kept for it; cost = what stayed x buy_price. To be checked once against
     E-Stock's own «مبيعات أصناف عميل» report in the rehearsal before a real claim."""
     from .service import _local_date, line_fixed, local_day_bounds, outstanding_value, returns_history
     ctx.require("sales.totals")
@@ -343,6 +345,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
         heads = {}
         for r in con.execute(f"SELECT {h('sales_id')} sid, {h('bill_number')} bill, {h('insert_date')} at,"
                              f" {h('customer_id')} cust, {h('store_id')} store, {h('ticket_name')} tname,"
+                             f" {', '.join(f'{h(c)} {c}' for c in er.HEAD_PAID)},"
                              f" {h('ticket_id')} tref, {h('ticket_num')} tno FROM \"e_Sales_header\" h"
                              f" WHERE substr({h('insert_date')}, 1, 10) BETWEEN ? AND ?", (d1.isoformat(), d2.isoformat())):
             if idn(r["cust"]) in ids:
@@ -366,16 +369,25 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
                                      ' FROM "e_Back_Sales_details"'):
                     if idn(b["sid"]) in sids:
                         docs.setdefault(idn(b["sid"]), []).append(b)
+        item_map = {idn(r["estock_id"]): r["program_id"] for r in con.execute("SELECT estock_id, program_id FROM map_items")} \
+            if "map_items" in tables else {}
         units = SoldUnits(_Arch(con), only={r["product_id"] for r in found}) if found else None
+        if units:
+            units.cards_now(er.program_packs(db, ctx.org_id, item_map))        # as the return of an old invoice reads them
         of: dict[str, list] = {}
         for r in found:
             of.setdefault(idn(r["sid"]), []).append(r)
         for sid, rows in of.items():
             for r, old in zip(rows, units.invoice(rows, docs.get(sid, []))):
                 r["old"] = old
+            # a discount given on the whole invoice stands in its head alone: each line carries its share of it, as a line of
+            # the program's own invoice does, and what came back of it comes off at the same
+            own = [{"total_sell": r["ts"], "disc_money": r["dm"], "amount": r["amount"], "sell_price": r["sell_price"]} for r in rows]
+            shared = er._nets(rows[0], own)
+            if shared != er._nets({}, own):
+                for r, net in zip(rows, shared):
+                    r["paid"] = Decimal(net) / 100
         # returns the program made on these old invoices (estock_returns, audit records): base units and refunds
-        item_map = {idn(r["estock_id"]): r["program_id"] for r in con.execute("SELECT estock_id, program_id FROM map_items")} \
-            if "map_items" in tables else {}
         packs = {r["id"]: r["pack_size"] or 1 for r in db.all(
             f"SELECT id, pack_size FROM items WHERE org_id=? AND id IN ({','.join('?' * len(item_map)) or 'NULL'})",
             (ctx.org_id, *item_map.values()))}
@@ -393,6 +405,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             if left <= 0:
                 continue
             gross = ts if ts is not None else amt * (sp or 0) - (dm or 0)
+            gross = r.get("paid", gross)
             # a returned pack comes off at what it was charged (Codex on #340/#381): the line's own return at its
             # back_price when E-Stock kept one, else, and for a return kept only in the return documents, at the
             # line's net price per pack (its discount included); the program's own returns by their exact refund.
@@ -400,7 +413,7 @@ def _estock_claim_lines(db: Database, ctx: Context, contract_id: str, d1: date, 
             # line's own is that too, or for one, is not checked yet: the one nearer to what was charged is taken
             net_unit = gross / amt if amt else Decimal(0)
             charged, given, q = line_back * net_unit, bpr or Decimal(0), _dec(r["back_amount"]) or Decimal(0)
-            if given > 0 and q > 0:
+            if given > 0 and q > 0 and "paid" not in r:
                 charged = min(given, given * q, key=lambda v, near=charged: abs(v - near))
             sale = gross - charged - take * net_unit - Decimal(prefund) / 100
             code, name = prods.get(r["product_id"], (r["product_id"], None))

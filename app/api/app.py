@@ -22,6 +22,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Hashable
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -41,9 +42,10 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..catalog.last_price import add_last_prices
-from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people
+from ..core import accounts, login_attempts, approval_words, approvals, audit, idempotency, notify, people, uploads
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
 from ..core.numbers import MAX_SAFE, whole_number
@@ -222,11 +224,11 @@ def shift_slip_rows(counted: int | None, left: int | None) -> str:
     full report uses; an open shift says so instead of printing figures."""
     from ..sales.cash import _pounds
     if counted is None:
-        return '<tr><td colspan="2">الشيفت لسه مفتوح — اطبع الإيصال بعد إغلاقه</td></tr>'
-    rows = f'<tr class="t"><td>اللي اتعده في الخزينة</td><td>{_pounds(counted)}</td></tr>'
+        return '<tr><td colspan="2">الشيفت ما زال مفتوحًا: اطبع الإيصال بعد إغلاقه</td></tr>'
+    rows = f'<tr class="t"><td>ما عُدّ في الخزينة</td><td>{_pounds(counted)}</td></tr>'
     if left is not None:
-        rows += (f'<tr><td>الفكة اللي فضلت للشيفت الجاي</td><td>{_pounds(left)}</td></tr>'
-                 f'<tr class="t"><td>اللي بيتسلّم</td><td>{_pounds(counted - left)}</td></tr>')
+        rows += (f'<tr><td>الفكة المتروكة للشيفت التالي</td><td>{_pounds(left)}</td></tr>'
+                 f'<tr class="t"><td>المبلغ المسلَّم</td><td>{_pounds(counted - left)}</td></tr>')
     return rows
 
 
@@ -241,6 +243,19 @@ def _json_default(o):
 class J(JSONResponse):
     def render(self, content) -> bytes:
         return json.dumps(content, ensure_ascii=False, default=_json_default).encode("utf-8")
+
+
+SHOWN_TYPES = frozenset(("application/pdf", "image/png", "image/jpeg", "image/webp"))
+SHEET_ENDINGS = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx", "text/csv": ".csv"}
+
+
+def _kept_file(data: bytes, mime: str) -> Response:
+    """An uploaded file handed back: a picture or a PDF is shown, anything else is a download whatever type is stored
+    beside it, named by that type and never by the name it was sent with."""
+    if mime in SHOWN_TYPES:
+        return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"})
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename=source{SHEET_ENDINGS.get(mime, '')}"})
 
 
 SLOW_MS = 800                      # U2-10: a request slower than this is written to the server log
@@ -545,6 +560,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         db = Database(s.db_path)
         db.migrate()
     accounts.sync_system_roles(db)
+    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -703,6 +719,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         req._body = b"".join(chunks)
         return req._body
 
+    def _no_number(name: str):
+        raise ValueError(name)                     # NaN and Infinity: Python reads them, no amount or count is one
+
     async def body(req: Request) -> dict:
         raw = await _read_body(req)
         if len(raw) > JSON_LIMITS.get(req.url.path, MAX_JSON):
@@ -710,7 +729,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not raw:
             return {}
         try:
-            data = json.loads(raw)
+            data = json.loads(raw, parse_constant=_no_number)
             if not isinstance(data, dict):
                 raise ValidationFailed(msg("api.body_invalid"))
             if req.url.path not in JSON_LIMITS:          # a table on its way to a file is cells, thousands of them
@@ -747,6 +766,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not isinstance(part, dict):
             raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
         return part
+
+    def _shaped(b: dict, *text: str, texts: tuple = (), parts: tuple = ()) -> dict:
+        """What the route reads as text is text, as a list of ids is texts, as lines is objects: anything else is refused
+        in words here, before a query or a `.strip()` meets it. What is not there is the route's own to judge."""
+        for name in (*text, *texts, *parts):
+            v = b.get(name)
+            if v is None or (isinstance(v, str) if name in text else
+                             isinstance(v, list) and all(isinstance(x, str if name in texts else dict) for x in v)):
+                continue
+            raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": name})
+        return b
 
     def _decisions(b: dict) -> dict[int, str]:
         try:
@@ -793,14 +823,28 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                      + registers.replay_scope(ctx_of(req))).hexdigest()
         return approvals.Intent(key, fingerprint)
 
-    async def _approval_summary(req: Request) -> dict:
-        summary = {"method": req.method, "target": req.url.path}
-        if req.headers.get("content-type", "").partition(";")[0].lower() != "application/json":
-            return summary
+    async def _reads_invoice(req: Request) -> str | None:
+        """The address of the invoice a request only looks at. The figures of a return (`preview`) come by a POST that is
+        run and rolled back: they are a read of that invoice, so the approval that opened it covers them and no other
+        one is asked for. The save is never one: it takes a PIN of its own, bound to its exact bytes."""
+        m = re.fullmatch(r"(/api/sales/[^/]+)/(?:return|exchange)", req.url.path) if req.method == "POST" else None
+        if not m:
+            return None
         try:
-            payload = json.loads(await _read_body(req))
-        except (ValueError, UnicodeError):
-            return summary
+            sent = json.loads(await _read_body(req))
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+        return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
+
+    async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
+        """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
+        summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
+        payload = None
+        if not reads and req.headers.get("content-type", "").partition(";")[0].lower() == "application/json":
+            try:
+                payload = json.loads(await _read_body(req))
+            except (ValueError, UnicodeError):
+                pass
         if isinstance(payload, dict):
             for field in ("amount", "public_price", "qty", "version"):
                 if type(payload.get(field)) is int:
@@ -808,6 +852,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             lines = payload.get("lines")
             if isinstance(lines, dict) and lines and all(type(qty) is int for qty in lines.values()):
                 summary["qty"] = sum(lines.values())
+        try:
+            english = req.headers.get("x-ui-lang", "")[:2].lower() == "en"
+            summary.update(await run_in_threadpool(approval_words.describe, db, ctx_of(req), summary["method"],
+                                                   summary["target"], payload, refusal, english=english))
+        except DomainError:
+            pass                        # he may not see what it is about: the box names the right alone, as before
+        except Exception:               # a line of words never costs the approval itself
+            log.exception("no words for the approval of %s %s", summary["method"], summary["target"])
         return summary
 
     def _may_approve(e, permission) -> bool:
@@ -943,12 +995,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         async def wrapped(req: Request):
             token = req.headers.get("x-approval", "")[:128]
             action = f"{req.method} {req.url.path}"
-            before = None
+            before = reads = None
             try:
+                reads = await _reads_invoice(req)
+                if reads:
+                    action = f"GET {reads}"
                 if token and req.url.path != "/api/approvals/check":
                     ctx = await run_in_threadpool(ctx_of, req)
-                    intent = await _approval_intent(req)
-                    if req.method not in ("GET", "HEAD") and intent is None:
+                    intent = None if reads else await _approval_intent(req)
+                    if not reads and req.method not in ("GET", "HEAD") and intent is None:
                         raise ValidationFailed(msg("api.approval_intent_required"), code="approval_intent_required")
                     if intent is not None:
                         before = await run_in_threadpool(_audit_mark, ctx)
@@ -974,12 +1029,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
                 if (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
-                        and req.method == "GET" and approvals.eligible(ctx, permission)):
+                        and (reads or req.method == "GET") and approvals.eligible(ctx, permission)):
                     # a read is bound too: the grant is for this method, path and permission only
                     challenge = await run_in_threadpool(
                         approvals.challenge, ctx, req.state.session_token, action, permission, None)
-                    details = {**details, "summary": {"method": req.method, "target": req.url.path},
-                               "challenge": challenge}
+                    details = {**details, "summary": await _approval_summary(req, details, reads), "challenge": challenge}
                 elif (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
@@ -989,7 +1043,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
                             approvals.challenge, ctx, req.state.session_token, action, permission, intent)
-                        details = {**details, "summary": await _approval_summary(req), "challenge": challenge}
+                        details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message
                 if req.headers.get("x-ui-lang", "")[:2].lower() == "en":     # D6: English screen, English refusal
@@ -1030,6 +1084,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             with db.read_snapshot():
                 return fn(*args, **kwargs)
         return await run_in_threadpool(run)
+
+    def _sheet(build):
+        """A builder of an Excel file, with core/xlsx_safe loaded before it fills a cell. The Excel library is loaded by the
+        first file and not at the start of the program, and it refuses a whole file for one stray mark in one name."""
+        def run(*args, **kwargs):
+            from ..core import xlsx_safe  # noqa: F401
+            return build(*args, **kwargs)
+        return run
 
     # ------------------------------------------------------------- auth
     def _auth_screen(req: Request, *, screen_only: bool = False) -> None:
@@ -1322,8 +1384,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         ctx.require("settings.manage")
         st = await run_in_threadpool(_update_status)
+        from ..core import whats_new
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
-        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id)})
+        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id),
+                  "history": await run_in_threadpool(whats_new.updates, s.data_dir, upd_root)})
+
+    @handler
+    async def whats_new_card(req):
+        """«الجديد في التحديث»: GET = the lines this person has not read; POST = he closed the card."""
+        from ..core import whats_new
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "POST":
+            release = str((await body(req)).get("release") or "")
+            await run_in_threadpool(whats_new.close, db, ctx, s.data_dir, upd_root, release)
+        return J(await run_in_threadpool(whats_new.card, db, ctx, s.data_dir, upd_root))
 
     upd_refresh = {"running": False}
     upd_refresh_lock = threading.Lock()
@@ -1359,6 +1433,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = await run_in_threadpool(ctx_of, req)
         out = await run_in_threadpool(data_home.status, db, ctx)
         st = _cached_update_status()
+        known = False
         if st is None:
             days = 0                           # not known yet: never a false «old»
         else:
@@ -1370,6 +1445,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 s.data_dir, bool(st.get("available")), time.time(), known=known))
         out["outdated_days"] = days
         out["outdated"] = days >= data_home.OUTDATED_DAYS
+        # «تحديث» beside «المزيد», for whoever presses it: null = no check has reached the channel. Someone whose quick PIN
+        # sign-in does not carry that right is told to come back with his password; the session itself gains nothing.
+        cut = "settings.manage" in ctx.pin_cut
+        if cut or ctx.can("settings.manage"):
+            out.update(update=bool(st["available"]) if known else None, update_by_password=cut)
         return J(out)
 
     @handler
@@ -1596,7 +1676,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if "manual_limit" in b and (isinstance(ml, bool) or not isinstance(ml, int) or not 0 <= ml <= rnd.MANUAL_MAX):
                 raise ValidationFailed(msg("rounding.limit_invalid"))      # nothing saved
             if "step" in b:
-                rnd.set_step(db, ctx, b.get("step"))
+                rnd.set_step(db, ctx, b["step"] if len(str(b["step"])) <= 20 else -1)      # no step is that long: refused, never cut
             if "manual_limit" in b:
                 rnd.set_manual_limit(db, ctx, b.get("manual_limit"))
             return J({"step": rnd.step(db, ctx.org_id), "manual_limit": rnd.manual_limit(db, ctx.org_id)})
@@ -1608,7 +1688,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import ui_settings
         ctx = ctx_of(req)
         if req.method == "PUT":
-            return J(ui_settings.save(db, ctx, await body(req)))
+            b = _shaped(await body(req), "topbar", texts=("nav_main", "home"))
+            for name in ("shortcuts", "pos_keys"):
+                _shaped(_part(b, name), *_part(b, name))
+            return J(ui_settings.save(db, ctx, b))
         return J(ui_settings.get(db, ctx.org_id))
 
     @handler
@@ -1702,7 +1785,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..reports import distribution as dist
         ctx = ctx_of(req)
         lang = req.query_params.get("lang") or people.get_prefs(db, ctx.user_id).get("lang") or "ar"
-        data = await off_loop(dist.workbook, db, ctx, lang)
+        data = await off_loop(_sheet(dist.workbook), db, ctx, lang)
         name = "distribution-table.xlsx" if lang == "en" else "جدول التوزيع.xlsx"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=distribution.xlsx; filename*=UTF-8''{quote(name)}",
@@ -1835,7 +1918,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J({"groups": alts.list_groups(db, ctx)})
         if req.method == "DELETE":
             return J({"groups": alts.delete_group(db, ctx, gid)})
-        return J({"groups": alts.save_group(db, ctx, await body(req), gid)})
+        return J({"groups": alts.save_group(db, ctx, _shaped(await body(req), "name", parts=("members",)), gid)})
 
     @handler
     async def pos_quick(req):
@@ -2040,7 +2123,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def categories_assign(req):
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), texts=("item_ids",))
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -2092,8 +2175,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from urllib.parse import quote
         from ..reports.export import xlsx
         ctx_of(req)                                   # signed in; the content is what the screen already shows
-        b = await body(req)
-        data = await run_in_threadpool(xlsx, b)
+        b = _shaped(await body(req), "filename", parts=("sheets",))
+        _check_shape({"filename": b.get("filename")})          # not looked at with the body: a table's cells are thousands
+        for sheet in b.get("sheets") or []:
+            if not isinstance(_shaped(sheet, parts=("columns",)).get("rows") or [], list):
+                raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "rows"})
+        data = await run_in_threadpool(_sheet(xlsx), b)
         name = re.sub(r'[\\/:*?"<>|]', " ", str(b.get("filename") or "report"))[:80].strip() or "report"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename=report.xlsx; filename*=UTF-8''{quote(name)}.xlsx",
@@ -2109,9 +2196,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def attachment_get(req):
         from ..sales import attachments as att
-        data, mime = att.file(db, s.upload_dir, ctx_of(req), req.path_params["id"])
-        return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600",
-                                                        "X-Content-Type-Options": "nosniff"})
+        return _kept_file(*att.file(db, s.upload_dir, ctx_of(req), req.path_params["id"]))
 
     @handler
     async def attachment_review(req):
@@ -2286,6 +2371,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 await up.close()
             if len(data) > s.max_upload_bytes:
                 raise ValidationFailed(msg("api.file_too_big"))
+            await run_in_threadpool(uploads.check, data)
             images.append((data, up.filename or ""))
         return {"text": str(form.get("text") or ""), "reply_to": form.get("reply_to") or None}, images
 
@@ -2347,10 +2433,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shortage_book_image(req):
         from ..procurement import shortage_book as book
-        data, mime = await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"])
-        return Response(data, media_type=mime, headers={"Content-Disposition": "inline",
-                                                        "Cache-Control": "private, max-age=3600",
-                                                        "X-Content-Type-Options": "nosniff"})
+        return _kept_file(*await run_in_threadpool(book.image, db, s.upload_dir, ctx_of(req), req.path_params["id"]))
 
     # ------------------------------------------------------------- رسائل ومهام بين الموظفين (app/staff/messages.py)
     @handler
@@ -2421,7 +2504,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(cu.whatsapp_reminder(db, ctx, cid))
         if b.get("remove"):
             return J(cu.remove_refill(db, ctx, cid, str(b.get("item_id", ""))))
-        return J(cu.save_refill(db, ctx, cid, str(b.get("item_id", "")), b.get("qty_base"), b.get("every_days", 30)))
+        return J(cu.save_refill(db, ctx, cid, str(b.get("item_id", "")), _int(b.get("qty_base"), "الكمية"),
+                                _int(b.get("every_days", 30), "المدة")))
 
     @handler
     async def expenses_list(req):
@@ -2447,7 +2531,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def expenses_decide(req):
         ctx = ctx_of(req)
         b = await body(req)
-        return J(fin.decide(db, ctx, req.path_params["id"], bool(b.get("approve")), b.get("reason")))
+        return J(fin.decide(db, ctx, req.path_params["id"], b.get("approve"), b.get("reason")))
 
     @handler
     async def profit_report(req):
@@ -2556,7 +2640,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import feedback as fb
         ctx = ctx_of(req)
         if req.method == "POST":
-            b = await body(req)
+            b = _shaped(await body(req), "kind", "text", "screen", "reply", "status")
             if b.get("id"):
                 fb.set_status(db, ctx, str(b["id"]), str(b.get("status", "")), b.get("reply"))
                 return J({"items": fb.listing(db, ctx)})
@@ -3133,8 +3217,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # shows units of the same item. expired_qty is the part of on_hand that is past its date.
             qty = {r["item_id"]: dict(r) for r in db.all(
                 f"SELECT sb.item_id,"
-                f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"
-                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x"
+                f" sum(CASE WHEN b.expiry_date IS NULL OR {LAST_DAY}>=? THEN sb.qty ELSE 0 END) q,"
+                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END) x"
                 f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
                 f" AND coalesce(b.owner,'pharmacy')=?"
@@ -3143,7 +3227,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date>=?"
+                f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND {LAST_DAY}>=?"
                 f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
@@ -3152,9 +3236,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
-        hidden_no_stock = 0
+        hidden_no_stock, gone = 0, None
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
+            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
+            # named is sent beside the answers, and the screen marks none of them for Enter.
+            typed = normalize_text(query.get("q", ""))
+            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
+            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
+                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
+                rows = [r for r in rows if r is not gone]
             rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
@@ -3169,13 +3261,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
         return J(rows)
+
+    ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
+                  "base_unit_name", "pack_unit_name", "sale_note")
 
     @handler
     async def items_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), texts=("barcodes",))
+        _shaped(_part(b, "item"), *ITEM_TEXTS)
         # 0059 (owner 06/12/2026 22:23, and the screen walk 22:39): the same rule on every screen a person uses to
         # create an item — the items screen, the new-item card and the card inside a purchase invoice. The only way
         # out is the person's own «الصنف بدون سعر» tick or a service; the E-Stock import and an item built from a
@@ -3217,7 +3313,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def item_update(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        changes = await body(req)
+        changes = _shaped(await body(req), *ITEM_TEXTS)
         stock_price = None
         if isinstance(changes, dict):
             changes = dict(changes)
@@ -3225,8 +3321,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         # review 06/12/2026 on v5: a missing answer is not «all». The owner's «all» stays the default of the
         # question the screen asks; a screen that never asked may not reprice the shelf unseen. update_item asks
         # for the answer itself, after the permission and the validation (review on v7).
-        saved = await run_in_threadpool(lambda: catalog.update_item(db, ctx, req.path_params["id"], changes,
-                                                                    stock_price, require_answer=True))
+        def save():
+            if "public_price" in changes and changes["public_price"] is None:
+                ctx.require("items.write")          # the box emptied on the item's screen: a price is changed, never erased
+                if catalog.get_item(db, ctx, req.path_params["id"]).get("public_price") is not None:
+                    raise ValidationFailed(msg("catalog.price_not_erased"), code="price_not_erased")
+            return catalog.update_item(db, ctx, req.path_params["id"], changes, stock_price, require_answer=True)
+        saved = await run_in_threadpool(save)
         if isinstance(changes, dict) and "public_price" in changes and saved.get("public_price") == 0:
             n = len([c for c in ((saved.get("stock_reprice") or {}).get("changed") or []) if not c.get("pinned")])
             saved = {**saved, "warning": catalog.ZERO_PRICE_WARNING
@@ -3246,8 +3347,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         allowed = {"name", "supplier_type", "base_discount_local_bp", "base_discount_imported_bp",
                    "payment_terms", "phone"}
-        _plain(b, "name", "phone", "payment_terms")
-        sid = catalog.create_supplier(db, ctx, **{k: v for k, v in b.items() if k in allowed})
+        _shaped(b, "name", "supplier_type", "payment_terms", "phone")
+        for name in ("base_discount_local_bp", "base_discount_imported_bp"):
+            if b.get(name) is not None:
+                b[name] = _int(b[name], name)
+        sid = catalog.create_supplier(db, ctx, **{"name": None, **{k: v for k, v in b.items() if k in allowed}})
         return J(catalog.get_supplier(db, ctx, sid), status_code=201)
 
     # ------------------------------------------------------------- purchases
@@ -3275,6 +3379,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             data = await up.read(s.max_upload_bytes + 1)
         finally:
             await up.close()
+        await run_in_threadpool(uploads.check, data)
         inv_id = await run_in_threadpool(purch.import_file, ctx, data, up.filename or "upload",
                                          form.get("supplier_id") or None)
         return J(purch.get(ctx, inv_id), status_code=201)
@@ -3363,7 +3468,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         b = await body(req)
         return J(purch.create_item_from_line(ctx, req.path_params["id"], req.path_params["line_id"],
-                                             b.get("item") or {}, b.get("version"),
+                                             _shaped(_part(b, "item"), *ITEM_TEXTS), b.get("version"),
                                              force=bool(b.get("force"))))
 
     @handler
@@ -3424,6 +3529,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(catalog.stock_reprice_setting(db, ctx.org_id))
 
     @handler
+    async def month_only_expiry_setting(req):
+        # owner 23/12/2026: a box that shows a month and no day: sold to the end of it, or stopped from its first day
+        from ..core import expiry_rules
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            if not isinstance(b, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            return J(await run_in_threadpool(expiry_rules.set_month_only, db, ctx, b.get("stops_first")))
+        ctx.require("settings.manage")
+        return J(expiry_rules.month_only_setting(db, ctx.org_id))
+
+    @handler
     async def discount_ceiling_setting(req):
         # N1 (review 15/12/2026) shipped off with no way in from any screen: the owner could not open it (review 22/12/2026)
         from ..procurement import purchase_plan as pp
@@ -3453,13 +3571,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def file_get(req):
         ctx = ctx_of(req)
-        data, mime, name = purch.get_file(ctx, req.path_params["id"])
-        if mime not in ("application/pdf", "image/png", "image/jpeg", "image/webp"):
-            # spreadsheets/CSV are downloaded, never rendered inline
-            return Response(data, media_type="application/octet-stream", headers={
-                "Content-Disposition": "attachment; filename=source" + Path(name).suffix})
-        return Response(data, media_type=mime, headers={
-            "Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"})
+        data, mime, _name = purch.get_file(ctx, req.path_params["id"])
+        return _kept_file(data, mime)
 
     # ------------------------------------------------------------- data import
     async def _upload(req) -> tuple[bytes, str, dict]:
@@ -3476,6 +3589,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             await up.close()
         if len(data) > s.max_upload_bytes:
             raise ValidationFailed(msg("api.file_too_big"))
+        await run_in_threadpool(uploads.check, data)
         return data, up.filename or "upload", {k: v for k, v in form.items() if k != "file"}
 
     @handler
@@ -3587,7 +3701,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..dataimport import service as dimp_service
         ctx = ctx_of(req)
         # QA-29: off the event loop (the whole program waited ~170 s for it at 30k items)
-        return Response(await off_loop(dimp_service.export_catalog, db, ctx), media_type=(
+        return Response(await off_loop(_sheet(dimp_service.export_catalog), db, ctx), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=items-export.xlsx"})
 
@@ -3595,8 +3709,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def safety_check(req):
         ctx = ctx_of(req)
-        b = await body(req)
-        lines = [l for l in (b.get("lines") or []) if isinstance(l, dict) and l.get("item_id")]
+        b = _shaped(await body(req), parts=("lines",))
+        lines = [l for l in (b.get("lines") or []) if l.get("item_id")]
         if not lines:
             raise ValidationFailed("أرسل الأصناف المراد فحصها")
         findings = safety.check(ctx, lines, context_type="check")
@@ -3605,9 +3719,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def safety_ingredients(req):
         ctx = ctx_of(req)
-        b = await body(req)
-        ings = [(str(i.get("name", "")), i.get("strength")) for i in (b.get("ingredients") or [])
-                if isinstance(i, dict)]
+        b = _shaped(await body(req), "source_id", parts=("ingredients",))
+        ings = [(str(i.get("name", "")), _shaped(i, "name", "strength").get("strength")) for i in (b.get("ingredients") or [])]
         safety.set_item_ingredients(ctx, req.path_params["id"], ings, b.get("source_id"))
         if b.get("verify"):
             safety.verify_item_ingredients(ctx, req.path_params["id"])
@@ -3688,7 +3801,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def recall_add(req):
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), "title", "notice_no", "notice_date", "url", "raw_text", parts=("items",))
+        for line in b.get("items") or []:
+            _shaped(line, "product_name", "action", texts=("batch_numbers",))
         nid = recalls.add_notice(ctx, title=str(b.get("title", "")), items=b.get("items") or [],
                                  notice_no=b.get("notice_no"), notice_date=b.get("notice_date"),
                                  url=b.get("url"), raw_text=b.get("raw_text"))
@@ -3723,7 +3838,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def counts_create(req):
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), "title", texts=("item_ids", "locations"))
         if b.get("daily"):                  # U3-5: today's mini-count, picked by the program
             sid = counting.create_daily(ctx, 10)
             return J({"id": sid}, status_code=201)
@@ -3881,7 +3996,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
         def build():
             return proc_service.suggestions_xlsx(Procurement(db).suggest(ctx, **params), db, ctx)
-        return Response(await off_loop(build), media_type=(
+        return Response(await off_loop(_sheet(build)), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-suggestions.xlsx"})
 
@@ -3902,7 +4017,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def proc_plan_xlsx(req):
         from ..procurement import purchase_plan as pp
         b = await body(req)
-        return Response(await off_loop(pp.order_xlsx, db, ctx_of(req), b.get("groups")), media_type=(
+        return Response(await off_loop(_sheet(pp.order_xlsx), db, ctx_of(req), b.get("groups")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=order-by-supplier.xlsx"})
 
@@ -4069,7 +4184,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def clearance_xlsx(req):
         from ..procurement import clearance as cl
         b = await body(req)
-        return Response(await off_loop(cl.workbook, db, ctx_of(req), b.get("lines")), media_type=(
+        return Response(await off_loop(_sheet(cl.workbook), db, ctx_of(req), b.get("lines")), media_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             headers={"Content-Disposition": "attachment; filename=clearance-offer.xlsx"})
 
@@ -4145,7 +4260,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         rep = await run_in_threadpool(deadstock.compute, files["stock"], files["sales"], files["purchases"],
                                       store=str(form.get("store") or "الصيدلية"))
         if req.query_params.get("format") == "xlsx":
-            return Response(await run_in_threadpool(deadstock.to_xlsx, rep), media_type=(
+            return Response(await run_in_threadpool(_sheet(deadstock.to_xlsx), rep), media_type=(
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
                 headers={"Content-Disposition": f"attachment; filename=deadstock-{rep['as_of']}.xlsx"})
         return J(rep)
@@ -4157,12 +4272,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except (TypeError, ValueError):
             raise ValidationFailed(f"قيمة غير صحيحة: {name}")
 
+    # One person signed in on two devices has one list of open invoices, and each screen used to take the last of them: two
+    # customers' items met in one invoice (23/12/2026). So the server remembers which device worked on an open invoice last.
+    # The name is one the browser made for itself: it opens nothing, a wrong or missing one only means «not known».
+    open_on: dict[str, tuple[str, float]] = {}
+
+    def device_of(req) -> str:
+        return req.headers.get("x-device", "")[:64]
+
+    def works_on(req, sid: str) -> None:
+        if device_of(req):
+            if len(open_on) > 5000:
+                open_on.clear()                      # nothing depends on an old one
+            open_on[sid] = (device_of(req), time.monotonic())
+
     @handler
     async def sales_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
-        sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id"))
+        sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id") or None)
+        works_on(req, sid)
         return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
@@ -4177,16 +4307,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_get(req):
-        return J(Sales(db).get(ctx_of(req), req.path_params["id"]))
+        sale = Sales(db).get(ctx_of(req), req.path_params["id"])
+        if req.headers.get("x-works-on"):            # the sale screen takes it, not only a look at it: it is worked on there now
+            works_on(req, sale["id"])
+        return J(sale)
 
     @handler
     async def sales_add_line(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
-                                         packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
-                                         discount_bp=_int(b.get("discount_bp"), "discount"),
-                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+        sale = await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
+                                       packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
+                                       discount_bp=_int(b.get("discount_bp"), "discount"),
+                                       client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None))
+        works_on(req, sale["id"])                    # after the answer: only an invoice this person may work on is remembered
+        return J(sale)
 
     @handler
     async def sales_remove_line(req):
@@ -4195,7 +4330,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_drafts(req):
-        return J({"drafts": Sales(db).list_drafts(ctx_of(req))})
+        drafts = Sales(db).list_drafts(ctx_of(req))
+        for d in drafts:
+            name, at = open_on.get(d["id"], ("", 0.0))
+            d["elsewhere"] = bool(name and device_of(req) and name != device_of(req) and time.monotonic() - at < 12 * 3600)
+        return J({"drafts": drafts})
 
     @handler
     async def sales_details(req):
@@ -4260,7 +4399,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def channels_save(req):
         ctx = ctx_of(req)
-        return J({"channels": pay_channels.save(db, ctx, await body(req), req.path_params.get("id"))})
+        b = _shaped(await body(req), "name", "kind", "account_id")
+        return J({"channels": pay_channels.save(db, ctx, b, req.path_params.get("id"))})
 
     @handler
     async def sales_check(req):
@@ -4354,6 +4494,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise NotFound(msg("api.device_result_missing"))
         return J({"devices": device_words(req, checkout_results[key])})
 
+    def _may_see_figures(ctx, new_sid: str = ""):
+        """Whoever may open an invoice may see what a return of it would give back: nothing is written, and the save asks
+        for each right by itself, with the figures in front of whoever types his PIN. A late return used to ask for one
+        PIN to see them and a second one to save. The replacement of an exchange is opened by his own rights alone: an
+        approval for one invoice shows nothing of another."""
+        if new_sid:
+            Sales(db).get(replace(ctx, approver_permissions=frozenset()), new_sid)
+        seen = approvals.SEEN_BEFORE_THE_SAVE | ({"sales.return_others"} if ctx.can("sales.totals") else set())
+        return replace(ctx, approver_permissions=ctx.approver_permissions | seen)
+
     @handler
     async def sales_return(req):
         ctx = await run_in_threadpool(ctx_of, req)
@@ -4364,6 +4514,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
+            ctx = _may_see_figures(ctx)
             return J(await run_in_threadpool(Sales(db).return_quote, ctx, req.path_params["id"], lines,
                                              refund_method=str(b.get("refund_method", "")),
                                              channel_id=b.get("channel_id")))
@@ -4387,6 +4538,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
+            ctx = await run_in_threadpool(_may_see_figures, ctx, str(b.get("new_sale_id") or ""))
             return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
                                              new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
                                              refund_method=str(b.get("refund_method", "")),
@@ -4537,7 +4689,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def cash_close(req):
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), "to_account")
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
                 "handover": b["handover"] if isinstance(b.get("handover"), bool) else None,
@@ -4642,7 +4794,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def reconcile_record_view(req):
-        b = await body(req)
+        b = _shaped(await body(req), "adj_type")
         ctx = ctx_of(req)
         party, pid = str(b.get("party", "")), str(b.get("party_id", ""))
         if b.get("check"):
@@ -4691,17 +4843,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def hikma_claim_api(req):
+        from ..printing import hikma_copy
         from ..reports import hikma_claim as hk
         ctx, q = ctx_of(req), req.query_params
-        return J(await off_loop(hk.claim, db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or "",
-                                q.get("regen") or None))
+
+        def read():
+            claim = hk.claim(db, ctx, q.get("branch") or "", q.get("from") or "", q.get("to") or "", q.get("regen") or None)
+            return {**claim, "boxes": hikma_copy.boxes(db, ctx.org_id, claim)}      # for the copy the hospital gets
+        return J(await off_loop(read))
 
     @handler
     async def hikma_claim_issue_api(req):
         """Record the claim as issued (or correct an issued one with `regen` + the reason in `note`)."""
         from ..reports import hikma_claim as hk
         ctx = await run_in_threadpool(ctx_of, req)
-        b = await body(req)
+        b = _shaped(await body(req), "branch", "from", "to", "note", "regen", "expected")
+        if max(b.get("from") or "", b.get("to") or "")[:4] > "2200":              # as a report's address with such a day
+            raise ValidationFailed(msg("api.address_unreadable"), code="address_unreadable")
         return J(await run_in_threadpool(hk.issue, db, ctx, str(b.get("branch") or ""), str(b.get("from") or ""),
                                          str(b.get("to") or ""), str(b.get("note") or ""), b.get("regen") or None,
                                          str(b.get("expected") or "")))
@@ -4918,14 +5076,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 {counted_rows}
 </table>
 <p>الاسم والتوقيع: ............................</p>
-<p><small>ده إيصال التسليم بس. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
+<p><small>هذا إيصال التسليم فقط. تفاصيل الشيفت الكاملة للمالك والمدير.</small></p>
 </div><script src="/static/print.js"></script></body></html>"""
         return Response(page, media_type="text/html; charset=utf-8")
 
     @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
-        from ..sales.cash import DENOMINATIONS
+        from ..sales.cash import DENOMINATIONS, difference_word, small_difference
         ctx = ctx_of(req)
         r = CashDrawer(db).report(ctx, req.path_params["id"])
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
@@ -4938,7 +5096,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         sale_rows = ([("مبيعات الصيدلية النقدية", r["store_cash_sales"]), ("فلوس توصيل استلمتها", r["delivery_in"])]
                      if r.get("delivery_in_count") else [("مبيعات نقدي", k.get("sale", 0))])
         rows = [("رصيد البداية", r["opening_cash"]), *sale_rows,
-                ("تحصيل من العملاء (آجل وباقي اتساب رصيد)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
+                ("تحصيل من العملاء (آجل وباقٍ حُفظ رصيدًا)", k.get("customer_payment", 0)), ("مرتجع نقدي", k.get("refund", 0)),
                 ("إلغاء فواتير", k.get("void", 0)), ("مصروفات من الخزينة", k.get("payout", 0)), ("إيداع", k.get("deposit", 0)),
                 ("منها تقريب النقدي (مش مبيعات)", r.get("rounding_total", 0))]
         cash_rows = "".join(
@@ -4957,7 +5115,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{difference_word(diff)}</td><td>{m(abs(diff or 0))}</td></tr>")
         # delivery cash recorded in this shift by mistake and corrected to credit after its close: the figures
         # above are final, this line says how much of the difference is no real shortage
         res += "".join(f"<tr><td><small>من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل</small></td>"
@@ -4991,11 +5149,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                          f"<tr><td>الفكة المطلوبة للشيفت الجاي</td><td>{m(r.get('float_target'))}</td></tr>")
                 if r.get("float_reason"):            # the person who closed wrote why: it belongs on the paper
                     short += f"<tr><td>سبب النقص</td><td>{e(r['float_reason'])}</td></tr>"
-            kept = (f"<hr><table><tr class='t'><td>الفكة اللي فضلت في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
-                    f"<tr class='t'><td>اتحوّل للخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
+            kept = (f"<hr><table><tr class='t'><td>الفكة المتروكة في الخزينة</td><td>{m(fl)}</td></tr>{keep_rows}"
+                    f"<tr class='t'><td>المحوَّل إلى الخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
                     f"{short}</table>")
         hint = ""
-        if r["status"] == "closed" and diff:
+        if r["status"] == "closed" and diff and not small_difference(diff):
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>إغلاق الشيفت</title>
@@ -5277,11 +5435,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if voided:
             vby = db.one("SELECT full_name FROM users WHERE id=?", (sale.get("voided_by"),)) if sale.get("voided_by") else None
             vwhen = rs.fmt_when(accounts.parse_iso(sale["voided_at"]).astimezone(), cfg["time_format"]) if sale.get("voided_at") else ""
-            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — الفاتورة دي ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
+            void_box = (f"<div class='void'><h2>{L('إيصال إلغاء — هذه الفاتورة ملغاة', 'VOID RECEIPT — this invoice is cancelled')}</h2>"
                         + (f"<p>{L('السبب', 'Reason')}: {e(sale.get('void_reason') or '')}</p>" if sale.get("void_reason") else "")
-                        + (f"<p>{L('اتلغت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
+                        + (f"<p>{L('أُلغيت', 'Voided')}: {e(vwhen)}</p>" if vwhen else "")
                         + (f"<p>{L('ألغاها', 'Voided by')}: {e(vby['full_name'])}</p>" if vby else "")
-                        + f"<p>{L('الأصناف دي رجعت المخزون', 'These items went back to stock')}</p></div><hr>")
+                        + f"<p>{L('أُعيدت هذه الأصناف إلى المخزون', 'These items went back to stock')}</p></div><hr>")
         # the last line: the built-in default follows the page's language; a footer the owner typed is his own
         # words and prints exactly as he wrote it (and an old record without the flag is his, see settings.footer_for)
         footer = rs.footer_for(cfg, rl)
@@ -5339,7 +5497,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for part in (req.query_params.get("items") or "").split(",")[:200]:
             iid, _, n = part.partition(":")
             if iid:
-                wanted.append((iid, max(1, min(int(n) if n.isdigit() else 1, 500))))
+                wanted.append((iid, max(1, min(int(n) if n.isdecimal() else 1, 500))))
         e = _html.escape
         cells, refused = [], []
         for iid, n in wanted:
@@ -5454,7 +5612,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import device_settings as dvs
         ctx = ctx_of(req)
         ctx.require("settings.manage")
-        b = await body(req)
+        b = _shaped(await body(req), texts=("groups",))
         sid, dirs = str(b.get("source") or ""), _dev_dirs()
         # the folder scan touches D: and the off-site folder (a sleeping drive): off the event loop
         return J(await run_in_threadpool(lambda: dvs.restore(db, ctx, dvs._find(sid, s.data_dir, s.backup_path, dirs), b.get("groups"))))
@@ -5470,7 +5628,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def print_labels_api(req):
         from ..printing import service as ps
         ctx = ctx_of(req)
-        b = await body(req)
+        b = _shaped(await body(req), parts=("items",))
         wanted = []
         for x in (b.get("items") or [])[:200]:
             if isinstance(x, dict) and x.get("id"):
@@ -5615,6 +5773,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/update", system_update_status),
         Route("/api/system/update", system_update_run, methods=["POST"]),
         Route("/api/system/device-alert", device_alert),
+        Route("/api/system/whats-new", whats_new_card, methods=["GET", "POST"]),
         Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
         Route("/api/system/storage", system_storage),
@@ -5759,6 +5918,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/settings/discount-ceiling", discount_ceiling_setting, methods=["GET", "PUT"]),
+        Route("/api/settings/month-only-expiry", month_only_expiry_setting, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),
