@@ -30,6 +30,7 @@ const { chromium } = require('playwright');
   await p.evaluate((s) => document.querySelector(`.notes a[href="#/sales/${s}"]`).scrollIntoView({ block: 'center' }), sale); out.bell = await y();
   await p.click(`.notes a[href="#/sales/${sale}"]`); await p.waitForSelector('[data-sold]'); await p.waitForTimeout(250); out.sale = await y();
   out.sold = await p.evaluate(() => document.querySelector('[data-sold]').innerText);
+  out.unit = await p.evaluate(() => document.querySelector('[data-ret]').closest('td').innerText.trim());      // a return is counted in a unit that is named
   // (the pointer stands on that very link again, and a link under the pointer shows no address: the row is looked for by its words)
   await p.goBack(); await p.waitForFunction(() => /خصم تجربة/.test(document.querySelector('#app .notes')?.innerText || '')); await p.waitForTimeout(500); out.back = await y();
   // a line of the first screen that speaks of the expiry stands on its heading, under the bar and not behind it
@@ -160,4 +161,4 @@ class TestANewScreenOpensAtItsTop(APICase, Case):
         self.assertEqual(o["sale"], 0)
         self.assertAlmostEqual(o["back"], o["bell"], delta=60, msg=o)
         self.assertRegex(o["sold"], r"\d\d/\d\d/\d{4}.* · .+ · .+")
-        self.assertEqual(o["expiry"], [True, True])
+        self.assertEqual((o["expiry"], o["unit"]), ([True, True], "من 1 وحدة"))
