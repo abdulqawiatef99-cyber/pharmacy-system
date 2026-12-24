@@ -117,14 +117,17 @@ function frameOf(source, part) {
   return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-// how far a code stands from the middle of the picture; a decoder that does not say where it was counts as the middle
-const offMiddle = (points, frame) => {
+// where a code stands in the picture and how long it is (null when the decoder does not say), and how far from the middle:
+// a code of no known place counts as the middle
+const placed = (points, frame) => {
   const p = (points || []).filter((c) => c && Number.isFinite(c.x) && Number.isFinite(c.y));
-  if (!p.length || !frame || !frame.width) return 0;
-  return Math.hypot(p.reduce((t, c) => t + c.x, 0) / p.length - frame.width / 2, p.reduce((t, c) => t + c.y, 0) / p.length - frame.height / 2);
+  if (!p.length || !frame || !frame.width) return { at: null, off: 0 };
+  const x = p.reduce((t, c) => t + c.x, 0) / p.length, y = p.reduce((t, c) => t + c.y, 0) / p.length;
+  return { at: { x, y, long: Math.max(...p.map((c) => Math.hypot(c.x - p[0].x, c.y - p[0].y))) },
+    off: Math.hypot(x - frame.width / 2, y - frame.height / 2) };
 };
 const results = (list, frame) => (list || []).filter((r) => r.isValid !== false)
-  .map((r) => ({ raw: r.text, format: FROM_ZXING[r.format] || r.format, off: offMiddle(r.position && Object.values(r.position), frame) }));
+  .map((r) => ({ raw: r.text, format: FROM_ZXING[r.format] || r.format, ...placed(r.position && Object.values(r.position), frame) }));
 const plain = (codes) => codes.map(({ raw, format }) => ({ raw, format }));
 
 // The reader for one format list: a native detector or the bundled module, created once and reused for every
@@ -158,7 +161,7 @@ async function readFrame(source, formats, part) {
   if (r.engine === "native") {
     try {
       const frame = frameOf(source, part);
-      codes = ((await r.det.detect(frame)) || []).map((c) => ({ raw: c.rawValue, format: c.format, off: offMiddle(c.cornerPoints, frame) }));
+      codes = ((await r.det.detect(frame)) || []).map((c) => ({ raw: c.rawValue, format: c.format, ...placed(c.cornerPoints, frame) }));
     } catch (err) {
       lastError = err;                                   // trap 3: the native read failed; the bundled one takes over
       chosen = Promise.resolve({ engine: "bundled", formats: [...formats] });
@@ -193,6 +196,16 @@ function boxOf(raw) {
   const s = String(raw == null ? "" : raw).trim();
   const gtin = (s.match(/\(01\)(\d{14})/) || s.match(/^(?:\](?:d2|Q3|C1))?01(\d{14})/) || s.match(/^(\d{8,14})$/) || [])[1];
   return gtin ? gtin.replace(/^0+/, "") : s;
+}
+
+// Of the codes of one number in sight (the nearest the middle first), the one to take: the square one printed beside the
+// lines, which knows the expiry and the batch too. Two boxes of one item may stand side by side with two expiries: when two
+// codes of a kind are seen, or the square one is farther than such a print is, the code in the middle speaks for itself.
+function ofOneBox(codes) {
+  const squares = codes.filter((c) => c.format === "data_matrix"), lines = codes.filter((c) => c.format !== "data_matrix");
+  if (squares.length !== 1 || lines.length > 1) return codes[0];
+  const [s] = squares, [l] = lines;
+  return l && l.at && s.at && Math.hypot(l.at.x - s.at.x, l.at.y - s.at.y) > 1.5 * l.at.long ? codes[0] : s;
 }
 
 // Is this what a code should look like, before anything is searched for it? A number is a barcode only at a
@@ -243,8 +256,7 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
       const codes = await readFrame(video, formats, part && part());
       if (stopped) return;
       if (codes.length) {
-        // the box nearest the middle; of its two codes the square one, which knows the expiry and the batch too
-        const mine = boxOf(codes[0].raw), code = codes.find((c) => c.format === "data_matrix" && boxOf(c.raw) === mine) || codes[0];
+        const mine = boxOf(codes[0].raw), code = ofOneBox(codes.filter((c) => boxOf(c.raw) === mine));      // the box nearest the middle
         const now = Date.now(), here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
         const again = many && (here(mine) || (beside.has(mine) && [...seen.keys()].some(here)));
         for (const box of new Set(codes.map((c) => boxOf(c.raw)))) {
