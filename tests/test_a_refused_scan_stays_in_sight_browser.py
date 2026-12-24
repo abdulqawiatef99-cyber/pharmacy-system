@@ -45,6 +45,10 @@ const { chromium } = require('playwright');
   await p.focus('#posQ'); await scan(finished); out.before = await missed();
   await p.evaluate(async () => { await fetch('/api/test-stock', { method: 'POST' }); }); await p.waitForTimeout(400); await scan(finished); out.came = { missed: await missed(), bill: await bill() };
   await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700);
+  // refused after he had opened the next customer's invoice: the line waits on the invoice the box was scanned on
+  const first = await p.evaluate(() => document.querySelector('.tab.on').dataset.tab), slow = async (r) => { await new Promise((ok) => setTimeout(ok, 500)); await r.continue(); };
+  await p.route('**/api/items?**', slow); await p.focus('#posQ'); await p.keyboard.type(expired, { delay: 4 }); await p.keyboard.press('Enter'); await p.keyboard.press('Insert'); await p.waitForTimeout(1100);
+  out.next = { missed: await missed(), said: await toast() }; await p.unroute('**/api/items?**', slow); await p.click(`[data-tab="${first}"]`); await p.waitForTimeout(600); out.back = await missed();
   // the legal warning, and the next box behind it
   await p.focus('#posQ'); await scan(legal); await p.waitForSelector('#regDlg[open]'); await scan(good); out.warned = { open: await p.locator('#regDlg[open]').count(), bill: await bill() };
   await p.keyboard.press('Enter'); await p.waitForFunction(() => !document.querySelector('#regDlg[open]')); await p.waitForTimeout(800); out.read = await bill();
@@ -100,4 +104,7 @@ class TestARefusedScan(APICase):
             self.assertIn(name, out["said"])
         self.assertEqual((len(out["closed"]), out["cursor"], out["sold"]), (3, "posQ", []))
         self.assertEqual((len(out["before"]), out["came"]), (1, {"missed": [], "bill": ["EMPTAZOL"]}))
+        self.assertEqual((out["next"]["missed"], len(out["back"])), ([], 1))
+        self.assertIn("لم يُضف إلى الفاتورة السابقة", out["next"]["said"])
+        self.assertIn("LAPSODRIN 10MG 20 TAB — منتهية الصلاحية لا تُباع", out["back"][0])
         self.assertEqual((out["warned"], out["read"]), ({"open": 1, "bill": ["PREGALIN"]}, ["PREGALIN", "ZENTROVEX"]))
