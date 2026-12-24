@@ -70,19 +70,21 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   use((n) => { if (n <= 5) { left = Date.now(); return [A]; } const t = Date.now() - left; return t > 90 && t < 120 ? [A] : []; });
   out.twice = await run({ ...many, timeoutMs: 300 }, 900);
   use((n) => (n <= 5 ? [A] : n <= 10 ? [GS1, A] : n <= 15 ? [GS1] : n <= 20 ? [B] : []));     // the two codes of one box, then another
-  out.sameBox = await run(many, 400);
+  // the cases that count frames: the clock of Windows ticks every 16 ms and not every 5, so they get time and are closed by hand
+  const slow = { ...many, timeoutMs: 5000 }, closedAfter = (ms) => async (w) => { await sleep(ms); w.stop(); };
+  out.sameBox = await run(slow, 0, closedAfter(600));
   use((n) => (n % 2 ? [at("1111111111116"), at("2222222222222", "ean_13", 0)] : [at("1111111111116", "ean_13", 0), at("2222222222222")]));
   out.shaking = await run(many, 60, async (w) => { await sleep(60); w.stop(); });      // two boxes in sight, the middle moves between them
   // the box behind the one he sold is the next one he holds up, and it never left the picture (the second reader, on 967)
   let away = 0;
   const shows = (now, then) => { away = 0; return (n) => { if (n <= 5) return now; away ||= Date.now(); return then(Date.now() - away); }; };
   use(shows([A, at("6223007654321", "ean_13", 0)], () => [B]));
-  out.behind = await run({ ...many, timeoutMs: 300 }, 200, async (w) => { await sleep(160); w.stop(); });
+  out.behind = await run(slow, 0, closedAfter(500));
   // the same for a second box of an item sold before: it came into the picture beside the one after it
-  use(shows([A], (t) => (t < 80 ? [] : t < 130 ? [B, at("6223001234567", "ean_13", 0)] : [A])));
-  out.secondOfAnItem = await run({ ...many, timeoutMs: 400 }, 400, async (w) => { await sleep(350); w.stop(); });
+  use(shows([A], (t) => (t < 100 ? [] : t < 200 ? [B, at("6223001234567", "ean_13", 0)] : [A])));
+  out.secondOfAnItem = await run(slow, 0, closedAfter(700));
   use((n) => (n <= 12 ? [A] : [B]));                         // the reading begins again with the box of before still in his hand
-  out.stillHeld = await run({ ...many, held: GS1.rawValue }, 200);
+  out.stillHeld = await run({ ...slow, held: GS1.rawValue }, 0, closedAfter(500));
   use(() => [A, GS1]);
   out.square = await run({ timeoutMs: 200 }, 60);
   out.boxOf = ["6223001234567", "(01)06223001234567(17)290331", "]d20106223001234567", "0106223001234567", "ITEM-12", ""].map(PharmBarcode.boxOf);
