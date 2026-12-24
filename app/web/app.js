@@ -17162,12 +17162,14 @@ async function viewStaff(month) {
 
 // ------------------------------------------------------------------ notifications (owner + managers)
 function setBell(n) {
+  if (ME) ME.notifications_unread = n;          // route() draws it again on every screen: the number read last, not the one he came in with
   const b = $("#bellN"); if (!b) return;
   b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n);
 }
 async function refreshBell() {
   if (!ME?.permissions?.includes("notifications.read") || document.hidden) return;
-  try { setBell((await api("/api/notifications?unread=1&limit=1")).unread); } catch { /* offline */ }
+  const me = ME;
+  try { const r = await api("/api/notifications?unread=1&limit=1", { settleAfterNavigation: true }); if (ME === me) setBell(r.unread); } catch { /* offline */ }
 }
 const NSEV = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
 async function viewNotifications() {
