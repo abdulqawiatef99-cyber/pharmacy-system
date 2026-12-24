@@ -1,7 +1,10 @@
 """The owner's first screen (his tester's day, 23/12/2026): what today earned until now, what happened yesterday, what the drawer holds and with whom, and
 what waits for his word, the money first. Every figure is the one its own page shows. Invented data only."""
+import subprocess
+import unittest
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from app.catalog import service as cat
 from app.core import notify, people
@@ -11,11 +14,12 @@ from app.reports import first_screen, owner, service as reports
 from app.reports.day_review import day_review
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
-from tests.helpers import OWNER_PW, needs_browser
+from tests.helpers import OWNER_PW, needs_browser, needs_node
 from tests.pos_browser import run_node
 from tests.test_api import APICase
 from tests.test_cost_layers import Case
 
+ROOT = Path(__file__).resolve().parents[1]
 TODAY = local_today()
 YESTERDAY = TODAY - timedelta(days=1)
 NOON = (datetime.fromisoformat(local_day_bounds(YESTERDAY)[0].replace("Z", "+00:00")) + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -148,6 +152,17 @@ class TestWhatWaits(First):
         CashDrawer(self.db).close(self.ctx, CashDrawer(self.db).summary(self.ctx)["expected_cash"], "تمام")
         got = {a["text"].split(" — ")[0]: bool(a.get("know")) for a in reports.home(self.db, self.ctx)["alerts"]}
         self.assertEqual(got, {"لا يوجد شيفت مفتوح": False, "1 تشغيلة انتهت صلاحيتها وبها رصيد": True})
+
+
+@needs_node
+class TestTheNameOfYesterday(unittest.TestCase):
+    def test_every_day_of_the_week_has_its_english(self):
+        """The dictionary may arrive after the screen is drawn: what stands on it is translated then, the day's name with it."""
+        names = subprocess.run(["node", "-e", 'console.log([..."0123456"].map((i) => new Intl.DateTimeFormat("ar-EG-u-nu-latn", { timeZone: "UTC", weekday: "long" })'
+                                '.format(new Date(Date.UTC(2026, 11, 20 + +i)))).join(","))'], capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip().split(",")
+        words = (ROOT / "app" / "web" / "i18n-en.js").read_text(encoding="utf-8")
+        self.assertEqual([n for n in names if f'"{n}": "' not in words], [])
+        self.assertEqual(len(set(names)), 7)
 
 
 SCRIPT = r"""
