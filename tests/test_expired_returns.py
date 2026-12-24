@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from app.catalog import service as cat
+from app.catalog import repack, service as cat
 from app.core import accounts
 from app.core.clock import local_today
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
@@ -332,6 +332,18 @@ class TestTheRequest(Expired):
         self.assertEqual(self.owed(self.sup) - before, -18000)
         self.assertEqual([(w["invoice_id"], w["qty"]) for w in self.board()["waiting"] if w["item_id"] == lot], [(first, 2)])
 
+    def test_what_is_in_the_register_is_not_offered_again(self):
+        """REVIEW on 974 (24/12/2026): with the units already written left out of the count, no test failed, and the boxes of an
+        invoice could be put apart twice when the lot had two."""
+        lot = self.item("Zan Twice Tab")
+        first, second = self.buy(lot, 2, 8000), self.buy(lot, 3, 6000)
+        self.expire(lot)
+        mine = lambda: [(w["invoice_id"], w["qty"]) for w in self.board()["waiting"] if w["item_id"] == lot]      # noqa: E731
+        line = self.line(next(w for w in self.board()["waiting"] if w["invoice_id"] == first))
+        er.set_aside(self.db, self.ctx, [line])
+        self.assertEqual(mine(), [(second, 3)])
+        self.refused("expired_lot_changed", er.set_aside, self.db, self.ctx, [line])
+
     def test_a_row_whose_own_units_are_gone_is_marked_and_not_paid_by_another_invoice(self):
         """Codex on 974: two units of the invoice of 80.00 were put apart, then a count took a unit of the lot (the oldest), and his receipt was
         written in part on the other invoice's units, at 60.00."""
@@ -445,6 +457,53 @@ class TestTheRequest(Expired):
         self.assertEqual([(r["name_en"], r["request_no"], r["receipt_no"], r["day"]) for r in rows], [(n, 1, "R-9", day) for n in ("Zan Two", "Zan One")])
         self.assertIn("سجل الأدوية منتهية الصلاحية", expired_papers.register_page(HERE, rows, day, day))
         self.assertEqual(er.register(self.db, self.ctx, "2020-01-01", "2020-01-31"), [])
+
+
+class TestAPackCorrectedSince(Expired):
+    """REVIEW on 974 (24/12/2026): 3 boxes on a card that said «box of 1», the card corrected to a box of 2, so the stock reads 6.
+    The receipt still says 3: half of the lot stood as «no invoice brought it», went into the register and the papers so, and was
+    refused only at the supplier's receipt. Such a lot is said whole, under its invoice, and stopped at the first step."""
+
+    def test_the_list_says_one_true_row_and_it_is_not_put_apart(self):
+        it = self.item("Zan Pack Tab")
+        bought = self.buy(it, 3, 8000)
+        repack.correct_pack(self.db, self.ctx, it, 2, "العلبة شريطان")
+        self.expire(it)
+        [w] = self.board()["waiting"]
+        self.assertEqual((w["qty"], w["invoice_id"], w["supplier"], w["blocked"]), (6, bought, "مورد تجربة أ", True))
+        said = str(self.refused("pack_corrected_after", er.set_aside, self.db, self.ctx, [self.line(w)]))
+        self.assertIn("Zan Pack Tab", said), self.assertIn("تصفير المنتهي جماعي", said)
+        self.assertEqual((self.db.one("SELECT count(*) n FROM expired_register")["n"], self.balance(it)), (0, 6))
+        self.assertEqual(er.early(self.db, self.ctx), [])
+
+    def test_corrected_after_it_was_written_its_row_says_so_and_is_not_asked_for(self):
+        it = self.item("Zan Pack Later Tab")
+        self.buy(it, 3, 8000)
+        self.expire(it)
+        [r] = self.apart()
+        repack.correct_pack(self.db, self.ctx, it, 2, "العلبة شريطان")
+        d = self.board()
+        self.assertEqual([(x["qty_base"], x["blocked"]) for x in d["register"]], [(3, True)])
+        self.assertEqual([(w["qty"], w["line_id"] is not None, w["blocked"]) for w in d["waiting"]], [(3, True, True)], "never a half «no invoice»")
+        said = str(self.refused("pack_corrected_after", er.ask, self.db, self.ctx, self.sup, [r]))
+        self.assertIn("أخرجها من السجل", said)
+        er.undo(self.db, self.ctx, r)                                                     # the way out the words name
+        self.assertEqual([(w["qty"], w["blocked"]) for w in self.board()["waiting"]], [(6, True)])
+        self.assertEqual(self.balance(it), 6)
+
+    def test_a_lot_received_after_the_correction_goes_back_as_any_other(self):
+        it = self.item("Zan Pack New Tab")
+        self.buy(it, 1, 8000, lot="OLD")
+        repack.correct_pack(self.db, self.ctx, it, 2, "العلبة شريطان")
+        bought = self.buy(it, 3, 8000)
+        self.expire(it)
+        [w] = self.board()["waiting"]
+        self.assertEqual((w["qty"], w["invoice_id"], bool(w.get("blocked"))), (6, bought, False))
+        [r] = self.apart()
+        self.assertFalse(self.board()["register"][0]["blocked"])
+        q, before = er.ask(self.db, self.ctx, self.sup, [r]), self.owed(self.sup)
+        er.received(self.db, self.ctx, q["id"], TODAY.isoformat(), "R-1", [{"id": r, "taken": 6}])
+        self.assertEqual((self.balance(it), self.owed(self.sup) - before), (2, -24000))
 
 
 class TestWhoMay(Expired):
