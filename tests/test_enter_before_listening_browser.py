@@ -15,7 +15,7 @@ from tests.test_api import APICase
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
-  const [base, user, pw] = process.argv.slice(1);
+  const [base, user, pw, item] = process.argv.slice(1);
 """ + LOGIN + r"""
   const out = {};
   await p.goto(base + '/#/home'); await p.reload(); await p.waitForSelector('#topbar:not([hidden])'); await p.waitForTimeout(400); await p.evaluate(() => { window.same = true; });
@@ -25,6 +25,11 @@ const { chromium } = require('playwright');
   await p.focus('#exF [name=q]'); await p.keyboard.type('1'); await p.keyboard.press('Enter');
   await p.waitForSelector('#exList [data-xs]', { timeout: 8000 }).catch(() => {}); out.early = Date.now() - t0 < 1900; out.same = await p.evaluate(() => [!!window.same, location.search]);
   if (out.same[0]) { await p.waitForSelector('#exSale [data-xr]', { timeout: 8000 }); await p.selectOption('#exPm', 'card'); out.devices = await p.evaluate(() => document.querySelectorAll('#exCh option').length); }
+  // ---- the item's card: with the reasons two seconds late nothing of it is on the glass before all of it listens
+  await p.route('**/api/stock/reasons', async (r) => { await new Promise((ok) => setTimeout(ok, 1200)); await r.continue().catch(() => {}); });
+  await p.evaluate((i) => { location.hash = '#/items/' + i; }, item); await p.waitForSelector('[data-qprice]');
+  await p.focus('[data-qprice] [name=qp]'); await p.fill('[data-qprice] [name=qp]', ''); await p.keyboard.press('Enter'); await p.waitForTimeout(150);
+  out.card = await p.evaluate(() => [!!window.same, location.search, document.querySelector('[data-qp-msg]').textContent, document.querySelector('#adjForm [name=why]').options.length > 1]);
   // ---- any other form that nobody listens to yet; and a box still closes by its own button
   await p.evaluate(() => { window.same = true; document.querySelector('#app').insertAdjacentHTML('beforeend', '<form id="deaf"><input name="z"></form><dialog id="box"><form method="dialog"><button id="shut">x</button></form></dialog>'); document.querySelector('#box').showModal(); });
   await p.click('#shut'); out.box = await p.evaluate(() => document.querySelector('#box').open);
@@ -47,9 +52,12 @@ class TestEnterBeforeTheScreenListens(APICase):
         total = sales.add_line(self.ctx, sid, self.pan, units=2)["total"]
         sales.complete(self.ctx, sid, payments=[{"method": "cash", "amount": total}],
                        safety_decisions={i: "ok" for i in range(len(sales.safety_check(self.ctx, sid)))})
-        out = run_node(self, SCRIPT, "owner", OWNER_PW)
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, self.pan)
         self.assertEqual(out["same"], [True, ""], "the program was opened again, and the number he typed was gone")
         self.assertTrue(out["early"], "the search waited for the list of payment devices")
         self.assertGreater(out["devices"], 0)
+        self.assertEqual(out["card"][:2], [True, ""])
+        self.assertTrue(out["card"][2], "Enter in the price's box was heard by nobody")
+        self.assertTrue(out["card"][3])
         self.assertFalse(out["box"], "a box no longer closes by its own button")
         self.assertEqual(out["deaf"], [True, "", "kept"])
