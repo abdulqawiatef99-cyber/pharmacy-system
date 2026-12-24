@@ -10585,12 +10585,12 @@ async function viewProcurement() {
       <label class="f">المورد <select id="prSupSel"><option value="">كل الموردين</option></select></label></div>
     <p class="muted" id="prCounts"></p><div id="prKeep"></div><div id="prSoldSw"></div>
   </section>
-  <section class="panel"><div class="tablewrap"><table>
+  <div class="prWork"><section class="panel"><div class="tablewrap prPlan"><table>
     <thead><tr><th>الصنف</th><th>الحالة</th><th>الرصيد</th><th>وصل ومش متسجل</th><th>متطلب</th>
       <th class="prP" data-p="7">أسبوع</th><th class="prP" data-p="14">أسبوعين</th><th class="prP" data-p="30">شهر</th>
       <th>خصم كل مورد (آخر شراء)</th><th>تنبيه</th><th>الكمية (علبة)</th><th>المورد</th><th></th></tr></thead>
     <tbody id="prBody"><tr><td colspan="13" class="muted">جارٍ الحساب…</td></tr></tbody></table></div>
-    <div class="row"><button class="btn secondary" type="button" id="prAddAll">ضيف كل الظاهر للطلبية</button></div></section>
+    </section>
   <section class="panel" id="prSold" hidden><h2>أصناف خلصت ووقف بيعها</h2>
     <p class="muted">أصناف رصيدها صفر ولا شيء منها في الطريق. كانت تُباع ثم خرجت من القائمة لأن رصيدها نفد. اقتراح فقط: لا يدخل الطلبية إلا ما تضيفه بنفسك.</p>
     <div class="tablewrap"><table class="prSoldT">
@@ -10600,10 +10600,12 @@ async function viewProcurement() {
     <p class="muted">كل صنف عند المورد صاحب أعلى خصم حقيقي (البونص والسعر الصافي محسوبين) من آخر شراء عند كل مورد في آخر سنة. اسم الصنف هو اسمه عند المورد: صحّحه والبرنامج يفتكره للمرة الجاية.</p>
     <div id="prOrder" class="muted">لسه مفيش أصناف في الطلبية.</div>
     <div id="prDecision" class="muted"></div>
-    <div class="row">${ME.permissions.includes("purchases.approve") ? `<button class="btn" type="button" id="prApprove">اعتمد الطلبية (قرار الشراء)</button>` : ""}
-      <button class="btn" type="button" id="prOrderXlsx">تحميل Excel لكل مورد</button>
-      <button class="btn secondary" type="button" id="prOrderClear">امسح الطلبية</button></div>
+    <div class="row"><button class="btn secondary" type="button" id="prOrderClear">امسح الطلبية</button></div>
     <div id="prMsg"></div></section>
+  <div class="panel row" id="prStrip"><span class="grow" id="prSum"></span>
+    <button class="btn secondary" type="button" id="prAddAll">ضيف كل الظاهر للطلبية</button>
+    <button class="btn secondary" type="button" id="prOrderXlsx">تحميل Excel لكل مورد</button>
+    ${ME.permissions.includes("purchases.approve") ? `<button class="btn" type="button" id="prApprove">اعتمد الطلبية (قرار الشراء)</button>` : ""}</div></div>
   <section class="panel"><h2>متابعة الطلبيات</h2><div id="prTrack" class="muted">…</div></section>
   <section class="panel"><h2>اسأل عليها</h2><div id="prAsk" class="muted">…</div></section>
   <section class="panel"><h2>أسماء وعبوات محتاجة مراجعة</h2><div id="prCheck" class="muted">…</div></section>
@@ -10620,7 +10622,8 @@ async function viewProcurement() {
       <label class="f">الملف <input type="file" name="file" required accept=".xlsx,.csv"></label>
       <button class="btn secondary" type="submit">تجربة بدون حفظ</button>
     </form><div id="consRes"></div></section>`;
-  const st = { rows: [], sold: null, soldIds: new Set(), soldMax: 100, months: [], chips: new Set(), sup: "", period: "7", sups: {}, all: [], qty: {}, pick: {} };
+  const st = { rows: [], sold: null, soldIds: new Set(), soldMax: 100, months: [], chips: new Set(), sup: "", period: "7", sups: {}, all: [], qty: {}, pick: {}, why: new Set(), open: {} };
+  sizeInvoiceLayout();                                          // how high the bar above is: the heads of the columns stay under it
   const params = () => new URLSearchParams({ expensive_from: $("#prForm").expensive_from.value || "300",
     ...($("#prAll").checked ? { scope: "all" } : {}), ...($("#prSupplies").checked ? { supplies: "1" } : {}) }).toString();
   // the owner's choice: picked now, else the one saved in the order on this PC, else the recommendation (Codex P2)
@@ -10629,9 +10632,10 @@ async function viewProcurement() {
   const visible = () => st.rows.filter((r) => (r.qty[st.period] > 0 || r.asked || !r.shown)
     && !st.soldIds.has(r.item_id)                                     // it is in the list below: one row, one quantity
     && [...st.chips].every((c) => prChip[c](r)) && (!st.sup || supOf(r) === st.sup));
-  const sideCell = (r) => r.suppliers.length ? r.suppliers.map((s) => `<div class="${s.supplier_id === supOf(r) ? "" : "muted"}">${s.supplier_id === supOf(r) ? "<b>" : ""}${esc(s.supplier || "—")}: ${prPct(s.discount_bp)}${s.paid_bp !== null && s.paid_bp !== undefined ? `، بعد الضريبة ${prPct(s.paid_bp)}` : ""}${s.prev_bp !== null && s.prev_bp !== undefined ? ` (قبلها ${prPct(s.prev_bp)})` : ""}${s.active ? "" : " · موقوف"}${s.supplier_id === supOf(r) ? "</b>" : ""}</div>`).join("") : "—";
+  const sideCell = (r, some = r.suppliers) => some.length ? some.map((s) => `<div class="${s.supplier_id === supOf(r) ? "" : "muted"}">${s.supplier_id === supOf(r) ? "<b>" : ""}${esc(s.supplier || "—")}: ${prPct(s.discount_bp)}${s.paid_bp !== null && s.paid_bp !== undefined ? `، بعد الضريبة ${prPct(s.paid_bp)}` : ""}${s.prev_bp !== null && s.prev_bp !== undefined ? ` (قبلها ${prPct(s.prev_bp)})` : ""}${s.active ? "" : " · موقوف"}${s.supplier_id === supOf(r) ? "</b>" : ""}</div>`).join("") : "—";
+  const twoOf = (r) => [...r.suppliers].sort((a, b) => (b.supplier_id === supOf(r)) - (a.supplier_id === supOf(r))).slice(0, 2);
   const supSel = (r) => `<select class="prSup" data-id="${esc(r.item_id)}"><option value="">بدون مورد</option>${st.all.map((s) => `<option value="${esc(s.id)}" ${s.id === supOf(r) ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>`;
-  const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}">`;
+  const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" aria-label="الكمية (علبة)" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}">`;
   const addBtn = (r) => `<button type="button" class="btn small ${st.order[r.item_id] ? "secondary" : ""} prAdd" data-id="${esc(r.item_id)}">${st.order[r.item_id] ? "في الطلبية ✓" : "ضيف للطلبية"}</button>`;
   // «أصناف خلصت ووقف بيعها»: what the plan's rule forgets because it ran out, with the plan's own quantity box, supplier and button
   const monthOf = (mo) => `<bdi dir="ltr">${esc(mo.slice(5))}/${esc(mo.slice(0, 4))}</bdi>`;
@@ -10652,16 +10656,16 @@ async function viewProcurement() {
   const draw = () => {
     st.order = PR_ORDER.get();
     const v = visible();
-    document.querySelectorAll(".prP").forEach((th) => th.classList.toggle("on", th.dataset.p === st.period));
-    $("#prBody").innerHTML = v.map((r) => `<tr class="${r.shown ? "" : "muted"}"><td>${esc(r.label)}${r.asked ? ` <span class="badge b-warn">مطلوب</span>` : ""}${r.supply ? ` <span class="badge">مستلزمات</span>` : ""}
-      <div class="muted">${r.reasons.map(esc).join("<br>")}</div>
+    document.querySelectorAll("th.prP").forEach((th) => th.classList.toggle("on", th.dataset.p === st.period));
+    $("#prBody").innerHTML = v.map((r) => `<tr class="${r.shown ? "" : "muted"}"><td><b>${esc(r.label)}</b>${r.asked ? ` <span class="badge b-warn">مطلوب</span>` : ""}${r.supply ? ` <span class="badge">مستلزمات</span>` : ""}
+      <div class="prMore"><details ${st.why.has(r.item_id) ? "open" : ""}><summary data-why="${esc(r.item_id)}">ليه الكمية دي؟</summary><div>${r.reasons.map(esc).join("<br>")}</div>${r.suppliers.length ? sideCell(r) : ""}</details>
       <button type="button" class="chip tgl prPrice" data-id="${esc(r.item_id)}">السعر اتغيّر؟</button>
-      ${st.keep?.enabled && st.keep.can_pick && r.pack_size > 1 ? `<label class="f">علبة كاملة دائمًا <select class="prKeepSel" data-id="${esc(r.item_id)}"><option value="">القاعدة العامة</option><option value="1" ${r.keep_box === true ? "selected" : ""}>نعم</option><option value="0" ${r.keep_box === false ? "selected" : ""}>لا</option></select></label>` : ""}</td>
+      ${st.keep?.enabled && st.keep.can_pick && r.pack_size > 1 ? `<label>علبة كاملة دائمًا <select class="prKeepSel" data-id="${esc(r.item_id)}"><option value="">القاعدة العامة</option><option value="1" ${r.keep_box === true ? "selected" : ""}>نعم</option><option value="0" ${r.keep_box === false ? "selected" : ""}>لا</option></select></label>` : ""}</div></td>
       <td><span class="badge ${CLASS_AR[r.class][1]}">${CLASS_AR[r.class][0]}</span></td>
-      <td>${r.on_hand}</td><td>${r.arrived || "—"}</td><td>${r.on_order || "—"}</td>
-      ${["7", "14", "30"].map((p) => `<td class="${p === st.period ? "on" : "muted"}">${r.qty[p]}</td>`).join("")}
-      <td>${sideCell(r)}</td>
-      <td>${r.flags.map((f) => `<span class="badge b-warn">${FLAG_AR[f]}</span>`).join(" ")}</td>
+      <td>${r.on_hand}</td><td class="${r.arrived ? "" : "prNil"}">${r.arrived || "—"}</td><td class="${r.on_order ? "" : "prNil"}">${r.on_order || "—"}</td>
+      ${["7", "14", "30"].map((p) => `<td class="prP ${p === st.period ? "on" : "muted"}">${r.qty[p]}</td>`).join("")}
+      <td class="prSide">${sideCell(r, twoOf(r))}${r.suppliers.length > 2 ? `<small class="muted"> +${r.suppliers.length - 2}</small>` : ""}</td>
+      <td class="prFlags">${r.flags.map((f) => `<span class="badge b-warn">${FLAG_AR[f]}</span>`).join(" ")}</td>
       <td>${qtyIn(r)}</td>
       <td>${supSel(r)}</td>
       <td>${addBtn(r)}</td></tr>`).join("")
@@ -10697,14 +10701,15 @@ async function viewProcurement() {
   };
   prStaleCb = () => { if ($("#prOrder")) drawOrder(); };
   const drawOrder = () => {
-    const g = groups(), ks = Object.keys(g);
+    const g = groups(), ks = Object.keys(g), every = Object.values(g).flat(), all = every.length;
+    $("#prSum").innerHTML = `<span>في الطلبية: ${all} صنف، ${every.reduce((n, l) => n + l.packs, 0)} علبة</span> <b id="prSumMoney"></b>`;
     $("#prOrder").className = ks.length ? "" : "muted";
     $("#prOrder").innerHTML = (prStale ? `<div class="row" id="prStale"><span class="badge b-warn">${esc(prStale)}</span>
       <button type="button" class="btn small" id="prTakeServer">اعرض نسخة السيرفر</button></div>` : "")
       + (ks.length ? ks.map((sid) => `<div class="prGroup" data-sid="${esc(sid)}"><h3>${esc(supName(sid))} — ${g[sid].length} صنف</h3>
-      <ul>${g[sid].map((l) => `<li>${esc(l.label)} × <b>${l.packs}</b> علبة
+      <details ${st.open[sid] ?? all <= 15 ? "open" : ""}><summary data-open="${esc(sid)}">الأصناف</summary><ul>${g[sid].map((l) => `<li>${esc(l.label)} × <b>${l.packs}</b> علبة
         ${sid ? `<label class="f">اسمه عند المورد <input class="prName" data-id="${esc(l.item_id)}" value="${esc(l.supplier_name || "")}" placeholder="${esc(l.label)}"></label>` : ""}
-        <button type="button" class="chip tgl prDel" data-id="${esc(l.item_id)}">شيل</button></li>`).join("")}</ul>
+        <button type="button" class="chip tgl prDel" data-id="${esc(l.item_id)}">شيل</button></li>`).join("")}</ul></details>
       <div class="row">${sid ? `<button type="button" class="btn small secondary prMsgBtn">نص الرسالة (للنسخ)</button>
         <button type="button" class="btn small secondary prSupXlsx">ملف Excel لهذا المورد</button>
         <button type="button" class="btn small prSent">اتبعتت: تابعها</button>` : `<span class="muted">اختار مورد للأصناف دي من الجدول.</span>`}</div></div>`).join("")
@@ -10761,6 +10766,7 @@ async function viewProcurement() {
       span.textContent = ` · أرخص عند ${it.cheaper.supplier || "مورد تاني"} بـ ${money(it.cheaper.diff)} ج${it.cheaper.date ? ` (سعر ${dmy(it.cheaper.date)})` : ""}`;
       li.append(span);
     }));
+    if ($("#prSumMoney")) $("#prSumMoney").textContent = `${money(r.total)} ج تقريبًا`;
     if (tot) tot.innerHTML = `<b>${esc(`إجمالي الطلبية التقديري: ${money(r.total)} ج`)}</b>${r.unknown ? ` · ${esc(`${r.unknown} سطر بدون سعر معروف`)} ${esc("(مش داخل في الإجمالي)")}` : ""}
       <span class="muted">الأسعار بسعر الشراء آخر مرة لكل مورد في آخر سنة، ومش تغيير لسعر ولا طلب.</span>`;
   };
@@ -10855,6 +10861,12 @@ async function viewProcurement() {
     if (o[r.item_id]) { delete o[r.item_id]; PR_ORDER.set(o); } else add(r);
     draw();
   }));
+  // what he opened stays open when the list is drawn again (a click, or Enter on it, before the browser turns it)
+  $("#prBody").closest(".prWork").addEventListener("click", (e) => {
+    const x = e.target.closest("summary"); if (!x) return;
+    const opens = !x.parentElement.open;
+    if (x.dataset.why) st.why[opens ? "add" : "delete"](x.dataset.why); else if ("open" in x.dataset) st.open[x.dataset.open] = opens;
+  });
   const drawKeep = () => {
     const k = st.keep, box = $("#prKeep"); if (!k || !box) return;
     box.innerHTML = k.enabled || k.can_switch ? `<div class="row"><span class="${k.enabled ? "" : "muted"}">${k.enabled ? "✓ قاعدة العلبة الكاملة تعمل: الصنف المنتظم الذي بقي منه شريط أو شريطان تُضاف له علبة (ما عدا الغالي والثلاجة)." : "قاعدة العلبة الكاملة مغلقة: إذا بقي من الصنف شريط أو شريطان تُضاف له علبة لمن يطلب علبة."}</span>
