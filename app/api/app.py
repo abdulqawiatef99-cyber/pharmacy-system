@@ -3106,8 +3106,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         out = await off_loop(notify.listing, db, ctx, unread_only=req.query_params.get("unread") == "1",
                              limit=_qlimit(req, 50, 200))
         if ctx.can("cash.see_expected") and req.query_params.get("unread") != "1":
+            from ..core.clock import local_today
+            from ..reports import first_screen
             from ..reports.owner_summary import day_totals    # UX-28: today's voids and cash refunds, every shift
             out["today"] = await off_loop(day_totals, db, ctx)
+            out["money_red"] = await off_loop(first_screen.red_unread, db, ctx, local_today())
         return J(out)
 
     @handler
