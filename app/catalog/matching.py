@@ -652,7 +652,7 @@ def lookalike_candidates(db: Database, org_id: str, label: str, exclude: set[str
     return sorted(candidates, key=lambda c: (-c.score, c.item_id))[:limit]
 
 
-def label_score(db: Database, org_id: str, item_id: str, raw_name: str) -> float:
+def _label_score(db: Database, org_id: str, item_id: str, raw_name: str) -> float:
     idx = _index(db, org_id)
     it = idx.items.get(item_id)
     if not it or not raw_name:
@@ -670,7 +670,7 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     cands = fuzzy_candidates(db, org_id, raw_name, limit) if raw_name else []
 
     def identified(item_id: str, method: str, score: float) -> MatchResult:
-        sim = label_score(db, org_id, item_id, raw_name)
+        sim = _label_score(db, org_id, item_id, raw_name)
         status = "auto"
         if raw_name and sim < NAME_CONFLICT_MAX:
             status = "suggested"
