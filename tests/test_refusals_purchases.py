@@ -19,14 +19,14 @@ from app.purchasing.model import ExtractedInvoice, ExtractedLine
 from app.purchasing.service import Purchasing
 from app.sales.service import local_today
 from tests.helpers import DBTestCase
+from tests.refusals import Refusals
 
 LATER = (date.today() + timedelta(days=700)).isoformat()
 OTHER = (date.today() + timedelta(days=800)).isoformat()
 
 
-class RefusalCase(DBTestCase):
-    """A pharmacy with one supplier and two items; `refused` holds the whole database still around a refusal."""
-    maxDiff = None
+class RefusalCase(Refusals, DBTestCase):
+    """A pharmacy with one supplier and two items."""
 
     def setUp(self):
         super().setUp()
@@ -34,19 +34,6 @@ class RefusalCase(DBTestCase):
         self.sup = cat.create_supplier(self.db, self.ctx, name="مورد تجربة", supplier_type="company")
         self.box = cat.create_item(self.db, self.ctx, {"name_en": "Synthetic 20TAB", "pack_size": 2, "public_price": 4000})
         self.one = cat.create_item(self.db, self.ctx, {"name_en": "Synthetic cream", "pack_size": 1, "public_price": 5000})
-
-    def everything(self) -> dict:
-        names = [r["name"] for r in self.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-        return {n: sorted(repr(tuple(r)) for r in self.db.all(f'SELECT * FROM "{n}"')) for n in names}
-
-    def refused(self, kind, words: str, call, *, code: str | None = None):
-        before = self.everything()
-        with self.assertRaises(kind) as e:
-            call()
-        self.assertEqual(e.exception.message, words)
-        if code:
-            self.assertEqual(e.exception.code, code)
-        self.assertEqual(self.everything(), before, "a refusal wrote something")
 
     def draft(self, *lines, no="S-1", **header) -> str:
         i = self.p.create_manual(self.ctx, supplier_id=self.sup)
