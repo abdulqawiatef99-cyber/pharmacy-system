@@ -1805,6 +1805,10 @@ MESSAGES.update({
         "ar": "ملف PDF هذا ناقص أو تالف ولا يُفتح: احفظه من جديد ثم ارفعه",
         "en": "This PDF is incomplete or damaged and does not open: save it again, then upload it",
     },
+    "upload.pdf_heavy": {
+        "ar": "ملف PDF هذا فيه رسوم أكثر بكثير مما في أي فاتورة: صوّر الفاتورة وارفع الصورة، أو اطلب من المورد ملف Excel",
+        "en": "This PDF draws far more than any invoice does: take a photo of the invoice and upload it, or ask the supplier for an Excel file",
+    },
     "attach.problem_required": {
         "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",
         "en": "Write the problem (for example: the amount did not arrive, or it is short) in the note field on the Transfers review screen, then save again",
