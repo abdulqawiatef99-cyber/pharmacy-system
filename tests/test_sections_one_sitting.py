@@ -130,6 +130,28 @@ class TestTheSitting(Sitting):
             with self.assertRaises(ValidationFailed):
                 sg.apply_sure(self.db, self.ctx, bad)
 
+    def test_a_hidden_item_goes_back_by_the_owner_alone(self):
+        """Codex on 971: who may not see it took it back, though its card is «not found» to him."""
+        unseen = self.item("Zanunseen 20 tab", hidden=True)
+        run = self.press()["run"]
+        weak = type(self.ctx)(**{**self.ctx.__dict__, "permissions": self.ctx.permissions - {"items.hidden"}})
+        with self.assertRaises(NotFound):
+            card.set_category(self.db, weak, [unseen], None)
+        self.assertEqual(sg.undo(self.db, weak, run), {"back": 4, "kept": 0})                 # and he is not told that there is another
+        self.assertEqual(self.where(self.tab, unseen), [None, SOLID])
+
+    def test_an_item_goes_back_to_a_section_that_was_closed(self):
+        """Codex on 971: one item of a closed section stopped the whole of it from going back."""
+        old = self.item("Zanold 20 tab", section="مستلزمات طبية")
+        with self.db.transaction():
+            self.db.execute("UPDATE categories SET is_active=0 WHERE id=?", (self.id["مستلزمات طبية"],))
+        run = self.press()["run"]
+        self.assertEqual(self.where(old), [SOLID])
+        with self.assertRaises(NotFound):
+            card.set_category(self.db, self.ctx, [old], self.id["مستلزمات طبية"])                # nobody is put in it by hand
+        self.assertEqual(sg.undo(self.db, self.ctx, run)["kept"], 0)
+        self.assertEqual(self.where(old, self.tab), ["مستلزمات طبية", None])
+
     def test_another_pharmacy_neither_sees_nor_undoes_it(self):
         run, other = self.press()["run"], self.second_tenant()
         ctx = other[1] if isinstance(other, tuple) else other
