@@ -276,6 +276,7 @@ tr.clickable { cursor: pointer; }
 tr.clickable:hover { background: rgba(0, 0, 0, .04); }
 tr.detail > td { background: rgba(0, 0, 0, .025); }
 table.sub { width: auto; min-width: 320px; }
+#cplItems td:last-child { min-width: 21rem; }   /* a box is one line on a phone too: the table moves sideways, not down */
 .totals > div > span { display: block; }
 details > summary { cursor: pointer; padding: 4px 0; }
 input.narrow { width: 80px; }
@@ -1724,3 +1725,6 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
   .phone-rows td:nth-child(n + 3) { grid-column: 1 / -1; }
   .phone-rows textarea { inline-size: 100%; min-inline-size: 0; }
 }
+/* a ready correction is a sentence on a button, and the message of an order takes the whole width (no style attribute: the page's own policy drops it) */
+#ihOut [data-take] { text-align: start; }
+#prMsgText { inline-size: 100%; }

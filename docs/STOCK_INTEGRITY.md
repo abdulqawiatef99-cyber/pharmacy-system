@@ -11,6 +11,10 @@ this program must never do that. This file is the map of how stock changes and h
   `item_costs` holds the moving average cost. It is reweighed by every addition of a known cost: a purchase
   layer, opening stock, a purchase reversal, and the units a customer return or a void puts back, at the cost
   they left the shelf with (owner 05/12/2026).
+- `cost_layers` and `cost_takes` (ADR-032, switched off as they ship) say what each unit of a lot cost and which movement
+  took it. They are read out of the ledger, written only by `app/inventory/layers.py` when `post_movement` asks it to, and
+  can be made again from the ledger at any time (`layers.fill`). While they are kept, `manage.py verify` compares the units
+  left in the layers of each lot with its balance.
 - The only code that writes any of the three tables is `inventory.service.post_movement()` (and its helper
   `_update_avg_cost`). It inserts the movement and adds the same quantity to the balance in the same
   statement sequence, inside the caller's `db.transaction()` (`BEGIN IMMEDIATE`), so either the business

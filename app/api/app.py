@@ -1775,6 +1775,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(people.set_prefs(db, ctx, await body(req)))
 
     @handler
+    async def item_fix(req):
+        """One ready correction of «فحص بيانات الأصناف», taken as the screen showed it; or taken back."""
+        from ..catalog import item_fixes
+        ctx = await run_in_threadpool(ctx_of, req)
+        if fix := req.path_params.get("fix"):
+            return J(await run_in_threadpool(item_fixes.undo, db, ctx, fix))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if "left" in b:
+            return J(await run_in_threadpool(item_fixes.leave, db, ctx, req.path_params["id"], b.get("key"), b.get("text"), b["left"]))
+        return J(await run_in_threadpool(item_fixes.accept, db, ctx, req.path_params["id"], b.get("key"), b.get("changes"), b.get("stock_price")))
+
+    @handler
+    async def item_names_spaced(req):
+        """The spaces of the names, all together: {count} as the screen showed, or {undo: the press's number}."""
+        from ..catalog import item_fixes
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if b.get("undo"):
+            return J(await run_in_threadpool(item_fixes.undo_spaces, db, ctx, b["undo"]))
+        return J(await run_in_threadpool(item_fixes.tidy_spaces, db, ctx, b.get("count")))
+
+    @handler
     async def item_health_api(req):
         from ..reports.item_health import item_health
         return J(await off_loop(item_health, db, ctx_of(req), key=req.query_params.get("key") or None,
@@ -1853,6 +1879,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def sections_suggest(req):
         from ..catalog import suggest_sections
         return J(await run_in_threadpool(suggest_sections.suggest, db, ctx_of(req)))
+
+    @handler
+    async def sections_apply(req):
+        """Every item the program is sure of, filed together: only what the screen showed (section id: count)."""
+        from ..catalog import suggest_sections
+        b = _shaped(await body(req), texts=("off",))
+        return J(await run_in_threadpool(suggest_sections.apply_sure, db, ctx_of(req), b.get("shown"), b.get("off") or []))
+
+    @handler
+    async def sections_undo(req):
+        from ..catalog import suggest_sections
+        b = _shaped(await body(req))
+        return J(await run_in_threadpool(suggest_sections.undo, db, ctx_of(req), b.get("run")))
 
     @handler
     async def sections_by_form(req):
@@ -2137,6 +2176,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def categories_assign(req):
         ctx = ctx_of(req)
         b = _shaped(await body(req), texts=("item_ids",))
+        if b.get("sitting") is True:           # a press in the list of the doubtful: taken back with the sitting
+            from ..catalog import suggest_sections
+            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None)})
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -2550,6 +2592,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def profit_report(req):
         qp = req.query_params
         return J(await off_loop(fin.profit, db, ctx_of(req), qp.get("from", ""), qp.get("to", "")))
+
+    @handler
+    async def cost_per_lot_report(req):
+        """«التكلفة: كل علبة بخصمها» (ADR-032): both ways of costing side by side; reads only."""
+        from ..reports import cost_per_lot
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await off_loop(cost_per_lot.report, db, ctx))
+
+    @handler
+    async def cost_per_lot_switch(req):
+        """The owner's switch: {enabled: true | false}. It takes effect on the first day of a month."""
+        from ..inventory import layers
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(layers.choose, db, ctx, b.get("enabled")))
 
     def backup_health() -> dict:
         """The last good automatic backup and whether it is late: red when the last run failed, or the last good
@@ -5903,6 +5962,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/expenses", expenses_add, methods=["POST"]),
         Route("/api/expenses/{id}/decide", expenses_decide, methods=["POST"]),
         Route("/api/reports/profit", profit_report),
+        Route("/api/reports/cost-per-lot", cost_per_lot_report),
+        Route("/api/settings/cost-per-lot", cost_per_lot_switch, methods=["PUT"]),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
         Route("/api/reports/expiry", reports_expiry),
@@ -5929,6 +5990,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/item-fixes/spaces", item_names_spaced, methods=["POST"]),
+        Route("/api/item-fixes/{fix}/undo", item_fix, methods=["POST"]),
+        Route("/api/items/{id}/fix", item_fix, methods=["POST"]),
         Route("/api/reports/distribution", distribution_report),
         Route("/api/reports/distribution.xlsx", distribution_xlsx),
         Route("/api/items/{id}/branch-stock", item_branch_stock),
@@ -5951,6 +6015,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/supplier-returns/{id}", supplier_returns_api),
         Route("/supplier-return/{id}", supplier_return_page),
         Route("/api/categories/suggest", sections_suggest),
+        Route("/api/categories/suggest/apply", sections_apply, methods=["POST"]),
+        Route("/api/categories/suggest/undo", sections_undo, methods=["POST"]),
         Route("/api/categories/by-form", sections_by_form, methods=["POST"]),
         Route("/api/categories/shelf-guide", shelf_guide_view),
         Route("/api/contracts", contracts_api, methods=["GET", "POST"]),
