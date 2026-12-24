@@ -120,7 +120,8 @@ class TestALateAnswerKeepsItsInvoice(APICase):
         made = self.c.post("/api/customers", json={"name": "هدى السيد", "phone": "01000000000", "address1": "بيت تجربة"}, headers={"X-Requested-With": "pharm"})
         self.assertEqual(made.status_code, 201, made.text)
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
-        self.assertEqual(out["errors"], [])
+        with self.subTest("no error on the page"):
+            self.assertEqual(out["errors"], [])
         z, home, hoda = "Zentrovex x1", {"kind": "delivery"}, {"customer": "هدى السيد"}
         reached = {"phone": "01000000000", "address": "بيت تجربة"}
         want = {"address": ([z], {**home, "address": "ش تجربة"}), "kind": ([z], {}), "customer": ([z], {**home, **hoda, **reached}), "customer off": ([z], {**home, **reached}),
