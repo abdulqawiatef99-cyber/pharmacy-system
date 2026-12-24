@@ -12,11 +12,12 @@ def run_node(case, script, *args, behind=None):
     """Runs `script` against case.app; returns the JSON object printed on its last line.
     `behind(flags_dir)` (optional) runs in a thread next to the browser, for changes made behind the screen."""
     import uvicorn
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    # the server is given the port already held: let go and taken again, another test of the same machine had it in between
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(case.app, host="127.0.0.1", port=port, log_level="error"))
-    t = threading.Thread(target=server.run, daemon=True)
+    t = threading.Thread(target=server.run, args=([sock],), daemon=True)
     t.start()
     w = threading.Thread(target=behind, daemon=True) if behind else None
     if w:
@@ -31,6 +32,7 @@ def run_node(case, script, *args, behind=None):
     finally:
         server.should_exit = True
         t.join(10)
+        sock.close()
         if w:
             w.join(10)
     case.assertEqual(r.returncode, 0, r.stderr[-2000:])

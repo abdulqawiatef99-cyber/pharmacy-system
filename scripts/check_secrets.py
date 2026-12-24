@@ -15,9 +15,9 @@ ALLOWED_PREFIX = ("app/web/", "docs/")
 SECRET_PATTERNS = [re.compile(p) for p in (
     r"sk-ant-[A-Za-z0-9_\-]{20,}",            # Anthropic keys
     r"AKIA[0-9A-Z]{16}",                      # AWS
-    r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
+    r"-----BEGIN (RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
     r"(?i)(api[_-]?key|secret|password)\s*=\s*['\"][^'\"\s]{12,}['\"]",
-    r"ghp_[A-Za-z0-9]{30,}",                  # GitHub tokens
+    r"(gh[oprsu]|github_pat)_[A-Za-z0-9_.\-]{30,}",      # GitHub tokens: a person's, an application's, a workflow's
 )]
 TEST_SAFE = re.compile(r"(?i)(-Pass-\d|dummy-password|test only)")  # obvious test passwords
 
