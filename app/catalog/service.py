@@ -353,7 +353,8 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
                         f"{(old or 0) / 100:,.2f} ← {(d['public_price'] or 0) / 100:,.2f} ج", "item", item_id)
         audit.record(db, ctx, "item.update", "item", item_id,
                      before={k: before.get(k) for k in d if k != "updated_at"},
-                     after={**{k: v for k, v in d.items() if k != "updated_at"}, **(note or {})})
+                     after={**{k: v for k, v in d.items() if k != "updated_at"}, **(note or {}),
+                            **({"reprice_id": reprice["reprice_id"]} if note and reprice else {})})
     matching.item_changed(db, ctx.org_id, item_id, seen)
     saved = get_item(db, ctx, item_id)
     if reprice is not None:

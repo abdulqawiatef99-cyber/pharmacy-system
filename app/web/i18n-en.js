@@ -245,6 +245,7 @@ window.I18N_EN = {
 "ده نفس السعر الحالي": "That is the current price",
 "اتحفظ السعر": "Price saved",
 "اتحفظ السعر \u00b7 اتغيّر سعر 0 تشغيلة": "Price saved \u00b7 0 batches repriced",
+"رجع سعر الكارت، و0 تشغيلة اتغيّر سعرها بعد كده فاتسابت": "The card price is back; 0 batches were repriced since and left alone",
 "رجّعنا 0 تشغيلة، و0 اتغير سعرها بعد كده فاتسابت": "Restored 0 batches; 0 were repriced since and left alone",
 "رجّعنا السعر القديم لـ 0 تشغيلة": "Old price restored on 0 batches",
 "السعر اتغير من 0 لـ 0: الرصيد الموجود (0) هيتسعّر إزاي؟": "Price changed from 0 to 0: how should the stock on hand be priced?",
