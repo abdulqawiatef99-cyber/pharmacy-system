@@ -11978,13 +11978,20 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   // Insert, or answered after the box scanned behind it, «بوصفة طبية فقط» and the note of the item were never said (24/12/2026)
   const it = update.lines.find((l) => l.item_id === item.id)?.item || {}, left = SALE?.id !== sid || !$("#posCart"), older = !left && update.version < SALE.version;
   const care = [it.rx_required && "📋 بوصفة طبية فقط", it.misuse_risk && "⚠ يُساء استخدامه", it.sale_note && `📝 ${it.sale_note}`].filter(Boolean);
-  const say = (whose) => { if (care.length || note || update.said) toast([whose, ...care, note, update.said].filter(Boolean).join(" · "), care.length ? true : update.said ? "warn" : false); };
-  if (left || older) { say(`«${itemText(item)}»${left ? " أُضيف إلى الفاتورة السابقة" : ""}`); return; }
+  const whose = left || older ? `«${itemText(item)}»${left ? " أُضيف إلى الفاتورة السابقة" : ""}` : "";
+  if (update.said) note = [note, update.said].filter(Boolean).join(" · ");
+  if (note && !care.length) note = [whose, note].filter(Boolean).join(" · ");
+  const say = () => {
+    if (care.length) toast([whose, ...care, note].filter(Boolean).join(" · "), true);
+    else if (note && update.said) toast(note, "warn");
+    else if (note) toast(note);          // Codex P2 on #478: never replaces a dispensing warning
+  };
+  if (whose) { say(); return; }
   const had = new Map(SALE.lines.map((l) => [l.id, l.qty_base]));
   SALE = update;
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
-  say();                               // one line for all of it, so a note never replaces a dispensing warning (Codex P2 on #478)
+  say();
   $("#posRes").innerHTML = "";
   if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
   $("#posQ").focus();
