@@ -95,7 +95,7 @@ class TestTheBoxCameBack(BackCase):
 
 class TestTheExpired(Expired, BackCase):
     def test_an_expired_lot_stands_whole_under_its_invoice(self):
-        """The box a customer gave back was offered apart, as goods with no invoice, which their supplier does not take."""
+        """The boxes a customer gave back were offered apart, as goods that no invoice brought."""
         it = self.item()
         i = self.buy(it, 7, 8000)
         self.undo(self.sell(it, 2), 2)
