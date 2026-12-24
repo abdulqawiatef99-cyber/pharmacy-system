@@ -112,3 +112,21 @@ class TestTheThreeSteps(APICase, Case):
 
     def test_on_a_phone(self):
         self.steps(390, 844, True)
+
+    def test_more_lines_than_one_request_holds_go_out_in_two(self):
+        """Codex on 974: a supplier with more than 200 lines in the register had a button that was always refused. Here one request holds one."""
+        two = self.item("Zan Second Tab")
+        self.buy(two, 1, 5000, lot="KX2")
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET expiry_date=?, expiry_precision='day' WHERE item_id=?", ((TODAY - timedelta(days=9)).isoformat(), two))
+        er.set_enabled(self.db, self.ctx, True)
+        er.set_aside(self.db, self.ctx, [{"batch_id": w["batch_id"], "qty_base": w["qty"], "line_id": w["line_id"], "box_batch": w["box_batch"]}
+                                         for w in er.board(self.db, self.ctx)["waiting"] if w["line_id"]])
+        with patch("app.procurement.returns.MAX_LINES", 1):
+            said = run_node(self, SCRIPT.split("  const at = ")[0] + r"""
+  const press = async (n) => { await p.click('[data-ask]'); await p.waitForFunction((n) => document.querySelectorAll('[data-print]').length === n, n); return p.innerText('#toast'); };
+  out.said = [await press(1), await press(2)]; out.left = await p.$$eval('[data-ask]', (x) => x.length);
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+""", "owner", OWNER_PW, "1366", "768", "0", "")
+        self.assertEqual((said["said"], said["left"], said["errors"]), (["✓ طلب رقم 1 بأول 1 سطر، وباقي 1: اضغط تاني لطلب جديد", "✓ طلب رقم 2"], 0, []))

@@ -336,7 +336,7 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                      zero_why: str = "", for_nothing: list | None = None, leftovers: bool = False, bought_on: str | None = None) -> list[tuple]:
     """`value` is a typed figure per unit; `line_total` a typed figure for the whole line (boxes x the box value the
     screen shows, owner 15/12/2026). Neither: the line is credited at this supplier's own cost. `bought_on`: the purchase
-    line the boxes came on, when the paper names it; its units go first, and at its price."""
+    line the boxes came on, when the paper names it: its units alone, at its price, and refused when it has fewer left."""
     cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id)
     # Some clients echo an unchanged unit suggestion. An explicit zero is a zero-credit return.
     proposed = {_half_up(cost) if cost is not None else 0, _unit_value(db, ctx, item_id, batch_id)}
@@ -345,7 +345,11 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
     want = qty * value if value is not None else line_total       # the typed credit for the line, whole piasters
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
     if bought_on:
-        receipts = sorted(receipts, key=lambda r: r["line_id"] != bought_on)        # stable: the others stay the oldest first
+        receipts = [r for r in receipts if r["line_id"] == bought_on]
+        if qty > (left := sum(r["on_shelf"] for r in receipts)):          # a count or a write-off took its units since: never another invoice's in silence
+            name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["n"]
+            raise Conflict(msg("returns.named_line_short", name=name, left=left, qty=qty), code="return_line_short",
+                           details={"item_id": item_id, "batch_id": batch_id, "left": left, "qty": qty})
     # what this supplier may take back now: the units of his receipts still ON THE SHELF (Codex audit 10/12/2026
     # P1). A receipt whose units were all sold still had «left» and the return took another supplier's units.
     available = sum(r["on_shelf"] for r in receipts)
