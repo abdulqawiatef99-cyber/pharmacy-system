@@ -53,6 +53,14 @@ def local_day_bounds(day: date) -> tuple[str, str]:
     return start.strftime(STAMP), end.strftime(STAMP)
 
 
+def same_time_on(day: date) -> str:
+    """This very time of the pharmacy's clock on another day, as the tables write a moment. Whole days taken off in UTC are an hour
+    off it over a change of the hour."""
+    tz = pharmacy_tz()
+    at = datetime.combine(day, (datetime.now(tz) if tz else datetime.now()).time(), tzinfo=tz)          # with no zone by name: the machine's own, of that day
+    return at.astimezone(timezone.utc).strftime(STAMP)[:23] + "Z"
+
+
 def local_month_sql(column: str, first: str, last: str) -> tuple[str, list[str], str, str]:
     """To count stored moments by the pharmacy's months, from `first` to `last` ("YYYY-MM"): the SQL that says which month
     the column's moment is in, its parameters, and the UTC moments where the first month begins and the last one ends."""

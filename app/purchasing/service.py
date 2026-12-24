@@ -649,6 +649,10 @@ class Purchasing:
                     l["stock_qty"] = l["expired_qty"] = l["on_hand_qty"] = None
             if with_candidates and l["match_status"] in ("suggested", "unmatched"):
                 cands = matching.fuzzy_candidates(self.db, ctx.org_id, l["raw_name"], 5)
+                if l["item_id"] and l["item"] and all(c.item_id != l["item_id"] for c in cands):
+                    # found by its barcode or the supplier's code, and written under another name: shown too, or nobody could say yes to it
+                    cands.insert(0, matching.Candidate(l["item_id"], l["item"]["name_en"] or l["item"]["name_ar"], round(matching._label_score(
+                        self.db, ctx.org_id, l["item_id"], l["raw_name"]), 4), [l["match_method"]]))
                 l["candidates"] = [c.__dict__ for c in cands]
         inv["acknowledged_issues"] = json.loads(inv["acknowledged_issues"])
         inv.pop("raw_extraction", None)
@@ -910,19 +914,19 @@ class Purchasing:
                         if k == "public_price" and isinstance(v, (int, float)) and not isinstance(v, bool) \
                                 and v < 0:
                             # before the generic range wording: a negative price says what is wrong (review S1)
-                            raise ValidationFailed(catalog.NEGATIVE_PRICE_REFUSED, code="public_price_negative")
+                            raise ValidationFailed(catalog.NEGATIVE_PRICE_REFUSED, code="public_price_negative", details={"field": k})
                         try:
                             v = whole_number(v)      # 2.5 boxes or 12.5 piasters is refused, never cut
                         except (TypeError, ValueError):
-                            raise ValidationFailed(validation.numeric_message(k))
+                            raise ValidationFailed(validation.numeric_message(k), details={"field": k})
                         if k == "public_price" and v == 0:
                             # typed or pasted 0 on the line's public price: say why, in the same words as at approval
                             # (every other bad value keeps the range wording)
-                            raise ValidationFailed(validation.MESSAGES["zero_public_price"], code="zero_public_price")
+                            raise ValidationFailed(validation.MESSAGES["zero_public_price"], code="zero_public_price", details={"field": k})
                         if k == "public_price":
                             catalog.check_public_price(v)      # the same ceiling the item card holds
                         if not minimum <= v <= maximum:
-                            raise ValidationFailed(validation.numeric_message(k))
+                            raise ValidationFailed(validation.numeric_message(k), details={"field": k})
                     if k in ("bonus_qty", "distributor_margin") and v is None:
                         v = 0
                     upd[k] = v
@@ -934,7 +938,7 @@ class Purchasing:
                     if v:
                         iso, prec = parse_expiry(v, compact=True)
                         if not iso:
-                            raise ValidationFailed(msg("purchase.expiry_unreadable"))
+                            raise ValidationFailed(msg("purchase.expiry_unreadable"), details={"field": k})
                         upd.update(expiry_date=iso, expiry_precision=prec)
                     else:
                         upd.update(expiry_date=None, expiry_precision=None)
@@ -1009,17 +1013,17 @@ class Purchasing:
             from ..sales.service import local_today
             # the tax of one pack is the line's tax in another unit: what refuses the one refuses the other
             typed = {*changes, *(("tax_amount",) if "unit_tax_milli" in changes else ())}
-            for code, _, related in validation.impossible_line(merged, local_today(),
-                                                                tax_only=inv["extra_tax"] > 0, draft=True):
+            for code, field, related in validation.impossible_line(merged, local_today(),
+                                                                    tax_only=inv["extra_tax"] > 0, draft=True):
                 if related.intersection(typed):
-                    raise ValidationFailed(validation.MESSAGES[code], code=code)
+                    raise ValidationFailed(validation.MESSAGES[code], code=code, details={"field": field})      # the box it speaks of
             amount = validation.effective_amount(merged, draft=True)
             if amount is not None and abs(amount) > MAX_SAFE:
                 raise ValidationFailed(msg("purchase.line_total_over_ceiling"))
             if merged["item_id"] and merged["qty"]:
                 item = catalog.item_row(self.db, ctx, merged["item_id"])
                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
-                    raise ValidationFailed(msg("purchase.qty_with_bonus_over_ceiling"))
+                    raise ValidationFailed(msg("purchase.qty_with_bonus_over_ceiling"), details={"field": "qty"})
             if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
                 # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
                 # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
@@ -1030,7 +1034,7 @@ class Purchasing:
                     (inv_id, ctx.org_id, line_id, merged["item_id"]))["s"] if merged["item_id"] else 0
                 total_boxes = others + (merged["qty"] or 0) + (merged["bonus_qty"] or 0)
                 if total_boxes > validation.QTY_HARD_MAX:
-                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling")
+                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling", details={"field": "qty"})
             for k in ("unit_net_price", "discount_bp", "line_total"):
                 upd[k] = merged[k]
             upd["field_sources"] = json.dumps(merged["field_sources"])
@@ -1783,6 +1787,7 @@ class Purchasing:
         with self.db.transaction():
             names_before = matching.before_change(self.db, ctx.org_id, outer)
             inv = self._draft_for_update(ctx, inv_id, version)
+            ctx.still_as_shown(inv_id, inv["version"])
             if inv["supplier_id"]:      # second line of defence: the liability never goes to another pharmacy's supplier
                 self._own_supplier(ctx, inv["supplier_id"])
             lines = [dict(r) for r in self.db.all(
@@ -2076,7 +2081,8 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
     receipt first, the way the shelf empties; `took` = those returns as (units, piasters credited for them,
     tax included). A return made from an invoice
     (part 3 item 6b) names its purchase line and is taken from that receipt first; a return by item and lot is
-    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396). If requested, record
+    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396); one that says its goods came
+    with no invoice (`no_invoice`) is taken from what no invoice brought. If requested, record
     excess credit from legacy returns that exhausted a known supplier's receipts before taking all their units.
 
     The sales part is Codex audit 10/12/2026 P1: a receipt whose units were all sold still counted as fully
@@ -2090,7 +2096,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
     for r in db.all(
             "SELECT m.rowid seq, m.id, m.qty_delta, m.movement_type, m.ref_type, m.ref_id, m.ref_line_id,"
             " pi.supplier_id bought_from, sr.supplier_id returned_to, sl.unit_value,"
-            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, pi.status invoice_status"
+            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, sl.no_invoice, pi.status invoice_status"
             " FROM stock_movements m"
             " LEFT JOIN purchase_invoices pi ON m.ref_type='purchase_invoice' AND pi.id=m.ref_id AND pi.org_id=m.org_id"
             " LEFT JOIN supplier_returns sr ON m.movement_type='supplier_return' AND sr.id=m.ref_id AND sr.org_id=m.org_id"
@@ -2116,7 +2122,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             if p:
                 p["left"] = max(p["left"] + r["qty_delta"], 0)
                 p["on_shelf"] = max(p["on_shelf"] + r["qty_delta"], 0)
-        elif r["returned_to"]:
+        elif r["returned_to"] and not r["no_invoice"]:
             n, tax = -r["qty_delta"], r["tax_value"]
             named = by_line.get(r["purchase_line_id"])
             for p in ([named] if named else []) + receipts:
@@ -2137,6 +2143,11 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             # The oldest units on the shelf are the ones that go (Codex audit 10/12/2026 P1), so `left` answers
             # «what does this receipt still own on the shelf», which is the only quantity a supplier may take back.
             gone = -r["qty_delta"]
+            for p in shelf if r["no_invoice"] else ():        # a return of goods no invoice brought names those: the invoices keep theirs
+                if not (p["ref_id"] and p["line_id"]):
+                    take = min(gone, p["on_shelf"])
+                    p["on_shelf"] -= take
+                    gone -= take
             while gone > 0 and shelf:
                 p = shelf[0]
                 if p["on_shelf"] <= 0:

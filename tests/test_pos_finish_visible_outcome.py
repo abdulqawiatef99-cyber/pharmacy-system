@@ -425,16 +425,14 @@ class SecondPressAfterARefusal(APICase):
         from datetime import date, timedelta
         from decimal import Decimal
         from app.inventory import service as inv
-        from app.sales.service import Sales
         _open_shift(self)
         with self.db.transaction():
             b = inv.get_or_create_batch(self.db, self.ctx, self.pan, "B1",
                                         (date.today() + timedelta(days=400)).isoformat())
             inv.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=20, batch_id=b, movement_type="purchase",
                               unit_cost=Decimal("5"))
-        sales = Sales(self.db)
-        sid = sales.create(self.ctx)
-        sales.add_line(self.ctx, sid, self.pan, packs=1)
+            # the box he scans is the one on the bill: its code was on no item here, and such a scan stops the first press by itself now
+            self.db.execute("INSERT INTO item_barcodes (org_id, barcode, item_id) VALUES (?,'6221043010401',?)", (self.ctx.org_id, self.pan))
         batch = b
         flags = self.tmp / "flags"
         flags.mkdir()
@@ -563,7 +561,8 @@ class SecondPressWhenTheReloadFailed(APICase):
                     (flags / "go").write_text("1")
                     return
                 time.sleep(0.05)
-        out = run_node(self, SCRIPT_REFUSAL_NO_RELOAD, "owner", OWNER_PW, str(flags), "6221043010401", behind=behind)
+        # the box is on the invoice when the screen opens: nothing is scanned (a code of no item would stop the first press by itself)
+        out = run_node(self, SCRIPT_REFUSAL_NO_RELOAD, "owner", OWNER_PW, str(flags), "", behind=behind)
         # the screen never got the new total, but the server has it: the waiting press must not be replayed at 40.00
         self.assertTrue(out["stale"], out)              # the reload really did come back with the old invoice
         self.assertEqual(out["before"], "40.00", out)
