@@ -155,6 +155,15 @@ class Move(NamedTuple):
     bought_on: str | None       # the purchase line a cancel or a return to the supplier names
     cost: Decimal | None        # the cost the movement carries
     average: Decimal | None     # the item's average at that moment: what units with no cost of their own leave at
+    each: tuple = ()            # a sale read again, whose units did not all leave at one cost: [(units, EGP a unit)] in their order
+
+    def leaves_at(self, gone: int) -> Decimal | None:
+        """What a unit with no cost of its own left at, when `gone` units of this movement went before it."""
+        for n, cost in self.each:
+            if gone < n:
+                return cost
+            gone -= n
+        return self.average
 
 
 class Layer:
@@ -200,7 +209,7 @@ class _Lot:
         return layer
 
     def take(self, layer: Layer, qty: int, m: Move) -> None:
-        cost = layer.cost if layer.cost is not None else _q(m.average)
+        cost = layer.cost if layer.cost is not None else _q(m.leaves_at(sum(t.qty for t in self.took)))
         layer.left -= qty
         self.took.append(Take(layer, qty, cost, layer.basis == ESTIMATE))
 
@@ -460,17 +469,32 @@ _LEDGER = (
     "{only} ORDER BY m.branch_id, m.item_id, coalesce(m.batch_id,''), m.rowid")
 
 
+def _uneven(db: Database, org_id: str) -> dict[tuple[str, str], tuple]:
+    """{(a sale's line, lot): [(units, EGP a unit)]} where the line's units of the lot were written at more than one cost."""
+    out: dict[tuple[str, str], list] = {}
+    for r in db.all("SELECT a.sale_line_id line, coalesce(a.batch_id,'') lot, a.qty_base, a.unit_cost FROM (SELECT x.sale_line_id, x.batch_id"
+                    " FROM sale_lines l CROSS JOIN sale_allocations x ON x.sale_line_id=l.id WHERE l.org_id=? GROUP BY x.sale_line_id, x.batch_id"
+                    " HAVING count(*)>1) many JOIN sale_allocations a ON a.sale_line_id=many.sale_line_id AND a.batch_id IS many.batch_id"
+                    " ORDER BY a.rowid", (org_id,)):
+        out.setdefault((r["line"], r["lot"]), []).append((r["qty_base"], _dec(r["unit_cost"])))
+    return {k: tuple(v) for k, v in out.items()}
+
+
 def replay(db: Database, org_id: str, branch_id: str | None = None):
-    """(ledger row, the lot, the layers it made, what it took) for every movement of the pharmacy's own lots, from the ledger
-    alone: nothing is written, and the two tables are not read."""
+    """(ledger row, the lot, the layers it made, what it took, the EGP it was written at) for every movement of the pharmacy's own
+    lots, from the ledger alone: nothing is written, and the two tables are not read. The last is above zero for what left and
+    below it for what came back, and None when a part of it has no cost."""
     only, args = (" AND m.branch_id=?", (org_id, branch_id)) if branch_id else ("", (org_id,))
-    key, lot = None, None
+    key, lot, uneven = None, None, _uneven(db, org_id)
     for r in db.conn.execute(_LEDGER.format(only=only), args):
         if (r["branch_id"], r["item_id"], r["batch_key"]) != key:
             key, lot = (r["branch_id"], r["item_id"], r["batch_key"]), _Replayed()
+        charged, each = _dec(r["charged"]), uneven.get((r["line"], r["batch_key"]), ()) if r["kind"] == "sale" else ()
+        if sum(n for n, _ in each) != -r["qty_delta"]:
+            each = ()
         made, took = lot.move(Move(r["qty_delta"], r["kind"], r["ref_type"] or "", r["ref_id"], r["line"], r["bought_on"],
-                                   _dec(r["unit_cost"]), _dec(r["charged"])))
-        yield r, lot, made, took
+                                   _dec(r["unit_cost"]), charged, each))
+        yield r, lot, made, took, worth(each) if each else None if charged is None else -charged * r["qty_delta"]
 
 
 def fill(db: Database, org_id: str) -> dict:
@@ -485,7 +509,7 @@ def fill(db: Database, org_id: str) -> dict:
     lid = db.one("SELECT coalesce(max(id),0) n FROM cost_layers")["n"]
     layers, takes = [], []
     counts = {"layers": 0, "estimated_layers": 0, "movements": 0}
-    for r, _, made, took in replay(db, org_id):
+    for r, _, made, took, _ in replay(db, org_id):
         counts["movements"] += 1
         for l in made:
             lid += 1
