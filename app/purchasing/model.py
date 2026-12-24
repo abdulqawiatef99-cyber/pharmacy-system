@@ -147,9 +147,10 @@ def parse_percent(v) -> Decimal | None:
 
 def normalize_percent_column(values: list[Decimal | None]) -> tuple[list[Decimal | None], bool]:
     """If every non-empty value in a discount column is <= 1, the sheet stores
-    fractions (0.12) -> convert to percent. Returns (values, converted)."""
+    fractions (0.12) -> convert to percent. Returns (values, converted).
+    A column of nothing but ones is 1%, as written: read as fractions the whole invoice was free (#284)."""
     present = [v for v in values if v is not None]
-    if present and all(v <= 1 for v in present) and any(v > 0 for v in present):
+    if all(v <= 1 for v in present) and any(0 < v < 1 for v in present):
         return [v * 100 if v is not None else None for v in values], True
     return values, False
 

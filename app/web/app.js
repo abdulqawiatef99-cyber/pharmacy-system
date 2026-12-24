@@ -296,6 +296,7 @@ const I18N_FULL_TEXT = [
   [/متوسط الشهر ([\d.]+) علبة، من الشهور التي كان فيها على الرف \((\d+)\)/g, "Monthly average $1 boxes, from the months it was on the shelf ($2)"],
   [/متوسط الشهر ([\d.]+) علبة، من آخر الشهور كما في الطلبية/g, "Monthly average $1 boxes, from the last months as in the order"],
   [/\(قبلها (-?[\d.]+%|—)\)/g, "(before it $1)"],
+  [/، بعد الضريبة (-?[\d.]+%?|—)/g, ", after tax $1"],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
   // «عرض التصريف»: a day, a count or a supplier's name inside the sentence
@@ -9165,7 +9166,7 @@ function packFix(id, suggest, ask = null) {
         const r = await api(`/api/items/${id}/pack-fix?pack=${encodeURIComponent(v)}`);
         if (n !== seq || !d.open) return;
         p = r; shownFor = v;
-        if (strips && !unitTyped && p.unit !== "unit") f.unit.value = p.unit;
+        if (strips && !unitTyped && !["unit", "وحدة", "علبة"].includes(p.unit)) f.unit.value = p.unit;   // «علبة» is the box's name, never its strip's
         draw();
         fail(strips && p.drafts ? "شيل الصنف من الفاتورة المفتوحة، وبعدها صحّح العبوة من نتيجة البحث أو بطاقة الصنف وأضفه تاني." : "");
       } catch (er) { if (n === seq && d.open) { box.textContent = ""; fail(er.message); } }
@@ -9284,7 +9285,7 @@ async function viewCustomerNameReview() {
   });
 }
 
-const IH_KEYS = { pack_vs_name: "العبوة مش زي الاسم", unit_price_split: "سعر الوحدة × العدد ≠ سعر العلبة", no_public_price: "مفيش سعر جمهور",
+const IH_KEYS = { pack_vs_name: "العبوة مش زي الاسم", sold_in_parts: "بيتباع بالشريط والكارت علبة", unit_price_split: "سعر الوحدة × العدد ≠ سعر العلبة", no_public_price: "مفيش سعر جمهور",
   price_vs_purchase: "السعر بعيد عن آخر شراء", cost_above_public: "التكلفة أعلى من السعر", duplicate_name: "اسم مكرر",
   barcode_is_other_code: "باركود = كود صنف تاني", stock_no_expiry: "رصيد من غير صلاحية", negative_stock: "رصيد بالسالب",
   no_unit: "الوحدة الصغرى غير مكتوبة" };
@@ -9306,8 +9307,8 @@ async function viewItemHealth() {
         ${rows.map((x) => `<tr><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
           <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
-          <td class="row"><a class="btn small" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${x.key === "pack_vs_name" && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
-            ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}">صحّح العبوة</button>` : ""}</td></tr>`).join("")}</tbody></table>
+          <td class="row"><a class="btn small" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
+            ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}" data-ask="${esc(x.ask || "")}">صحّح العبوة</button>` : ""}</td></tr>`).join("")}</tbody></table>
         ${all > rows.length ? `<p><button class="btn secondary" id="ihMore">اعرض أكتر (${rows.length} من ${all})</button></p>` : ""}`
         : `<p class="t-ok">مفيش مشاكل${only ? " من النوع ده" : ""} في ${r.items_checked} صنف.</p>`;
       document.querySelectorAll("#ihChips [data-k]").forEach((b) => b.addEventListener("click", () => {
@@ -9315,7 +9316,7 @@ async function viewItemHealth() {
       }));
       $("#ihMore")?.addEventListener("click", () => { limit += 200; load().catch((er) => toast(er.message, true)); });
       document.querySelectorAll("#ihOut [data-fix]").forEach((b) => b.addEventListener("click", async () => {
-        if (await packFix(b.dataset.fix, b.dataset.s)) load().catch((er) => toast(er.message, true));
+        if (await packFix(b.dataset.fix, b.dataset.s, b.dataset.ask || null)) load().catch((er) => toast(er.message, true));
       }));
     };
     draw();
@@ -9944,7 +9945,7 @@ async function viewProcurement() {
   const visible = () => st.rows.filter((r) => (r.qty[st.period] > 0 || r.asked || !r.shown)
     && !st.soldIds.has(r.item_id)                                     // it is in the list below: one row, one quantity
     && [...st.chips].every((c) => prChip[c](r)) && (!st.sup || supOf(r) === st.sup));
-  const sideCell = (r) => r.suppliers.length ? r.suppliers.map((s) => `<div class="${s.supplier_id === supOf(r) ? "" : "muted"}">${s.supplier_id === supOf(r) ? "<b>" : ""}${esc(s.supplier || "—")}: ${prPct(s.discount_bp)}${s.prev_bp !== null && s.prev_bp !== undefined ? ` (قبلها ${prPct(s.prev_bp)})` : ""}${s.active ? "" : " · موقوف"}${s.supplier_id === supOf(r) ? "</b>" : ""}</div>`).join("") : "—";
+  const sideCell = (r) => r.suppliers.length ? r.suppliers.map((s) => `<div class="${s.supplier_id === supOf(r) ? "" : "muted"}">${s.supplier_id === supOf(r) ? "<b>" : ""}${esc(s.supplier || "—")}: ${prPct(s.discount_bp)}${s.paid_bp !== null && s.paid_bp !== undefined ? `، بعد الضريبة ${prPct(s.paid_bp)}` : ""}${s.prev_bp !== null && s.prev_bp !== undefined ? ` (قبلها ${prPct(s.prev_bp)})` : ""}${s.active ? "" : " · موقوف"}${s.supplier_id === supOf(r) ? "</b>" : ""}</div>`).join("") : "—";
   const supSel = (r) => `<select class="prSup" data-id="${esc(r.item_id)}"><option value="">بدون مورد</option>${st.all.map((s) => `<option value="${esc(s.id)}" ${s.id === supOf(r) ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>`;
   const qtyIn = (r) => `<input type="number" min="1" step="1" class="prQty" data-id="${esc(r.item_id)}" value="${st.order[r.item_id] ? st.order[r.item_id].packs : (st.qty[r.item_id] ?? r.qty[st.period])}" style="width:5em;min-width:0">`;
   const addBtn = (r) => `<button type="button" class="btn small ${st.order[r.item_id] ? "secondary" : ""} prAdd" data-id="${esc(r.item_id)}">${st.order[r.item_id] ? "في الطلبية ✓" : "ضيف للطلبية"}</button>`;
@@ -13348,12 +13349,13 @@ async function estockReturnForm(id) {
   $("#esRetBox").innerHTML = `<form class="panel mt" id="esRetF"><h2>مرتجع من فاتورة إي ستوك قديمة</h2>
     <p class="muted">الفلوس بترجع بنفس الطريقة اللي اتدفعت بيها وبحد أقصى اللي اتدفع فعلًا: الآجل يقل من حساب العميل الأول، وبعدين النقدي من الخزينة، وبعدين الفيزا والمحفظة.</p>
     <table><thead><tr><th>الصنف</th><th>المباع (وحدة)</th><th>رجع قبل كده</th><th>المرتجع الآن (وحدة)</th></tr></thead><tbody>
-    ${lines.map((l) => { const left = (l.sold_units ?? 0) - l.returned_units; return `<tr><td>${esc(l.item || "—")}</td><td class="num">${l.sold_units ?? "—"}</td><td class="num">${l.returned_units}</td>
-      <td>${l.item_id && l.sold_units != null && left > 0 ? `<input class="narrow" type="number" min="0" max="${left}" step="1" data-line="${esc(l.line_key)}" value="0">` : `<span class="muted">—</span>`}</td></tr>`; }).join("")}</tbody></table>
+    ${lines.map((l) => { const left = (l.sold_units ?? 0) - l.returned_units; return `<tr><td>${esc(l.item || "—")}${l.pack > 1 ? `<div class="muted small">العلبة فيها ${l.pack} وحدة</div>` : ""}</td><td class="num">${l.sold_units ?? "—"}</td><td class="num">${l.returned_units}</td>
+      <td>${l.item_id && l.sold_units != null && left > 0 ? `<input class="narrow" type="number" min="0" max="${left}" step="1" inputmode="numeric" placeholder="0" data-line="${esc(l.line_key)}">` : `<span class="muted">—</span>`}</td></tr>`; }).join("")}</tbody></table>
     ${lines.some((l) => l.item_id && l.sold_units == null) ? `<p class="muted">السطر الذي أمامه «—» لا يظهر هل بيع أو رجع بالعلبة أو بالشريط، لذلك لا يُرجعه البرنامج: راجع الفاتورة الأصلية.</p>` : ""}
     <label class="f mt">سبب المرتجع <input name="reason" required></label>
     <div class="row mt"><button class="btn">سجّل المرتجع</button><button type="button" class="btn secondary" id="esRetNo">إلغاء</button></div></form>`;
   $("#esRetNo").addEventListener("click", () => { $("#esRetBox").innerHTML = ""; $("#esRet").hidden = false; });
+  $("#esRetF").querySelectorAll("[data-line]").forEach((i) => i.addEventListener("focus", () => i.select()));      // as in the program's own return
   $("#esRetF").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target, body = { lines: {}, reason: f.reason.value };

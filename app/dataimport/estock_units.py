@@ -172,14 +172,15 @@ class SoldUnits:
 
     @staticmethod
     def _unit_or_box(pack: int, box: Decimal, cost: Decimal, price: Decimal, paid: Decimal) -> tuple[int, bool]:
-        """cards_now(): (today's unit when the line's price is no more than one costs today, else the box's 1; whether the price
-        says it plainly). The cost on the line, when there is one, must be nearer a unit's cost than a whole box's: a box sold at
-        a fraction of its price still cost a box."""
-        a_unit = price * pack <= CLEAR * box if price > 0 and box > 0 else paid > 0 and cost > 0
-        if paid > 0 and cost > 0:
-            a_unit = a_unit and paid * paid * pack <= cost * cost
-        n = pack if a_unit else 1
-        return n, 0 < box <= CLEAR * price * n <= CLEAR * CLEAR * box
+        """cards_now(): (today's unit when the line's price is no more than one costs today, else the box's 1; whether that is
+        known). The cost on the line, when there is one, must be nearer a unit's cost than a whole box's: a box sold at a
+        fraction of its price still cost a box. Known: a unit by both its price and its cost, or a price plainly a unit's; a box
+        when its price or its cost is nearer a whole box's than a half's. A strip of 10 on a card that counts tablets is neither."""
+        by_price = price * pack <= CLEAR * box if price > 0 and box > 0 else None
+        by_cost = paid * paid * pack <= cost * cost if paid > 0 and cost > 0 else None
+        if by_price is not False and by_cost is not False and (by_price or by_cost):
+            return pack, bool(by_price) and (bool(by_cost) or box <= CLEAR * price * pack)
+        return 1, (by_price is not None and 2 * price * price > box * box) or (by_cost is not None and 2 * paid * paid > cost * cost)
 
     def boxes(self, amount, per_box: int) -> Fraction:
         key = (amount, per_box)
