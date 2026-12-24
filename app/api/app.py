@@ -2270,13 +2270,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         source = b.get("source")
         if source is not None and not isinstance(source, str):
             raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "source"})
+        second = {k: b[k] for k in ("second_of", "second_why") if b.get(k)}        # his answer when the same sum was paid within a day
         disc = b.get("discount")
         disc_bp = b.get("discount_bp")
         if source in (None, "") and disc in (None, "", 0) and disc_bp in (None, ""):
             # an older screen: the drawer, or (owner only) outside the program's accounts
             if method not in ("drawer", ""):
                 money.check_source(db, ctx, money.OUTSIDE)
-            return J(sup.pay(db, ctx, sid, _int(b.get("amount"), "amount"), method, b.get("note"), b.get("ref")))
+            return J(sup.pay(db, ctx, sid, _int(b.get("amount"), "amount"), method, b.get("note"), b.get("ref"), **second))
         if disc_bp not in (None, ""):
             paid, discount = reconcile.split_payment(settle=_int(b.get("settle"), "settle"),
                                                      percent_bp=_int(disc_bp, "discount_bp"))
@@ -2284,7 +2285,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             paid, discount = reconcile.split_payment(paid=_int(b.get("amount"), "amount"),
                                                      discount=_int(disc or 0, "discount"))
         with db.transaction():
-            lid = sup.pay_from(db, ctx, sid, paid, source, method=method, note=b.get("note"), ref=b.get("ref"))
+            lid = sup.pay_from(db, ctx, sid, paid, source, method=method, note=b.get("note"), ref=b.get("ref"), **second)
             if discount:
                 reconcile.supplier_discount(db, ctx, sid, discount, payment_id=lid, note=b.get("discount_note"))
         out = sup.account(db, ctx, sid) if ctx.can("suppliers.read") else {"id": sid}
