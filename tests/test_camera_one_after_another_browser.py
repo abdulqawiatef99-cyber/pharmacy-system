@@ -118,7 +118,8 @@ const { chromium } = require('playwright');
     await p.tap('#qaCam'); await until(() => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#qa').dataset.qaItem);
     out.first = await p.evaluate(() => document.querySelector('#qaQ').value);
     await p.tap('#qaCam'); out.back = await p.evaluate(() => !document.querySelector('dialog.scan-dialog').hidden);
-    await until((was) => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#qaQ').value && document.querySelector('#qaQ').value !== was, out.first);
+    // the code itself stands in the box until its item is found
+    await until((was) => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#qa').dataset.qaItem && document.querySelector('#qaQ').value !== was, out.first);
     out.second = await p.evaluate(() => document.querySelector('#qaQ').value);
     console.log(JSON.stringify(out)); await b.close(); return;
   }
