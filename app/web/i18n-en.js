@@ -4431,6 +4431,7 @@ window.I18N_EN = {
 "⚠ منتهي": "⚠ Expired",
 "0 تشغيلة · 0 وحدة0": "0 lots · 0 units0",
 "سعر العلبة": "Box price",
+"خصم الصنف": "Item discount",
 "مفيش رصيد في مخزن المستشفى": "No stock in the hospital store",
 "⚠ الملف ده اتدخل قبل كده": "⚠ This file was already loaded",
 "السطر": "Row",

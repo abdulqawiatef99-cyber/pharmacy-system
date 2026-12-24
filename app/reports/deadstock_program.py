@@ -10,6 +10,7 @@ expensive down).
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from decimal import Decimal
 
@@ -42,20 +43,33 @@ def report(db: Database, ctx: Context, *, days: int = 90, today=None) -> dict:
         return _empty(days, today, db, ctx)
     # last REAL sale and purchase of the pharmacy's own lots: an invoice whose units all came back (voided or
     # returned) is not a time it sold, and a purchase reversed whole is not a purchase (smart_order's rule; review)
+    # The ledger is asked twice about the sales, not walked whole: once for the period (what sold in it is not on this list), then
+    # for the items that are left, each from its own rows. All of it, item after item, took 22 s on the counter's machine after
+    # three years of work (23/12/2026). `+m.branch_id` keeps SQLite off the branch's index, which is that walk.
     _own = (" FROM stock_movements m LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
-            " WHERE m.org_id=? AND m.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'")
+            " WHERE m.org_id=? AND +m.branch_id=? AND coalesce(b.owner,'pharmacy')='pharmacy'")
+    _sales = " AND m.movement_type IN ('sale','sale_return') AND (m.movement_type='sale' OR m.ref_type IN ('sale','sale_void'))"
+    # sold in the period: an invoice whose rows since then are not all back. If one of its returns is older than the period (a clock
+    # that was put back), the item is not decided here but below, by all its rows
+    sold_inside = {r["item_id"] for r in db.all(
+        "WITH w AS MATERIALIZED (SELECT m.item_id, coalesce(m.ref_id,'') ref, m.qty_delta" + _own + _sales + " AND m.created_at>=?)"
+        " SELECT DISTINCT g.item_id FROM (SELECT item_id, ref FROM w GROUP BY item_id, ref HAVING sum(qty_delta) < 0) g"
+        " WHERE NOT EXISTS (SELECT 1 FROM stock_movements e WHERE e.org_id=? AND e.item_id=g.item_id AND e.movement_type='sale_return'"
+        " AND coalesce(e.ref_id,'')=g.ref AND +e.created_at<?)", (ctx.org_id, ctx.branch_id, since, ctx.org_id, since))}
+    stock = [st for st in stock if st["item_id"] not in sold_inside]
+    left = json.dumps([st["item_id"] for st in stock])
+    _left = " AND m.item_id IN (SELECT value FROM json_each(?)))"
     last_sale = {r["item_id"]: r["at"] for r in db.all(
-        "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.qty_delta, m.movement_type, m.created_at" + _own +
-        " AND (m.movement_type='sale' OR (m.movement_type='sale_return' AND m.ref_type IN ('sale','sale_void'))))"
+        "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.qty_delta, m.movement_type, m.created_at" + _own + _sales + _left +
         " SELECT item_id, max(at) at FROM (SELECT item_id, max(CASE WHEN movement_type='sale' THEN created_at END) at"
         " FROM w GROUP BY item_id, coalesce(ref_id,'') HAVING sum(qty_delta) < 0) GROUP BY item_id",
-        (ctx.org_id, ctx.branch_id))}
+        (ctx.org_id, ctx.branch_id, left))}
     last_purchase = {r["item_id"]: r["at"] for r in db.all(
         "WITH w AS MATERIALIZED (SELECT m.item_id, m.ref_id, m.qty_delta, m.movement_type, m.created_at" + _own +
-        " AND m.movement_type IN ('purchase','purchase_reversal'))"
+        " AND m.movement_type IN ('purchase','purchase_reversal')" + _left +
         " SELECT item_id, max(at) at FROM (SELECT item_id, max(CASE WHEN movement_type='purchase' THEN created_at END) at"
         " FROM w GROUP BY item_id, coalesce(ref_id,'') HAVING sum(qty_delta) > 0) GROUP BY item_id",
-        (ctx.org_id, ctx.branch_id))}
+        (ctx.org_id, ctx.branch_id, left))}
     # before the program's first sale the old program (E-Stock) was the cashier: its archive, already inside the
     # program, says when each item last sold there (by month), so an item that sold every week in October is not
     # called dead (review P1)
