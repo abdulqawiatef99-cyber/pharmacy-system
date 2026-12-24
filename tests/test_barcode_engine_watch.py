@@ -64,15 +64,17 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   const at = (rawValue, format = "ean_13", x = 4) => ({ rawValue, format, cornerPoints: [{ x, y: 4 }] });
   const A = at("6223001234567"), B = at("6223007654321"), GS1 = at("010622300123456717290331" + "10B1", "data_matrix");
   const many = { many: true, againMs: 60, timeoutMs: 150 };
+  // where frames are counted and not milliseconds the clock goes by the frames: on a busy machine two of them stood 60 ms apart, and one box was two
+  const realNow = Date.now, byFrames = async (fn) => { const t0 = realNow(); Date.now = () => t0 + frames * 5; try { return await fn(); } finally { Date.now = realNow; } };
   use((n) => (n <= 30 ? [A] : []));                          // held for 30 frames: one box
-  out.held = await run(many, 400);
+  out.held = await byFrames(() => run(many, 400));
   let left = 0;                                              // taken away for 90 ms, then shown again: two boxes
   use((n) => { if (n <= 5) { left = Date.now(); return [A]; } const t = Date.now() - left; return t > 90 && t < 120 ? [A] : []; });
   out.twice = await run({ ...many, timeoutMs: 300 }, 900);
   use((n) => (n <= 5 ? [A] : n <= 10 ? [GS1, A] : n <= 15 ? [GS1] : n <= 20 ? [B] : []));     // the two codes of one box, then another
   // the cases that count frames: the clock of Windows ticks every 16 ms and not every 5, so they get time and are closed by hand
   const slow = { ...many, timeoutMs: 5000 }, closedAfter = (ms) => async (w) => { await sleep(ms); w.stop(); };
-  out.sameBox = await run(slow, 0, closedAfter(600));
+  out.sameBox = await byFrames(() => run(slow, 0, closedAfter(600)));
   use((n) => (n % 2 ? [at("1111111111116"), at("2222222222222", "ean_13", 0)] : [at("1111111111116", "ean_13", 0), at("2222222222222")]));
   out.shaking = await run(many, 60, async (w) => { await sleep(60); w.stop(); });      // two boxes in sight, the middle moves between them
   // the box behind the one he sold is the next one he holds up, and it never left the picture (the second reader, on 967)
