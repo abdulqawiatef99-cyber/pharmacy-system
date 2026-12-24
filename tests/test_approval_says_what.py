@@ -8,6 +8,7 @@ screen that sent it. The figures of a return write nothing, so they are read und
 invoice, and so is the page drawn again after it; the money still moves only on a PIN of its own, with everything the
 return does in front of whoever types it. Synthetic data only."""
 import json
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -80,6 +81,12 @@ class Box(APICase):
         self.assertTrue(d["challenge"])
         return d
 
+    @staticmethod
+    def told(d):
+        """All that a refusal says, without its ids, its ticket and its moments: three digits stand in one of them by chance now
+        and then, and the suite was red for it twice in a night (24/12/2026)."""
+        return re.sub(r'"challenge": "[^"]*"|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:.]+Z?', "", json.dumps(d, ensure_ascii=False))
+
     def approve(self, d):
         """The owner types his PIN for exactly what the server says is asked."""
         r = self.a.post("/api/approvals/check", headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"},
@@ -126,7 +133,7 @@ class TestWhatIsApproved(Box):
         self.assertEqual(d["summary"]["title"], "فتح فاتورة باعها شخص آخر")
         self.assertEqual(self.said(d), [("رقم الفاتورة", str(s["sale_no"])), ("البائع", "هاني"), ("وقت البيع", s["completed_at"])])
         for hidden in ("450", "Tenprilex", "عميل زميله"):
-            self.assertNotIn(hidden, json.dumps(d, ensure_ascii=False))
+            self.assertNotIn(hidden, self.told(d))
 
     def test_the_drawer_handed_over_says_how_much_and_from_whom(self):
         body = {"counted_cash": 100000, "float_left": 40000, "handover": True, "shift_id": self.open_shift_id(),
@@ -255,7 +262,7 @@ class TestOneReturn(Box):
             r = self.send("POST", f"/api/sales/{sid}/exchange", {"preview": True, "lines": {l: 1}, "new_sale_id": other,
                                                                 "refund_method": "cash"}, token=t)
             self.assertEqual(r.status_code, 403, r.text)
-            self.assertNotIn("987", r.text)
+            self.assertNotIn("987", self.told(r.json()))
         new = self.s.create(self.actx)
         self.s.add_line(self.actx, new, self.cream, units=1)
         r = self.send("POST", f"/api/sales/{theirs}/exchange", {"preview": True, "lines": {their_line: 1}, "new_sale_id": new,
@@ -266,7 +273,7 @@ class TestOneReturn(Box):
         sid, line = self.sell(self.pctx)
         d = self.refused(self.send("POST", f"/api/sales/{sid}/return", self.back(sid, line)[0]), "sales.return_others")
         self.assertEqual((d["summary"]["method"], d["summary"]["target"]), ("GET", f"/api/sales/{sid}"))   # what a PIN here opens
-        self.assertNotIn("450", json.dumps(d))
+        self.assertNotIn("450", self.told(d))
 
     def test_a_late_return_shows_its_figures_and_asks_once_at_the_save(self):
         sid, line = self.sell(self.actx, days_ago=30)
