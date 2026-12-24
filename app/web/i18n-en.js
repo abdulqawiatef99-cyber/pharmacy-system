@@ -1918,6 +1918,7 @@ window.I18N_EN = {
 "على حساب العميل": "On the customer's account",
 "مستحق له علينا": "We owe him",
 "علينا له": "We owe him",
+"فواتير توصيل من يوم سابق اتلغت": "Delivery invoices of an earlier day, cancelled",
 "عليه": "Owes",
 "عليهم مستحقات": "Owe money",
 "عليهم فلوس": "Owe money",

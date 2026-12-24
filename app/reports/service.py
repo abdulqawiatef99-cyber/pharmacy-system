@@ -14,8 +14,8 @@ from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.estock_returns import day_returns
-from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
-                             outstanding_value, retail_value, returns_history)
+from ..sales.service import (RETURN_ACTIVITY, cancelled_later, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
+                             of_an_earlier_day, outstanding_value, retail_value, returns_history)
 from ..core.clock import pharmacy_tz, same_time_on
 
 
@@ -72,14 +72,26 @@ def sales_report(db: Database, ctx: Context, date_from: str, date_to: str) -> di
         add_day(when, r)
     for x in day_returns(db, *p):                          # of the old program's invoices
         add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {"returns": x["refund"], "refund_total": x["refund"]})
+    people = {r["id"]: dict(r) for r in db.all(
+        f"SELECT u.id, u.full_name name, count(*) n, sum(s.total) total, sum(s.discount_total) discount{base.replace('FROM sales s', 'FROM sales s JOIN users u ON u.id=s.created_by')}"
+        " GROUP BY s.created_by", p)}
+    late = cancelled_later(db, *p)                         # an order that came back on a later day: on its day, and off the day it was cancelled
+    for x in late:
+        add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {k: x["sign"] * x[of] for k, of in (
+            ("n", "one"), ("total", "total"), ("cash", "paid_cash"), ("card", "paid_card"), ("transfer", "paid_transfer"), ("credit", "on_credit"),
+            ("discount", "discount_total"), ("rounding", "rounding"))})
+        hour = accounts.parse_iso(x["completed_at"]).astimezone(pharmacy_tz()).hour
+        who = people.setdefault(x["created_by"], {"id": x["created_by"], "name": x["by_name"], "n": 0, "total": 0, "discount": 0})
+        for of in (hours.setdefault(hour, {"hour": hour, "n": 0, "total": 0}), who):
+            of["n"] += x["sign"]
+            of["total"] += x["sign"] * x["total"]
+        who["discount"] += x["sign"] * x["discount_total"]
     daily = [days[k] for k in sorted(days)]
     by_hour = [hours[k] for k in sorted(hours)]
-    by_user = [dict(r) for r in db.all(
-        f"SELECT u.full_name name, count(*) n, sum(s.total) total, sum(s.discount_total) discount{base.replace('FROM sales s', 'FROM sales s JOIN users u ON u.id=s.created_by')}"
-        " GROUP BY s.created_by ORDER BY 3 DESC", p)]
+    by_user = [{k: v for k, v in r.items() if k != "id"} for r in sorted(people.values(), key=lambda r: -r["total"])]
     top = _top_items(db, ctx, p)
     totals = {k: sum(d[k] for d in daily) for k in ("n", "total", "returns", "refund_total", "discount", "rounding")}
-    return {"from": d1.isoformat(), "to": d2.isoformat(), "totals": totals, "daily": daily, "by_user": by_user,
+    return {"from": d1.isoformat(), "to": d2.isoformat(), "totals": totals, "daily": daily, "by_user": by_user, "cancelled_later": of_an_earlier_day(late, lo),
             "by_hour": by_hour, "top_items": top}
 
 
