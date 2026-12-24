@@ -1495,7 +1495,8 @@ class Sales:
             hospital = store_of(s) == "hospital"
             if hospital:
                 from ..inventory.hospital_store import lot_cost as hospital_lot_cost
-            for l in tied_first(preview["lines"]):
+            leaving = tied_first(preview["lines"])
+            for n, l in enumerate(leaving):
                 item = dict(self.db.one("SELECT * FROM items WHERE id=?", (l["item_id"],)))
                 if item["hidden"]:
                     # Codex audit 4 (P1-5): the hidden right is rechecked here, inside the posting transaction. A
@@ -1503,7 +1504,7 @@ class Sales:
                     # taken away; an approver who holds items.hidden still passes it, as when the line is added.
                     ctx.require("items.hidden")
                 plan = self._plan(ctx, s, l, item)          # re-plan inside the transaction
-                passed = self._passed_over(ctx, s, l, preview["lines"])      # his choice left a nearer expiry on the shelf
+                passed = self._passed_over(ctx, s, l, leaving[n + 1:])      # his choice left a nearer expiry on the shelf
                 cost_row = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=?"
                                        " AND item_id=?", (ctx.org_id, s["branch_id"], l["item_id"]))
                 for a in plan:
@@ -1647,17 +1648,17 @@ class Sales:
                             "sale", sid)
         return self.get(ctx, sid)
 
-    def _passed_over(self, ctx: Context, s: dict, l: dict, lines: list) -> str | None:
+    def _passed_over(self, ctx: Context, s: dict, l: dict, after: list) -> str | None:
         """A line sold from a lot he chose while one that expires sooner stays on the shelf: written in the audit, and the words
-        for the item's movement. What the invoice's other lines take of the nearer lot does not stay. Called before the
-        line's own units leave."""
+        for the item's movement. What the lines that leave after it (`after`) take of the nearer lot does not stay, tied to it or
+        not; what left before it is out of the shelf already. Called before the line's own units leave."""
         if l["lot_key"] is None:
             return None
         lots = self._sellable(ctx, s["branch_id"], l["item_id"])
         own = next((b for b in lots if b["batch_key"] == l["lot_key"]), None)
         taken = {}
-        for o in lines:
-            for a in o["allocations"] if o["item_id"] == l["item_id"] and o["id"] != l["id"] and o["lot_key"] is None else ():
+        for o in after:
+            for a in o["allocations"] if o["item_id"] == l["item_id"] else ():
                 taken[a["batch_id"] or ""] = taken.get(a["batch_id"] or "", 0) + a["qty"]
         near = next((b for b in lots if own and b["expiry_date"] and (not own["expiry_date"] or b["expiry_date"] < own["expiry_date"])
                      and b["qty"] > taken.get(b["batch_key"], 0)), None)
