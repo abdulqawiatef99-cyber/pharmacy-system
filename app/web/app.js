@@ -1338,6 +1338,14 @@ const STAND = {
 document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
 
 // One request per press: the button is off while its request runs (a double click or a second Enter does nothing).
+// A box belongs to the screen it was opened on, and leaves with it as «إلغاء». The phone's «back» took the sale away and left the price's box
+// standing over the first screen: «غيّر السعر» there changed an invoice he no longer saw, and a return confirmed there was never written (24/12/2026)
+function leavesWithScreen(d) {
+  const go = () => d.close("cancel");
+  window.addEventListener("hashchange", go);
+  d.addEventListener("close", () => window.removeEventListener("hashchange", go), { once: true });
+  return d;
+}
 async function withBusy(btn, fn) {
   if (btn?.disabled) return;
   if (btn) btn.disabled = true;
@@ -8829,7 +8837,7 @@ function confirmReturnScreen(s, lines, q) {
         <button class="btn secondary" value="back">رجوع</button></div></form>`;
     document.body.append(d);
     d.addEventListener("close", () => { const ok = d.returnValue === "ok"; d.remove(); resolve(ok); }, { once: true });
-    d.showModal();
+    leavesWithScreen(d).showModal();
   });
 }
 // what the cashier confirmed, without the preview's temporary return ids: the same body on a retry keeps the same
@@ -11732,7 +11740,7 @@ async function posBranchStock(l) {
   d.innerHTML = `<form method="dialog"><h2>${esc(itemText(r.item))}</h2><table><tbody>${r.branches.map((b) => `<tr><td>${esc(b.name)}${b.here ? " (هنا)" : ""}</td>
     <td class="num"><b>${esc(fmtStock(b.qty, { pack_size: r.item.pack_size }))}</b></td></tr>`).join("")}</tbody></table>
     <p class="muted small">كل أجهزة الفرع بتشوف نفس الرصيد.</p><button class="btn">تمام</button></form>`;
-  document.body.appendChild(d); d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); }); d.showModal();
+  document.body.appendChild(d); d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); }); leavesWithScreen(d).showModal();
 }
 document.addEventListener("keydown", async (e) => {
   if (!location.hash.startsWith("#/pos") || dialogOpen()) return;
@@ -11824,7 +11832,7 @@ function drawerDialog() {
     try { await api("/api/print/drawer", { method: "POST", body }); toast("✓ أُرسل أمر فتح الدرج للطابعة"); }
     catch (er) { toast(er.message, true); }
   });
-  d.showModal();
+  leavesWithScreen(d).showModal();
   f.reason.focus();
 }
 
@@ -11853,7 +11861,7 @@ function qtyDialog(it, qty = 0, title = "الكمية", avail = null) {
       if (!mix) out = { qty: q, packs: 0, units: q };
     });
     d.addEventListener("close", () => { d.remove(); done(out); $("#posQ")?.focus(); });
-    d.showModal();
+    leavesWithScreen(d).showModal();
     (mix ? f.p : f.u).select();
   });
 }
@@ -12046,7 +12054,7 @@ function lotDialog(item, lots, why = "") {
       rows[(Math.max(0, rows.indexOf(document.activeElement)) + step + rows.length) % rows.length].focus();
     });
     d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); done(out); });
-    d.showModal();
+    leavesWithScreen(d).showModal();
     rows[Math.max(0, lots.findIndex((b) => b.chosen))].focus();
   });
 }
@@ -12111,7 +12119,7 @@ function priceDialog(l) {
     if (now) posInvoiceCard(now);
   });
   d.addEventListener("close", () => { d.remove(); $("#posQ")?.focus(); });
-  d.showModal();
+  leavesWithScreen(d).showModal();
   f.p.focus(); f.p.select();
 }
 // what became of the lot a line is tied to, when it can no longer be sold from it
@@ -12246,6 +12254,7 @@ function regAlert(notes) {
 }
 
 function renderCart(findings = null) {
+  if (!$("#posCart")) return;                   // an answer that came after he left the screen: it is drawn when he is back
   const s = SALE, canDisc = ME.max_discount_bp > 0 || ME.role === "owner";
   const restoreTyped = keepTypedQty();
   const restoreLines = keepInvoiceScroll("#posCart .invoice-lines");
@@ -12521,6 +12530,7 @@ function renderSale() {
 }
 
 function renderSide(restoreSide = keepInvoiceScroll(posSidePane())) {
+  if (!$("#posSide")) return;
   // a customer marked «آجل فقط»: his invoice is credit by itself; another method only after a written reason
   // (Object.assign goes through POS's setters, so the open invoice's own entry changes, as with the lines it replaced)
   if (SALE?.customer?.credit_only && !posPay().why && (POS.split || POS.method !== "credit")) Object.assign(POS, { split: false, parts: [], method: "credit", channel: null });
@@ -12856,7 +12866,8 @@ function newCustomerDialog() {
     } catch (er) { err.hidden = false; err.textContent = `✕ ${er.message}`; ok.disabled = false; }
   });
   d.addEventListener("cancel", (ev) => { ev.preventDefault(); if (!ok.disabled) done(); });
-  d.showModal();
+  d.addEventListener("close", () => d.remove());
+  leavesWithScreen(d).showModal();
   (isPhone || !typed ? nameIn : phoneIn).focus();
 }
 
