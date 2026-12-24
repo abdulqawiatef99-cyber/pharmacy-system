@@ -264,21 +264,21 @@ def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
 
 
 def _came_at(db: Database, org_id: str, branch_id: str, item_id: str) -> tuple[set[Decimal], set[Decimal]]:
-    """The costs (EGP a unit) that the pharmacy's units of an item came in at, and those of them whose lot is still on the shelf: what was
-    bought and stands, opening stock, an old program's invoice given back. A cancelled purchase is not among them, nor what a customer gives
-    back of a sale of ours: it brings back the average it was charged."""
+    """The costs (EGP a unit) that the pharmacy's units of an item came in at: what was bought and stands, opening stock, an old program's
+    invoice given back. A cancelled purchase is not among them, nor what a customer gives back of a sale of ours: it brings back the average it
+    was charged. And the costs of the lots still on the shelf, by the same arrivals and by what was found there at a cost."""
     rows = db.all(
-        "SELECT DISTINCT m.unit_cost, coalesce(sb.qty,0)>0 here FROM stock_movements m"
+        "SELECT DISTINCT m.unit_cost, m.movement_type='adjustment' found, coalesce(sb.qty,0)>0 here FROM stock_movements m"
         " LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
         " LEFT JOIN stock_balances sb ON sb.org_id=m.org_id AND sb.branch_id=m.branch_id AND sb.item_id=m.item_id"
         " AND sb.batch_key=coalesce(m.batch_id,'')"
         # +: by the item's arrivals (ix_moves_item_type) and not by years of its sales; below, by the invoice's own movements (ix_moves_ref)
-        " WHERE m.org_id=? AND +m.branch_id=? AND m.item_id=? AND m.unit_cost IS NOT NULL" + PHARMACY_OWNED +
-        " AND m.movement_type IN ('purchase','opening','transfer_in','sale_return')"
-        " AND (m.movement_type<>'sale_return' OR m.ref_type='estock_sale_return')"
+        " WHERE m.org_id=? AND +m.branch_id=? AND m.item_id=? AND m.unit_cost IS NOT NULL AND m.qty_delta>0" + PHARMACY_OWNED +
+        " AND m.movement_type IN ('purchase','opening','transfer_in','sale_return','adjustment')"
+        " AND (m.movement_type<>'sale_return' OR m.ref_type='estock_sale_return') AND coalesce(m.ref_type,'')<>'pack_fix'"
         " AND NOT EXISTS (SELECT 1 FROM stock_movements r WHERE r.ref_type=m.ref_type AND r.ref_id=m.ref_id AND r.ref_line_id=m.ref_line_id"
         " AND +r.movement_type='purchase_reversal' AND +r.org_id=m.org_id)", (org_id, branch_id, item_id))
-    return {Decimal(r["unit_cost"]) for r in rows}, {Decimal(r["unit_cost"]) for r in rows if r["here"]}
+    return {Decimal(r["unit_cost"]) for r in rows if not r["found"]}, {Decimal(r["unit_cost"]) for r in rows if r["here"]}
 
 
 def stock_for_item(db: Database, ctx: Context, item_id: str, branch_id: str | None = None,

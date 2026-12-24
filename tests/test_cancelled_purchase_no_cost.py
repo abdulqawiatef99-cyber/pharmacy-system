@@ -12,6 +12,7 @@ import unittest
 from datetime import date, timedelta
 from decimal import Decimal
 
+from app.catalog import repack
 from app.inventory import adjust, service as inv
 from app.reports import service as reports
 from tests.helpers import today
@@ -85,6 +86,18 @@ class TestWhatIsLeftHasNoCost(NoCost):
         self.assertEqual((self.shelf_cost(self.x), self.shelf()), ("0.000000", (0, 1, 48)))
         self.assertEqual(self.costs(sale), [(10, "1.914286")])   # a sale already made is never costed again
 
+    def test_a_box_found_in_between_brings_nothing_of_it(self):
+        """What is found is valued at the average of the day, and that was the cancelled purchase's."""
+        for cost, left in ((0, "0.000000"), (None, None)):
+            with self.subTest(cost=cost):
+                self.x = self.item(f"Foundin {cost} Tab")
+                self.opening(3, cost)
+                wrong = self.buy(self.x, 6, 2010)
+                self.found(1)
+                self.assertGreater(D(self.db.one("SELECT unit_cost FROM stock_movements WHERE item_id=? AND movement_type='adjustment'", (self.x,))["unit_cost"]), 0)
+                self.cancel(wrong)
+                self.assertEqual(self.shelf_cost(self.x), left)
+
     def test_two_lines_of_the_item_in_one_invoice(self):
         for cost, left in ((0, "0.000000"), (None, None)):
             with self.subTest(cost=cost):
@@ -106,15 +119,19 @@ class TestWhatIsLeftHasNoCost(NoCost):
                 self.assertEqual(self.shelf_cost(y), left)
 
     def test_a_free_delivery_after_the_dear_ones_were_sold(self):
-        """The item had a cost once; what stands on the shelf now came for nothing."""
-        self.buy(self.x, 2, 5000)
-        self.sell(self.x, 2)
-        self.opening(10, 0, lot="FREE")
-        self.assertEqual(self.shelf_cost(self.x), "0.000000")
-        wrong = self.buy(self.x, 6, 2010, lot="L2")
-        self.sell(self.x, 3)
-        self.cancel(wrong)
-        self.assertEqual(self.shelf_cost(self.x), "0.000000")
+        """The item had a cost once; what stands on the shelf now came for nothing. And the same boxes counted in strips since."""
+        for strips in (1, 2):
+            with self.subTest(strips=strips):
+                self.x = self.item(f"Freein {strips} Tab")
+                self.buy(self.x, 2, 5000, expiry=SOON - timedelta(days=60))
+                self.opening(10, 0, lot="FREE")
+                if strips > 1:
+                    repack.correct_pack(self.db, self.ctx, self.x, strips, "العلبة شريطين")
+                self.sell(self.x, 2 * strips)
+                wrong = self.buy(self.x, 6, 2010, lot="L2")
+                self.sell(self.x, 9 * strips)
+                self.cancel(wrong)
+                self.assertEqual(self.shelf_cost(self.x), "0.000000")
 
     def test_the_hospitals_boxes_give_it_no_cost(self):
         self.opening(4, 5, owner="hospital", lot="HK-1")
@@ -167,6 +184,21 @@ class TestWhatHasACostIsAsBefore(NoCost):
         self.found(3)
         self.cancel(self.buy(self.x, 6, 2000, lot="L2"))
         self.assertEqual(self.shelf_cost(self.x), "50.000000")
+
+    def test_found_boxes_beside_free_ones(self):
+        """Three found at the 50.00 the item had, ten that came for nothing, six bought and cancelled after nine of the free ones were sold: the
+        sum is below zero, but the three still have a cost, so the average stays as with any other (Codex on 1020)."""
+        self.buy(self.x, 2, 5000)
+        self.sell(self.x, 2)
+        self.found(3)
+        with self.db.transaction():                                  # the free ones leave first
+            b = inv.get_or_create_batch(self.db, self.ctx, self.x, "FREE", (SOON - timedelta(days=90)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=self.x, qty_delta=10, batch_id=b, movement_type="opening", unit_cost=D(0))
+        wrong = self.buy(self.x, 6, 9000, lot="L2")
+        self.sell(self.x, 9)
+        self.assertEqual(self.shelf_cost(self.x), "36.315790")
+        self.cancel(wrong)
+        self.assertEqual(self.shelf_cost(self.x), "36.315790")
 
     def test_an_old_invoice_given_back_has_its_own_cost(self):
         self.opening(3, None)
