@@ -66,8 +66,9 @@ class TestARefusedSignInWritesNothing(APICase):
         today = local_today().isoformat()      # the day the audit rows are filed under: Cairo's
         rows = [r for r in audit.listing(self.db, self.ctx, today, today)["rows"]
                 if r["action"] == "auth.login_failed" and r.get("ip") == REMOTE[0]]
-        self.assertEqual(len(rows), 1, rows)
-        self.assertEqual((rows[0]["attempts"], rows[0]["refused"]), (5, 10), rows[0])
+        # the tries of five minutes are one row; a test that crosses the mark between two of them has two
+        self.assertIn(len(rows), (1, 2), rows)
+        self.assertEqual((sum(r["attempts"] for r in rows), sum(r["refused"] for r in rows)), (5, 10), rows)
 
     def test_a_flush_twice_does_not_count_twice(self):
         c = self.spent()
