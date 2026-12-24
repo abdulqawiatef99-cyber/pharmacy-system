@@ -165,6 +165,20 @@ class TestANewPerson(People):
         self.turned_away(NotFound, "الفرع غير موجود", lambda: accounts.add_user(self.db, self.ctx, username="second", full_name="x", password="Second-Pass-2026",
                                                                                 role_code="assistant", branch_id=other.branch_id))
 
+    def test_nothing_of_the_owners_is_changed_and_nobody_elses_is_found(self):
+        """Five ways to change a person: none of them touches the owner, and none finds a person of another pharmacy."""
+        _, other = self.second_tenant()
+        ways = (("his rights", lambda uid: people.set_exception(self.db, self.ctx, uid, "costs.read", "deny")), ("back to his role", lambda uid: people.reset_to_role(self.db, self.ctx, uid)),
+                ("his discount", lambda uid: people.set_discount(self.db, self.ctx, uid, 500)), ("his role", lambda uid: people.set_role(self.db, self.ctx, uid, "assistant")),
+                ("stopped", lambda uid: people.set_active(self.db, self.ctx, uid, False)))
+        for what, way in ways:
+            with self.subTest(what):
+                rows = lambda: [tuple(r) for r in self.db.all("SELECT * FROM memberships ORDER BY id")]      # noqa: E731
+                before = rows()
+                self.turned_away(Forbidden, "للمالك كل الصلاحيات ولا يستطيع أحد تغييرها", lambda: way(self.ctx.user_id), code="owner_locked")
+                self.turned_away(NotFound, "المستخدم غير موجود", lambda: way(other.user_id))
+                self.assertEqual(rows(), before)
+
     def test_nobody_changes_his_own_rights(self):
         """A manager who may change the rights of others: his own are the owner's to change, and so is a right that does not exist."""
         boss = people.add_user(self.db, self.ctx, username="manager", full_name="مدير", password="Manager-Pass-2026", role_code="manager")
