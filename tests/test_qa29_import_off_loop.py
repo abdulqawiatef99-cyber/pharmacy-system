@@ -100,7 +100,9 @@ class TestImportOffTheLoop(APICase):
             self.assertEqual(again.status_code, 409, again.text)
             self.assertEqual(again.json()["error"]["details"]["job"], first)
             self.wait(first)
-        self.assertEqual(self.post(csv(2, start=20), background="1").status_code, 202)
+        third = self.post(csv(2, start=20), background="1")
+        self.assertEqual(third.status_code, 202, third.text)
+        self.wait(third.json()["job"])                             # left running, it would go on in a database the test has closed
 
     def test_jobs_reuse_a_bounded_set_of_worker_threads(self):
         """Codex P2 on #501: a fresh thread per job opened a fresh SQLite connection that was never closed."""
