@@ -6458,15 +6458,15 @@ async function viewCountSession(id, knownPage = null) {
     : `<p class="badge b-err">تعذر قراءة حالة الجرد: ${esc(readError?.message || "")}</p>
       <p><button class="btn secondary small" id="cntRetry" type="button">إعادة المحاولة</button></p>`;
   app.innerHTML = `
-  <section class="panel">
-    <div class="row between"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
+  <section class="panel${entry ? " cnt-work" : ""}">
+    <div class="row between cnt-head"><h1>تسجيل الجرد</h1><span class="row">${canManage && entry ? `<button class="btn danger small" id="cntCancel" type="button">إلغاء الجرد</button>` : ""}<a href="#/counts">رجوع</a></span></div>
     <div id="cntSteps"></div>
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
-    <div class="row">
+    <div class="row cnt-scan">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
       ${"BarcodeDetector" in window || globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>` : noEntryNote}
-    <div class="row between mt">
+    <div class="row between mt cnt-prog">
       <span id="cntProg" class="badge b-info" hidden></span>
       ${entry ? `<button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>` : ""}
     </div>
@@ -6522,7 +6522,7 @@ async function viewCountSession(id, knownPage = null) {
     COUNT_ITEM = it;
     const ps = Math.max(1, it.pack_size || 1), mix = ps > 1 && !it.is_service;   // ADR-021: same pair as a sale line
     $("#cntPick").innerHTML = "";
-    $("#cntItem").innerHTML = `<div class="panel"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
+    $("#cntItem").innerHTML = `<div class="panel cnt-form"><b>${bidi(upperEn(it.name_en || it.name_ar))}</b>
       <div class="muted">${esc(it.strength_norm || "")} ${esc(it.dosage_form || "")} — العبوة ${it.pack_size} ${esc(unitName(it))} — موقع ${esc(it.location || "—")}</div>
       <div class="row mt">${mix
         ? `<label class="f">${esc(packName(it))} <input id="cntQtyP" type="number" min="0" step="1" inputmode="numeric"></label>
@@ -6654,6 +6654,20 @@ async function viewCountSession(id, knownPage = null) {
     return ps > 1 && !COUNT_ITEM?.is_service
       ? countedQty($("#cntQtyP")?.value, $("#cntQty").value, ps) : typedWhole($("#cntQty").value);
   };
+  // an item he has counted before in the same place: the second number replaced the first with no word, nine boxes and then the three he found on another
+  // shelf were three (the testers' day, 24/12/2026). He says which it is, and each button says what the count will hold
+  const countedBefore = (had, qty) => new Promise((done) => {
+    const d = document.createElement("dialog"), it = COUNT_ITEM, say = (n) => `<b>${esc(fmtStock(n, it))}</b>`;
+    // the cursor stands on the name: a second Enter, or the scanner's, chooses nothing. A lot written with its batch is one line: only its number changes
+    d.innerHTML = `<form method="dialog" class="cnt-twice"><h2 tabindex="-1" autofocus>${bidi(upperEn(it.name_en || it.name_ar))}</h2>
+      <p><span>هذا الصنف جُرد من قبل في المكان نفسه:</span> ${say(had)}<br><span>كتبت الآن:</span> ${say(qty)}</p>
+      ${foundMode ? "" : `<button class="btn" value="add"><span>أضِفها، والمجموع:</span> ${say(had + qty)}</button>`}<button class="btn secondary" value="replace"><span>استبدلها، فيبقى:</span> ${say(qty)}</button><button class="btn secondary" value="">رجوع</button></form>`;
+    app.append(d);
+    const away = () => d.close("");
+    window.addEventListener("hashchange", away);
+    d.addEventListener("close", () => { window.removeEventListener("hashchange", away); d.remove(); done(d.returnValue); }, { once: true });
+    d.showModal();
+  });
   let saving = false;
   const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
     const qty = typedCount();
@@ -6662,7 +6676,7 @@ async function viewCountSession(id, knownPage = null) {
     saving = true;                        // current(): this count is still the one in front of him, for a POST answers after a move too
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
-        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
+        location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, ask_before_replace: !recount, confirm_repeat: confirmRepeat,
         reason, confirm_big_difference: confirmBig,
           ...(foundMode ? { batch_no: $("#cntBatch").value, expiry: $("#cntExp").value, mode: "set" } : {}) } });
       // the entry is saved even if the cashier moved to another count meanwhile: the screen in front of him is
@@ -6677,7 +6691,13 @@ async function viewCountSession(id, knownPage = null) {
       // a failure that lands after the cashier left this count is not his to answer either: no question on another
       // count's screen, and no retry that would post this screen's item and quantity to the count he left
       if (!current() || !COUNT_ITEM) return;
-      if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
+      if (err.code === "counted_before") {
+        const says = await countedBefore(err.details.qty, qty);
+        if (!current() || !COUNT_ITEM || !says) return;
+        $("#cntAdd").checked = says === "add"; saving = false;
+        return await save(says === "replace", confirmRepeat, reason, confirmBig);
+      }
+      if (err.code === "already_counted" && confirm(`سبق جرد الصنف بكمية ${fmtStock(err.details.qty, COUNT_ITEM) || err.details.qty}. تسجيل جرد جديد بدلًا منه؟`)) { saving = false; return await save(true); }
       // QA-29: the same +N within 2 s (double click or a double scanner read) is asked, never added silently
       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
       // a counted figure above 10,000 needs a written reason, and one far from the system's needs a confirmation

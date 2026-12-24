@@ -259,6 +259,8 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .cnt-steps li.done b::before { content: "✓ "; color: var(--ok); }
 .cnt-steps li.now { border: 2px solid var(--brand); background: var(--brand-soft); }
 .cnt-now { font-weight: 600; margin: 0 0 10px; }
+.cnt-twice { display: grid; gap: 10px; }
+.cnt-twice h2:focus { outline: 0; }          /* the cursor rests there: nothing of it is pressed */
 @media (max-width: 700px) { .cnt-steps { grid-template-columns: 1fr 1fr; } }
 /* the differences first: a line that matches is shown on request, and always on the printed report */
 @media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
@@ -1350,6 +1352,29 @@ th[data-sort]::after { content: " " attr(data-dir); }
      inside its own box (at 390px it made the page 796px wide) */
   #app:has(.cnt-steps) :is(button, .btn) { min-block-size: 44px; min-inline-size: 44px; }     /* the four steps: whoever counts sees them, with or without the form */
   #cntVarBox { overflow-x: auto; }
+  /* a count that takes entries: the box he scans in stands first, the camera beside it, then the answers or the item with its numbers and «حفظ» in one row,
+     all of it over the keyboard; the box stood at 662 px of 844 and its answers at 825. The four steps, the words and «إلغاء الجرد» are under them */
+  .cnt-work { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
+  .cnt-work > .cnt-head, .cnt-work > .cnt-head > .row { display: contents; }
+  .cnt-work > *, .cnt-work > .cnt-head > *, .cnt-work > .cnt-head > .row > * { grid-column: 1 / -1; order: 5; margin-block: 0; }
+  .cnt-work > .cnt-head > h1 { grid-column: 1; order: 0; font-size: 1.125rem; }
+  .cnt-work > .cnt-head > .row > a { grid-column: 2; order: 0; }
+  .cnt-work > .cnt-head > .tourbtn { justify-self: start; }
+  .cnt-work > .cnt-head > .row > button { order: 6; justify-self: start; margin-block-start: 12px; }
+  .cnt-work > :is(.cnt-scan, #cntVideo) { order: 1; }
+  .cnt-work > :is(#cntPick, #cntItem) { order: 2; scroll-margin-block-start: 220px; }
+  .cnt-work > .cnt-prog { order: 3; padding-block: 6px; }
+  .cnt-scan { flex-wrap: nowrap; align-items: end; }
+  .cnt-scan > label { min-inline-size: 0; }
+  .cnt-form { margin: 0; padding: 10px; }
+  .cnt-form > .row.mt { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: end; gap: 6px 8px; margin-block-start: 6px; }
+  .cnt-form > .row.mt > label:has(#cntQty) { grid-column: 1 / -2; }
+  .cnt-form > .row.mt > .plus ~ label:has(#cntQty) { grid-column: auto; }
+  .cnt-form > .row.mt > #cntSave { grid-column: -2; }
+  .cnt-form > .row.mt > :is(#cntMixOut, #cntFound, label:has(#cntAdd)) { grid-column: 1 / -1; order: 1; }
+  .cnt-form > .row.mt > label:has(#cntLoc) { grid-column: 1 / -1; order: 1; }
+  .cnt-form > .row.mt > label:has(#cntAdd) { flex-direction: row; align-items: center; gap: 10px; }
+  .cnt-form > .row.mt > #cntMixOut:empty { display: none; }
   /* a counted item's name wraps inside its cell instead of being cut by the column */
   .cnt-list table { inline-size: 100%; table-layout: fixed; }
   .cnt-list td, .cnt-list th { white-space: normal; overflow-wrap: anywhere; }

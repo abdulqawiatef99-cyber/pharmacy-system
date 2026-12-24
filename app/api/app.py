@@ -4084,7 +4084,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
                                          reason=reason[:300] if isinstance(reason, str) else reason,
-                                         confirm_big_difference=b.get("confirm_big_difference") is True))
+                                         confirm_big_difference=b.get("confirm_big_difference") is True,
+                                         ask_before_replace=b.get("ask_before_replace") is True))
 
     @handler
     async def counts_line_batch(req):

@@ -395,9 +395,11 @@ class Counting:
     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
                location: str = "", mode: str = "set", recount: bool = False,
                device: str | None = None, confirm_repeat: bool = False, reason: str | None = None,
-               confirm_big_difference: bool = False,
+               confirm_big_difference: bool = False, ask_before_replace: bool = False,
                new_batch: tuple[str | None, str | None, str | None] | None = None) -> dict:
-        """new_batch: (batch_no, iso expiry, precision) of a lot the shelf has but the books do not (an item found
+        """ask_before_replace: the screen's own flag. The same person writing another number over his own entry of the
+        same place is asked first (24/12/2026): three boxes found later replaced the nine he had counted, in silence.
+        new_batch: (batch_no, iso expiry, precision) of a lot the shelf has but the books do not (an item found
         with no balance). The lot is made here, once the session and the item are checked, and counted like any
         other batch; it makes a batch with 0 stock, so only a person who can approve the surplus may do it."""
         ctx.require("inventory.count")
@@ -470,6 +472,9 @@ class Counting:
                     new_qty = live["qty"] + qty
                 elif live["counted_by"] != ctx.user_id and not recount:
                     raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="already_counted",
+                                   details={"qty": live["qty"], "counted_at": live["counted_at"]})
+                elif ask_before_replace and not recount:          # the same number too: nine more are not the same nine
+                    raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="counted_before",
                                    details={"qty": live["qty"], "counted_at": live["counted_at"]})
             if new_qty > COUNT_HARD_MAX:         # "add" on top of an earlier entry
                 raise ValidationFailed(_too_big(new_qty), code="count_qty_over_ceiling")
