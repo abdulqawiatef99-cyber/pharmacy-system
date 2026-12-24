@@ -35,7 +35,7 @@ def _day(db: Database, ctx: Context, day: date) -> dict:
     from .day_review import day_review
     iso = day.isoformat()
     r = day_review(db, ctx, iso)
-    out = {"day": iso, "net": r["net_sales"], "n": r["sales"]["standing"],
+    out = {"day": iso, "net": r["net_sales"], "n": r["sales"]["n"] - r["sales"]["voided_count"],           # as the net beside it: less what was cancelled that day
            "closings": [{"difference": s["difference"] or 0, "by": s["closed_by"], "register": s["register_name"]} for s in r["drawer"]["shifts"]]}
     if ctx.can("costs.read"):
         p = profit(db, ctx, iso, iso)

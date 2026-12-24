@@ -36,15 +36,14 @@ def day_review(db: Database, ctx: Context, day: str | None = None) -> dict:
     # the day's sales stay the day's even if voided later (a closed day never changes); a void is taken out on the
     # day it happened, by payment method, as returns are (independent review P1). A delivery's cash reaches the
     # drawer when the courier hands it in, so it is shown on its own.
-    # `standing`: how many of them were not cancelled that same day, as the net does not count those
     s = dict(db.one(
-        "SELECT count(*) n, coalesce(sum(status='completed' OR voided_at>=?),0) standing, coalesce(sum(total),0) total, coalesce(sum(discount_total),0) discount,"
+        "SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(discount_total),0) discount,"
         " coalesce(sum(rounding),0) rounding,"          # U2-14: cash rounding, on its own (not sales, not discount)
         " coalesce(sum(CASE WHEN kind='delivery' THEN 0 ELSE paid_cash END),0) cash,"
         " coalesce(sum(CASE WHEN kind='delivery' THEN paid_cash ELSE 0 END),0) delivery_cash,"
         " coalesce(sum(paid_card),0) card, coalesce(sum(paid_transfer),0) transfer,"
         " coalesce(sum(on_credit),0) credit FROM sales WHERE org_id=? AND branch_id=? AND sale_no IS NOT NULL"
-        " AND status IN ('completed','voided') AND completed_at>=? AND completed_at<?", (hi, o, b, lo, hi)))
+        " AND status IN ('completed','voided') AND completed_at>=? AND completed_at<?", (o, b, lo, hi)))
     voids = db.one("SELECT count(*) n, coalesce(sum(total),0) t, coalesce(sum(rounding),0) rd,"
                    " coalesce(sum(CASE WHEN kind='delivery' THEN 0 ELSE paid_cash END),0) cash,"
                    " coalesce(sum(CASE WHEN kind='delivery' THEN paid_cash ELSE 0 END),0) delivery_cash,"

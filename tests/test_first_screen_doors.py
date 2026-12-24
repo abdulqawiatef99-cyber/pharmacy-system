@@ -42,9 +42,9 @@ class TestOneNumberOfInvoices(Told):
         self.s.void(self.ctx, new[0], "غلط في الصنف")
         self.s.void(self.ctx, order, "العميل لغى الأوردر")          # yesterday's order that was still out: it leaves today's money, and yesterday stays as it was
         board = self.board()
-        for key, day, standing, voided in (("today", TODAY, 3, 2), ("yesterday", YESTERDAY, 3, 0)):
+        for key, day, n, voided in (("today", TODAY, 2, 2), ("yesterday", YESTERDAY, 3, 0)):
             r = day_review(self.db, self.ctx, day.isoformat())
-            self.assertEqual((board[key]["n"], r["sales"]["standing"], r["sales"]["voided_count"], board[key]["net"]), (standing, standing, voided, r["net_sales"]))
+            self.assertEqual((board[key]["n"], r["sales"]["n"] - r["sales"]["voided_count"], r["sales"]["voided_count"], board[key]["net"]), (n, n, voided, r["net_sales"]))
         self.assertEqual((board["today"]["net"], board["yesterday"]["net"]), (20_000, 30_000))
 
 
