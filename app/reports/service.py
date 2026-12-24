@@ -361,8 +361,11 @@ def home(db: Database, ctx: Context) -> dict:
                    " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, soon))["c"]
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
                          f" AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
-        if expired:
-            out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports", "at": "expiry", "know": True})
+        from ..procurement.expired_returns import STILL_ON_THE_SHELF
+        there = expired and db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0"
+                                   f" AND {LAST_DAY}<? AND coalesce(b.owner,'pharmacy')='pharmacy'" + STILL_ON_THE_SHELF, (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
+        if there:
+            out["alerts"].append({"level": "error", "text": f"{there} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports", "at": "expiry", "know": True})
         if n - expired > 0:
             out["alerts"].append({"level": "warning", "text": f"{n - expired} تشغيلة تنتهي صلاحيتها خلال 30 يومًا", "link": "#/reports", "at": "expiry", "know": True})
         short = db.one("SELECT count(*) c FROM items WHERE org_id=? AND shortage_at IS NOT NULL", (ctx.org_id,))["c"]
