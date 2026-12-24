@@ -2487,6 +2487,8 @@ window.I18N_EN = {
 "— اختر —": "— choose —",
 "— اختار —": "— choose —",
 "— اختر الصنف الصحيح —": "— choose the correct item —",
+"ماتضافش: 0. 0": "Not added: 0. 0",
+"العلبة دي ماتضافتش: السطر اللي قبلها لسه مرفوض. صلّحه، أو اضغط على خانة الصنف لو هتسيبه": "This box was not added: the line before it is still refused. Correct it, or press the item box to leave it",
 "— الرقم السري": "— PIN",
 "— السبب": "— reason",
 "— العبوة": "— pack",

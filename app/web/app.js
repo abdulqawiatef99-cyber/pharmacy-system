@@ -3907,8 +3907,19 @@ function bindQuickAdd() {
     timer = setTimeout(() => runSearch(false), 250);
   });
   // a phone: the box he types a name in goes up under the bar, and its answers open right under it, over the keyboard
-  q.addEventListener("focus", () => { if (PHONE.matches) picker.scrollIntoView({ block: "start" }); });
+  q.addEventListener("focus", () => {
+    if (picker.dataset.refused) {                                // he leaves the refused line for another item: what was wrong does not follow him to it
+      delete picker.dataset.refused;
+      $("#qaErr", picker).textContent = "";
+      picker.querySelectorAll("[aria-invalid=true]").forEach((x) => { x.value = ""; x.removeAttribute("aria-invalid"); });
+    }
+    if (PHONE.matches) picker.scrollIntoView({ block: "start" });
+  });
   picker.addEventListener("purchase-scan", ({ detail }) => {
+    if (picker.dataset.refused) {                                // the line before it is not in the invoice yet: this scan would have wiped it
+      toast(`العلبة دي ماتضافتش: السطر اللي قبلها لسه مرفوض. صلّحه، أو اضغط على خانة الصنف لو هتسيبه`, true);
+      return;
+    }
     q.focus();
     q.value = detail;
     $("#qaQty").value = "1";
@@ -3960,6 +3971,8 @@ function bindQuickAdd() {
     return missing.length > 0;
   };
   picker.addEventListener("input", (e) => {
+    if (picker.dataset.refused && !picker.querySelector("[aria-invalid=true]")) $("#qaErr", picker).textContent = "";      // it named no box: any correction answers it
+    delete picker.dataset.refused;
     if (e.target.getAttribute("aria-invalid") !== "true") return;
     const pair = { qaDisc: "#qaNet", qaNet: "#qaDisc" }[e.target.id];
     [e.target, pair && $(pair, picker)].forEach((x) => x?.removeAttribute("aria-invalid"));
@@ -4605,11 +4618,36 @@ async function savePurchase(path, body, method, keepPicker) {
     // nobody answered: what he typed stays in its boxes, and the invoice itself says afterwards whether it had arrived
     if (FAR.includes(e.code)) { LINK.then.push(() => purchaseBack(path, body, method, keepPicker, current)); return; }
     PG_FOCUS = null;                       // a failed save keeps no pending move (review P2)
+    if (method === "POST" && /\/lines$/.test(path) && body.picked) {
+      if (e.code === "stale_version") {                    // changed on another device meanwhile: the invoice as it is now, and his line still in its boxes
+        const now = await api(`/api/purchases/${CUR.invoice.id}`).catch(() => null);
+        if (!current()) return;
+        if (now) { CUR = now; renderInvoice(true, true); }
+      }
+      lineRefused(e);
+      return;
+    }
     // review v2: a refused quantity stayed in the box while the stored value was the old one, and the panel then
     // said there was nothing to fix. Redraw from the stored invoice: the screen shows what is really saved.
     if (e.code === "stale_version") await viewInvoice(CUR.invoice.id);
     else renderInvoice(false);
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
+}
+
+// A line refused on its way into the invoice stays in its boxes as he typed it, the cursor in the wrong one, and it says which item is not in. The
+// boxes were emptied with a message that named nothing: his eyes were on the paper, he scanned the next box, and one line of two was in the invoice
+// (24/12/2026). The next scan waits for him too; pressing the item's box leaves the line.
+const QA_BOX = { qty: "qaQty", bonus_qty: "qaBonus", public_price: "qaPrice", discount_bp: "qaDisc", unit_net_price: "qaNet", distributor_margin: "qaMargin",
+  tax_amount: "qaTax", tax_included: "qaTaxMode", expiry_date: "qaExp", batch_no: "qaBatch" };
+function lineRefused(e) {
+  const picker = $("#qa");
+  if (!picker) return;
+  const box = $(`#${QA_BOX[e.details?.field || (/^public_price/.test(e.code) ? "public_price" : "")]}`, picker);
+  $("#qaErr", picker).textContent = `ماتضافش: ${$("#qaQ", picker).value}. ${e.message}`;
+  picker.dataset.refused = "1";
+  if (!box || box.disabled) return;
+  box.setAttribute("aria-invalid", "true");
+  box.focus();
 }
 
 // Is what he sent in the invoice as it stands now? A newer version alone does not say so: another device may have made it
