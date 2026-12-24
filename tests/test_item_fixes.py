@@ -129,7 +129,11 @@ class TestWhatIsFound(Pharmacy):
         self.bought(priced, 700)
         bare = self.item(name_en="Zanbare", public_price=None)
         self.assertEqual((self.fixes(priced, "no_public_price"), self.fixes(bare, "no_public_price")), ([{"public_price": 700}], []))
-        units = {self.item(name_en=n, pack_size=p, base_unit_name="وحدة"): w for n, p, w in (("Zanu 30 tab", 3, "شريط"), ("Zanv 6 amp", 6, "امبول"), ("Zanw cream", 1, "علبة"), ("Zanx", 4, None))}
+        units = {self.item(name_en=n, pack_size=p, base_unit_name="وحدة"): w for n, p, w in (
+            ("Zanu 30 tab", 3, "شريط"), ("Zanv 6 amp", 6, "امبول"), ("Zanw cream", 1, "علبة"), ("Zanx", 4, None),
+            # counted by the tablet, the capsule, the effervescent tablet: one of its units is that, and never a strip or a sachet (Codex on 971)
+            ("Zany 30 tab", 30, "قرص"), ("Zanz 20 cap", 20, "كبسولة"), ("زانكيو 12 قرص فوار", 12, "قرص"), ("Zanr 10 supp", 2, "شريط"), ("Zans 10 supp", 10, "لبوسة"),
+            ("Zant amp", 5, "امبول"), ("Zano 30 tab", 7, None), ("Zanp tab", 3, None), ("Zank 20 eff tab", 2, None))}
         with self.db.transaction():
             for it in units:
                 inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=12, batch_id=None, movement_type="opening", unit_cost=Decimal("1"))
