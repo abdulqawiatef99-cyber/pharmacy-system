@@ -45,6 +45,11 @@ const { chromium } = require('playwright');
   await p.click('#prAddAll'); await p.waitForFunction(() => /ج تقريبًا/.test(document.querySelector('#prSum').innerText));
   out.sum = await words('#prSum');
   out.all = { lines: await p.locator('#prOrder li:visible').count(), groups: await p.locator('.prGroup').count(), low: await p.evaluate(() => Math.max(...[...document.querySelectorAll('.prGroup')].map((g) => g.getBoundingClientRect().height))) };
+  // two changes, and the answer about the first comes last: the money on the strip is of the order as it stands
+  let first = true; await p.route('**/api/procurement/order-cost', async (r) => { const late = first; first = false; const a = await r.fetch(); if (late) await new Promise((ok) => setTimeout(ok, 900)); await r.fulfill({ response: a }); });
+  const set = async (v) => { await p.locator('#prBody .prQty').first().fill(v); await p.locator('#prBody .prQty').first().dispatchEvent('change'); };
+  await set('500'); await p.waitForTimeout(60); await set('2'); await p.waitForTimeout(1500); out.late = await words('#prSum'); await p.unroute('**/api/procurement/order-cost');
+  await p.reload(); await p.waitForFunction(() => /ج تقريبًا/.test(document.querySelector('#prSum')?.innerText || '')); out.true = await words('#prSum');
   await p.locator('.prGroup summary').first().click(); await p.waitForTimeout(80); out.opened = await p.locator('#prOrder li:visible').count();
   if (shot) await p.screenshot({ path: shot + '-order.png' });
   await open(390, 844); out[390] = { ...(await rows()), strip: await strip() };
@@ -97,6 +102,7 @@ class TestTheOrderIsAList(APICase):
         self.assertIn("منتظم: اتباع في 12 شهر من 12", out["why"])
         self.assertIn("مورد تجربة 1: ", out["why"])
         self.assertRegex(out["sum"], r"^في الطلبية: 24 صنف، \d+ علبة [\d,]+\.\d\d ج تقريبًا$")
+        self.assertEqual(out["late"], out["true"])
         self.assertEqual((out["all"]["lines"], out["all"]["groups"]), (0, 3), out["all"])
         self.assertLessEqual(out["all"]["low"], 60)
         self.assertGreater(out["opened"], 0)

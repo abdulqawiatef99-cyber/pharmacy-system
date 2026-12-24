@@ -10735,7 +10735,9 @@ async function viewProcurement() {
   const lines = (sid) => (groups()[sid] || []).map((l) => ({ item_id: l.item_id, packs: l.packs }));
   // what the split costs, and what taking the cheaper supplier would have saved (costs.read only). The money is
   // written next to each supplier's group and each line after the list is drawn, so the list itself stays as it is
+  let costAsk = 0;
   const refreshCost = async () => {
+    const ask = ++costAsk;
     document.querySelectorAll(".prCost, .prCheap").forEach((x) => { x.textContent = ""; });
     const g = groups(), ks = Object.keys(g), box = $("#prOrder");
     let tot = $("#prTotal");
@@ -10745,6 +10747,7 @@ async function viewProcurement() {
     let r;
     try { r = await api("/api/procurement/order-cost", { method: "POST", body: { groups: ks.map((sid) => ({ supplier_id: sid || null, lines: lines(sid) })) } }); }
     catch { return; }                      // no costs.read: the split stays without money, as before
+    if (ask !== costAsk) return;           // the order changed meanwhile: this money is of the one before, and it stands beside «اعتمد»
     const byS = Object.fromEntries(r.groups.map((x) => [x.supplier_id || "", x]));
     box.querySelectorAll(".prGroup").forEach((el) => {
       const x = byS[el.dataset.sid]; if (!x) return;
