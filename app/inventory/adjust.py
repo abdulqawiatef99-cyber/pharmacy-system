@@ -263,6 +263,8 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         if expired:
             notify.emit(db, ctx, "expired_stock_accepted", "warning",
                         f"زيادة رصيد على تشغيلة منتهية: {name} ({day_read(held["expiry_date"])})", note, "batch", batch_id)
+        if inv.no_cost(known_cost):              # a recorded 0.00 is said as no cost, by the notices below too
+            known_cost = None
         if value < 0 or known_cost is None:
             worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
             # a surplus on an item with no recorded cost adds stock worth nothing on the books, and it used to
@@ -365,7 +367,7 @@ def loss_report(db: Database, ctx: Context, date_from: str, date_to: str) -> dic
         d = dict(r)
         event = d.pop("ref_line_id") or d["id"]      # the removal this movement belongs to (take()), or itself
         del d["id"]
-        cost = Decimal(r["unit_cost"]) * r["qty_delta"] * 100 if r["unit_cost"] else None
+        cost = None if inv.no_cost(r["unit_cost"]) else Decimal(r["unit_cost"]) * r["qty_delta"] * 100
         if cost is not None and (r["id"] in several):    # it took from several layers: their sum, not the rounded mean
             cost = -several[r["id"]] * 100
         d["value"] = int(cost.to_integral_value(ROUND_HALF_UP)) if cost is not None else None

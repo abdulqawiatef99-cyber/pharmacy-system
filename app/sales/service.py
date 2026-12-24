@@ -479,7 +479,7 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
             before, after = kept_at(allocs, lid, events, start), kept_at(allocs, lid, events, end)
             for a in allocs:
                 n = before[a["id"]] - after[a["id"]]
-                if n and a["unit_cost"] is not None:
+                if n and not inventory.no_cost(a["unit_cost"]):
                     cost += Decimal(a["unit_cost"]) * n
                 elif n and sold_at < start:
                     unknown += 1      # same-day sales already count these allocations
@@ -3188,7 +3188,7 @@ class Sales:
                     " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id AND s.org_id=l.org_id"
                     " WHERE s.org_id=? AND s.branch_id=? AND s.status='completed'"
                     " AND s.completed_at>=? AND s.completed_at<? GROUP BY a.unit_cost", p):
-                if a["unit_cost"] is None:
+                if inventory.no_cost(a["unit_cost"]):
                     unknown += a["n"]
                 else:
                     cost += Decimal(a["unit_cost"]) * a["q"]

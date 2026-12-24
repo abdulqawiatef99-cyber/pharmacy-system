@@ -833,7 +833,7 @@ class Counting:
                      difference=expected_now - system)
             c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                             (ctx.org_id, s["branch_id"], item_id))
-            costed = bool(c and c["avg_cost"])
+            costed = bool(c) and not inventory.no_cost(c["avg_cost"])
             worth = Decimal(c["avg_cost"]) * r["difference"] if costed else None
             if costed and per_lot and r["difference"]:       # the very boxes the approval takes or adds (ADR-032)
                 worth = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
@@ -850,8 +850,7 @@ class Counting:
             # U3-5: the order of the report is by value (cost of the difference), high -> low, whoever reads it;
             # the figure itself is shown only with costs.read
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
-            r["_order"] = (1, abs(worth)) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
-                else (0, Decimal(abs(r["difference"])))
+            r["_order"] = (1, abs(worth)) if costed else (0, Decimal(abs(r["difference"])))
             if bk:          # the lot a line is about (a lot found on the shelf shows as «جديدة»: the books had none)
                 b = self.db.one("SELECT batch_no, expiry_date, expiry_precision FROM batches WHERE id=? AND org_id=?",
                                 (bk, ctx.org_id))
@@ -1264,14 +1263,14 @@ class Counting:
                 posted += 1
                 if diff < 0:
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units - diff, loss_value + value
-                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], r["item_id"]) is None:
+                    if inventory.no_cost(adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], r["item_id"])):
                         loss_nocost += 1
             if zero_uncounted:
                 for u in v["uncounted_with_stock"]:
                     value = self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
                     posted += 1
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units + u["system_qty"], loss_value + value
-                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"]) is None:
+                    if inventory.no_cost(adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"])):
                         loss_nocost += 1
             # the reason is demanded for the ITEM's total across its batches and places (review v12), so the
             # notice speaks the same figure: 8,000 in two batches of one item is 16,000 and must not pass
