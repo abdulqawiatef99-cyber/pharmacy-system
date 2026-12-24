@@ -1161,31 +1161,6 @@ function farPage(why) {
   $("#farTry").addEventListener("click", (e) => withBusy(e.currentTarget, linkAsk));
   linkBar();
 }
-window.addEventListener("offline", linkLost);
-window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
-
-// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
-// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
-// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
-const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
-const STAND = {
-  key: "pharm-stand",
-  keep() {
-    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
-    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
-  },
-  last(hours) {
-    try {
-      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
-      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
-    } catch { return null; }
-  },
-  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
-  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
-};
-document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
-
 // A write whose answer asks for approval after the person left its screen. The box belongs to the screen that asked:
 // opened on another one it asks the owner to approve a form nobody is looking at, and approving it would send that
 // write again from the screen he is on. The server refused it before running it: the permission check raises the 403
@@ -1294,6 +1269,31 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   }
   return data;
 }
+
+window.addEventListener("offline", linkLost);
+window.addEventListener("online", () => { if (LINK.down) linkAsk(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && LINK.down) linkAsk(); });
+
+// Where he stood on this phone (owner 23/12): the phone was locked, a call came, the browser dropped the page, or he
+// had to sign in again. The same person comes back to the same invoice, not to the first page. Only on a phone: at the
+// counter the next person signs in on the same window. The address only is kept; what is on it is the server's.
+const MY_PHONE = () => !IS_THIS_PC && matchMedia("(pointer: coarse)").matches;
+const STAND = {
+  key: "pharm-stand",
+  keep() {
+    if (!ME?.user?.id || !MY_PHONE() || /^#\/(login|setup)/.test(routeHash())) return;
+    try { localStorage.setItem(STAND.key, JSON.stringify({ user: ME.user.id, hash: routeHash(), at: Date.now() })); } catch { /* not kept here */ }
+  },
+  last(hours) {
+    try {
+      const m = MY_PHONE() && JSON.parse(localStorage.getItem(STAND.key) || "null");
+      return m && /^#\/[\w\-/]*$/.test(m.hash) && Date.now() - m.at < hours * 3600000 ? m : null;
+    } catch { return null; }
+  },
+  of: (user) => { const m = STAND.last(12); return m?.user === user ? m.hash : null; },
+  clear() { try { localStorage.removeItem(STAND.key); } catch { /* nothing to clear */ } },
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) STAND.keep(); });
 
 // One request per press: the button is off while its request runs (a double click or a second Enter does nothing).
 async function withBusy(btn, fn) {
