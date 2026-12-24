@@ -13265,7 +13265,8 @@ async function complete(findings = null) {
     // the screen can be the one from before the refusal (the reload after it failed, or never ran), and replaying
     // onto it sent the old total and left the cashier on «المدفوع لا يساوي المطلوب» with no way forward (reviewer,
     // 06/12). So the invoice is read again here, and a read that fails is never replayed.
-    if (POS.again && (!POS.againOk || f9.scans)) POS.again = false;      // a box scanned after it: he looks first
+    if (POS.again && !POS.againOk) POS.again = false;
+    if (f9.scans) POS.again = false;               // a box was scanned behind it: he looks first
     if (POS.again) {
       const waited = POS.again; POS.again = false;
       // the press belongs to the invoice it was made on: once that invoice is sold (or the screen moved to another
