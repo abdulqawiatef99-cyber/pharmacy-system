@@ -116,6 +116,38 @@ def _return(q):
             *_warnings(q)]
 
 
+def _prices_here(q, line) -> list:
+    """A box of this line: its registered price, and the one it is sold at in this invoice (what the request asks for, or what the
+    line has already when it asks for more units of it or is being paid)."""
+    listed = {a["pack_price"] if line["price_set"] is None else a["list_price"] for a in line["allocations"]} - {None}
+    listed = " / ".join(map(q.money, sorted(listed))) or q.money(line["price_was"])
+    here = q.body["price"] if "price" in q.body else line["price_set"]
+    return [(msg("approval.fact_price_listed"), listed), (msg("approval.fact_price_here"), listed if here is None else q.money(here))]
+
+
+def _lot_here(q, sale, line) -> list:
+    """The expiry this line is asked to be sold from, and the nearest one, which it would take by itself."""
+    from ..sales.service import Sales, expiry_words
+    key = q.body["lot"] if "lot" in q.body else line["lot_key"]
+    lots = {b["batch_key"]: expiry_words(b["expiry_date"]) for b in Sales(q.db)._sellable(q.ctx, sale["branch_id"], line["item_id"])}
+    return [(msg("approval.fact_lot"), lots.get(key) if isinstance(key, str) else None),
+            (msg("approval.fact_lot_nearest"), next(iter(lots.values()), None))]
+
+
+def _chosen_before(q, sale) -> list:
+    """At the payment: the lines whose price or expiry he chose under a right he has no longer, each with what it is sold at."""
+    right, out = q.refusal.get("permission"), []
+    for l in sale["lines"]:
+        if right == "sales.price" and l["price_set"] is not None:
+            facts = _prices_here(q, l)
+        elif right == "sales.pick_lot" and l["lot_key"] is not None:
+            facts = _lot_here(q, sale, l)
+        else:
+            continue
+        out += [(*facts[0], {"item": l["item"]["name"]}), facts[1]]
+    return out[:2 * SHOWN]
+
+
 def _complete(q):
     from ..sales.service import Sales
     s, parts = Sales(q.db).get(q.ctx, q.ids["id"]), q.body.get("payments")      # his own open invoice, by the sale's own rule
@@ -128,7 +160,7 @@ def _complete(q):
         (msg("approval.fact_limit"), q.money(who["credit_limit"]))]
     return [(msg("approval.fact_customer"), who.get("name")),
             (msg("approval.fact_total"), q.money(s["total"])),
-            *account, *_warnings(q),
+            *_chosen_before(q, s), *account, *_warnings(q),
             (msg("approval.fact_reason"), q.typed("cost_reason", "credit_only_reason"))]
 
 
@@ -151,8 +183,12 @@ def _discount(q):
     if line:
         more = q.body.get("qty_base")            # more units under a discount already given: the value below is the old quantity's
         asked = more if type(more) is int and more > 0 else line["qty_base"]
-        return [(msg("approval.fact_item"), qty_words(asked, line["item"]), {"item": line["item"]["name"]}),
-                (msg("approval.fact_before"), q.money(line["gross"]) if asked == line["qty_base"] else None)]
+        item, right = (msg("approval.fact_item"), qty_words(asked, line["item"]), {"item": line["item"]["name"]}), q.refusal.get("permission")
+        if right == "sales.price":
+            return [item, *_prices_here(q, line), (msg("approval.fact_reason"), q.typed("price_note"))]
+        if right == "sales.pick_lot":
+            return [item, *_lot_here(q, s, line)]
+        return [item, (msg("approval.fact_before"), q.money(line["gross"]) if asked == line["qty_base"] else None)]
     return [(msg("approval.fact_customer"), (s.get("customer") or {}).get("name")),
             (msg("approval.fact_before"), q.money(s["subtotal"]))]
 

@@ -1179,6 +1179,10 @@ MESSAGES.update({
     "approval.fact_count": {"ar": "عدد الأصناف", "en": "Number of items"},
     "approval.fact_price_now": {"ar": "السعر الآن", "en": "Price now"},
     "approval.fact_price_new": {"ar": "السعر الجديد", "en": "New price"},
+    "approval.fact_price_listed": {"ar": "السعر المسجل", "en": "Registered price"},
+    "approval.fact_price_here": {"ar": "السعر في هذه الفاتورة", "en": "Price in this invoice"},
+    "approval.fact_lot": {"ar": "الصلاحية المختارة", "en": "Chosen expiry"},
+    "approval.fact_lot_nearest": {"ar": "الأقرب صلاحية", "en": "Nearest expiry"},
     "approval.fact_change": {"ar": "تغيير الرصيد", "en": "Stock change"},
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
