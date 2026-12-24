@@ -136,7 +136,7 @@ def take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: str | 
                                 ref_type=ref_type, ref_id=ref_id, ref_line_id=event, note=note or label(reason), reason=reason,
                                 branch_id=branch_id)
         if per_lot:                        # each box at its own invoice's cost (ADR-032)
-            left_at += layers.left_at(db, mid) or [(n, cost)]
+            left_at += layers.left_at(db, ctx.org_id, mid) or [(n, cost)]
     if per_lot:
         value = sum((Decimal(c) * q for q, c in left_at if c is not None), Decimal(0))
         return int((value * 100).to_integral_value(ROUND_HALF_UP))
@@ -245,7 +245,7 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             mid = inv.post_movement(db, ctx, item_id=item_id, qty_delta=qty_delta, batch_id=batch_id, movement_type="adjustment",
                                     unit_cost=cost, ref_type="manual_adjust", note=note or label(reason), reason=reason)
             if layers.on(db, ctx.org_id):              # found on a lot: at that lot's own cost, as its layer is written
-                written = db.one("SELECT unit_cost FROM stock_movements WHERE id=?", (mid,))["unit_cost"]
+                written = db.one("SELECT unit_cost FROM stock_movements WHERE id=? AND org_id=?", (mid, ctx.org_id))["unit_cost"]
                 cost = Decimal(written) if written is not None else None
             value = int((cost * qty_delta * 100).to_integral_value(ROUND_HALF_UP)) if cost is not None else 0
             known_cost = cost

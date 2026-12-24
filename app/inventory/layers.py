@@ -350,7 +350,7 @@ class _Stored(_Lot):
         for t in self.took:
             self.db.execute("INSERT INTO cost_takes (org_id, layer_id, movement_id, qty, unit_cost, estimated)"
                             " VALUES (?,?,?,?,?,?)", (self.key[0], t.layer.id, movement_id, t.qty, _text(t.cost), int(t.estimated)))
-            self.db.execute("UPDATE cost_layers SET qty_left=qty_left-? WHERE id=?", (t.qty, t.layer.id))
+            self.db.execute("UPDATE cost_layers SET qty_left=qty_left-? WHERE id=? AND org_id=?", (t.qty, t.layer.id, self.key[0]))
 
 
 def _dec(text) -> Decimal | None:
@@ -367,7 +367,8 @@ def prepare(db: Database, org_id: str, branch_id: str, item_id: str, batch_id: s
     avg = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?", (org_id, branch_id, item_id))
     bought_on = line if kind == "purchase_reversal" else None
     if kind == "supplier_return" and line:
-        r = db.one("SELECT purchase_line_id FROM supplier_return_lines WHERE id=?", (line,))
+        r = db.one("SELECT l.purchase_line_id FROM supplier_return_lines l JOIN supplier_returns s ON s.id=l.return_id"
+                   " WHERE l.id=? AND s.org_id=?", (line, org_id))
         bought_on = r["purchase_line_id"] if r else None
     lot = _Stored(db, org_id, branch_id, item_id, batch_id or "")
     _move(lot, Move(qty, kind, ref_type or "", ref_id, line, bought_on, cost, _dec(avg["avg_cost"]) if avg else None))
@@ -515,10 +516,10 @@ def mean(db: Database, org_id: str, branch_id: str, item_id: str) -> Decimal | N
     return worth / units if units else None
 
 
-def left_at(db: Database, movement_id: str) -> list[tuple[int, str | None]]:
+def left_at(db: Database, org_id: str, movement_id: str) -> list[tuple[int, str | None]]:
     """[(units, EGP a unit)] a movement took, in the order it took them; layers of one cost that follow each other are one row."""
     out: list[list] = []
-    for r in db.all("SELECT qty, unit_cost FROM cost_takes WHERE movement_id=? AND qty>0 ORDER BY id", (movement_id,)):
+    for r in db.all("SELECT qty, unit_cost FROM cost_takes WHERE org_id=? AND movement_id=? AND qty>0 ORDER BY id", (org_id, movement_id)):
         if out and out[-1][1] == r["unit_cost"]:
             out[-1][0] += r["qty"]
         else:

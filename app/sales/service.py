@@ -1524,7 +1524,7 @@ class Sales:
                                      (hospital_lot_cost(self.db, ctx.org_id, a["batch_id"]) if hospital else None)
                                      or (cost_row["avg_cost"] if cost_row else None), a["pack_price"], a["pack_size"], a["list_price"]))
                 gross = line_gross((a["qty"], a) for a in plan)
-                left_at = self._at_own_cost(sid, l["id"]) if per_lot and not item["is_service"] else []
+                left_at = self._at_own_cost(ctx, sid, l["id"]) if per_lot and not item["is_service"] else []
                 disc = discount_of(gross, l["discount_bp"])
                 fixed_part = min(l["discount_amount"], gross - disc)     # stored as applied: line_fixed adds up
                 disc += fixed_part + l["invoice_share"]
@@ -2053,13 +2053,14 @@ class Sales:
             " (SELECT value FROM json_each(?))",
             (ctx.org_id, branch_id, json.dumps([l["item_id"] for l in lines])))}
 
-    def _at_own_cost(self, sale_id: str, line_id: str) -> list[tuple[int, str | None]]:
+    def _at_own_cost(self, ctx: Context, sale_id: str, line_id: str) -> list[tuple[int, str | None]]:
         """The allocations this line has just written, as one row for each cost its units left at (ADR-032): the lots stay in their
         order and every other column as it was. The reports, the claim and the return read these rows. Returns [(units, EGP a
         unit)] of the line."""
         rows = [dict(r) for r in self.db.all("SELECT * FROM sale_allocations WHERE sale_line_id=? ORDER BY rowid", (line_id,))]
-        moved = {r["batch_id"]: layers.left_at(self.db, r["id"]) for r in self.db.all(
-            "SELECT id, batch_id FROM stock_movements WHERE ref_type='sale' AND ref_id=? AND ref_line_id=?", (sale_id, line_id))}
+        moved = {r["batch_id"]: layers.left_at(self.db, ctx.org_id, r["id"]) for r in self.db.all(
+            "SELECT id, batch_id FROM stock_movements WHERE org_id=? AND ref_type='sale' AND ref_id=? AND ref_line_id=?",
+            (ctx.org_id, sale_id, line_id))}
         own = [{**row, "qty_base": qty, "unit_cost": cost} for row in rows
                for qty, cost in moved.get(row["batch_id"]) or [(row["qty_base"], row["unit_cost"])]]
         for n, row in enumerate(own):
