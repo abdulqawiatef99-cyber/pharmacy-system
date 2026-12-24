@@ -4512,11 +4512,14 @@ function purchaseArrived(now, path, body, method) {
   const row = id ? now.lines.find((l) => l.id === id) : now.invoice;
   return !!row && Object.entries(body.changes).every(([k, v]) => purchaseKeeps(row, k, v));
 }
-// what was typed and what is kept of it: an expiry as a day, a batch in capitals, an emptied amount as nothing
+// what was typed and what is kept of it: an expiry as a day (every way of model.py's parse_expiry, «MAY-30» too), a batch in
+// capitals, an emptied amount as nothing
+const MONTH_WORDS = "janfebmaraprmayjunjulaugsepoctnovdec";
 function purchaseKeeps(row, field, sent) {
   if (field === "confirm_fields") return sent.every((f) => row.field_sources?.[f] === "user");
   if (field === "expiry_date" && sent) {
-    const n = String(sent).match(/\d+/g) || [], [y, m, d] = (n[0]?.length === 4 ? n : [...n].reverse()).map(Number);
+    const text = String(sent).toLowerCase().replace(/[a-z]{3,9}/, (w) => MONTH_WORDS.indexOf(w.slice(0, 3)) / 3 + 1);
+    const n = text.match(/\d+/g) || [], [y, m, d] = (n[0]?.length === 4 ? n : [...n].reverse()).map(Number);
     const [ky, km, kd] = String(row.expiry_date || "").split("-").map(Number);
     return ky === (y < 100 ? 2000 + y : y) && km === m && (d === undefined || kd === d);
   }
