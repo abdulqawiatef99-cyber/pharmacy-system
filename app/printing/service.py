@@ -12,10 +12,13 @@ from datetime import datetime
 from PIL import Image
 
 from ..core import accounts, audit
+from ..core.clock import local_today
 from ..core.errors import Conflict, DomainError, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
+from ..inventory.service import PHARMACY_OWNED
 from ..sales import registers
 from ..sales.service import Sales
 from . import escpos
@@ -448,13 +451,13 @@ def print_test(db: Database, ctx: Context, target: str | None = None) -> dict:
 
 def label_data(db: Database, ctx: Context, it, cfg: dict) -> dict:
     """What one item's label can show (#84): names per the receipt setting, the barcode, internal code, public
-    price, the nearest expiry among the batches in stock here, and the pharmacy name / phone."""
+    price, the nearest expiry among the pharmacy's own boxes here that can still be sold, and the pharmacy name / phone."""
     from . import labels as lb, settings as rs
     codes = [r["barcode"] for r in db.all("SELECT barcode FROM item_barcodes WHERE org_id=? AND item_id=?",
                                           (ctx.org_id, it["id"]))]
     exp = db.one("SELECT min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                 " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL",
-                 (ctx.org_id, ctx.branch_id, it["id"]))["e"]
+                 " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty>0 AND " + LAST_DAY + ">=?" + PHARMACY_OWNED,
+                 (ctx.org_id, ctx.branch_id, it["id"], local_today().isoformat()))["e"]
     pharmacy, phone = rs.label_identity(db, ctx.org_id, cfg)
     name = (it["name_ar"] or it["name_en"]) if cfg.get("label_text_lang", "en") == "ar" else (it["name_en"] or it["name_ar"])
     source = cfg["label_barcode_source"]

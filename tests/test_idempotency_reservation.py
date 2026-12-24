@@ -91,7 +91,12 @@ class TestIdempotencyReservation(APICase):
         self.assertEqual(retry.status_code, 409, retry.text)
         self.assertEqual(self.payments(), 1)
         fresh = self.c.post(self.url, headers={**H, "Idempotency-Key": "new-click"}, json=self.payload)
+        self.assertEqual((fresh.status_code, fresh.json()["error"]["code"]), (409, "payment_twice"))     # he is told that the first one is there
+        self.assertEqual(self.payments(), 1)
+        fresh = self.c.post(self.url, headers={**H, "Idempotency-Key": "new-click-2"}, json={
+            **self.payload, "second_of": fresh.json()["error"]["details"]["payment_id"], "second_why": "دفعة أخرى"})
         self.assertEqual(fresh.status_code, 200)          # a deliberate new attempt still works
+        self.assertEqual(self.payments(), 2)
 
     def test_normal_replay_and_changed_body(self):
         first, second = self.pay(), self.pay()
