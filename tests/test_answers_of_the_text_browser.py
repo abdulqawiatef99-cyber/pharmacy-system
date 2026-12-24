@@ -1,6 +1,7 @@
 """Neither an arrow nor Enter takes an answer of another text: the cashier types on, the older answers are still on the screen while
 the new ones are on their way, and a medicine of the search before this one was put on the invoice. And in an exchange a part of the
-quantity that is no quantity («1.5» boxes) is never dropped because the other part (1 strip) is one. Synthetic data only."""
+quantity that is no quantity («1.5» boxes) is never dropped because the other part (1 strip) is one, and Shift+Enter is a strip from the
+first press. Synthetic data only."""
 from datetime import timedelta
 from decimal import Decimal
 
@@ -51,8 +52,13 @@ STALE = HEAD + r"""
 PARTS = HEAD + r"""
   await p.goto(base + '/#/exchange'); await p.waitForSelector('#exF');
   await p.keyboard.type('1'); await p.keyboard.press('Enter'); await p.waitForSelector('#exList [data-xs]'); await p.keyboard.press('Enter'); await p.waitForSelector('#exSale [data-xr]');
-  await p.focus('#exAdd [name=q]'); await p.keyboard.type('Alphazeta 20'); await p.keyboard.press('Enter');
-  await p.waitForFunction(() => /ALPHAZETA 20/i.test(document.querySelector('#exNew').innerText), null, { timeout: 8000 });
+  // one answer only: Shift+Enter is a strip from the first press, Enter a box, and a press of the button after it a box again
+  const put = async (go) => { await p.focus('#exAdd [name=q]'); await p.keyboard.type('Alphazeta 20'); await go(); await p.waitForFunction(() => /ALPHAZETA 20/i.test(document.querySelector('#exNew').innerText), null, { timeout: 8000 });
+    return (await p.innerText('#exNew [data-xqty]')).trim(); };
+  const away = async () => { await p.click('#exNew [data-xdel]'); await p.waitForFunction(() => !document.querySelector('#exNew [data-xdel]'), null, { timeout: 8000 }); };
+  out.shift = await put(() => p.keyboard.press('Shift+Enter')); await away();
+  out.button = await put(() => p.click('#exAdd button')); await away();
+  out.enter = await put(() => p.keyboard.press('Enter'));
   const sent = []; p.on('request', (r) => { if (r.method() === 'POST' && /\/exchange$/.test(r.url())) sent.push(JSON.parse(r.postData()).lines); });
   const boxes = p.locator('#exSale [data-xr][data-size="3"]').first(), strips = p.locator('#exSale [data-xr][data-size="1"]').first();
   const ask = async (a, b) => { await boxes.fill(a); await strips.fill(b); await p.waitForTimeout(900); return { sent: Object.values(sent.at(-1) || {})[0], said: (await p.innerText('#exTot')).replace(/\s+/g, ' ').trim() }; };
@@ -80,12 +86,13 @@ class TestTheAnswersOfTheText(APICase):
                 self.assertEqual((got["at_once"], got["later"]), ([], []), got)
                 self.assertTrue(got["taken"].startswith("ALPHAZETA"), got)
 
-    def test_a_part_that_is_no_quantity_is_not_dropped_for_the_other(self):
+    def test_the_exchange_takes_what_was_asked_and_drops_no_part_that_is_no_quantity(self):
         s = Sales(self.db)
         sid = s.create(self.ctx)
         s.add_line(self.ctx, sid, self.first, packs=2)
         s.complete(self.ctx, sid, paid_cash=6000)
         out = run_node(self, PARTS, "owner", OWNER_PW)
+        self.assertEqual((out["shift"], out["button"], out["enter"]), ("1 شريط", "1 علبة", "1 علبة"))
         self.assertEqual(out["good"]["sent"], 4)
         for part in ("half_box", "half_strip"):
             self.assertEqual(out[part]["sent"], "1.5", out)                       # as it was typed: the server refuses it

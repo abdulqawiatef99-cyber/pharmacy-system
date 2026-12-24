@@ -8104,23 +8104,27 @@ async function viewExchange() {
     };
     const putSafe = (it, strip) => put(it, strip).catch((err) => toast(err.message, true));
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
+    let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     add.q.addEventListener("keydown", (e) => {
+      strip = e.key === "Enter" && e.shiftKey;
       if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); mark(e.key === "ArrowDown" ? 1 : -1); }
       else if (found.length && e.key === "Enter" && add.q.value.trim() === asked) {
         e.preventDefault();
         const on = $(".res.on [data-xadd]", res);
-        if (on && !e.repeat) putSafe(found[+on.dataset.xadd], e.shiftKey);
+        if (on && !e.repeat) putSafe(found[+on.dataset.xadd], strip);
+        strip = false;
       }
     });
     add.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const q = add.q.value.trim();
+      const q = add.q.value.trim(), asStrip = strip;
+      strip = false;
       if (!q) return;
       try {
         const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : r.items;      // gone: the item he named, with nothing left to sell
         if (add.q.value.trim() !== q) return;
         if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
-        if (items.length === 1 && !r.gone) { await put(items[0], false); return; }
+        if (items.length === 1 && !r.gone) { await put(items[0], asStrip); return; }
         [found, asked] = [items, q];
         res.innerHTML = items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
           ${it === r.gone ? `<span class="badge b-err">✕ نفد</span></div>` : `${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
