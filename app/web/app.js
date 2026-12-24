@@ -4800,6 +4800,23 @@ function choosePurchasePrices(review) {
   });
 }
 
+// The new prices of an invoice whose approver may not change a price: the owner lets them in with his PIN, or they wait and it says what the boxes
+// will be sold at. He confirmed 60.00 with the box in his hand and was told nothing: it went on the shelf at 56.00 (24/12/2026)
+function newPricesWait(rows) {
+  const d = document.createElement("dialog");
+  d.innerHTML = `<form method="dialog"><h2>سعر جديد محتاج موافقة المالك</h2>
+    <ul class="plain">${rows.map((r) => `<li>${bidi(upperEn(r.name))}: <span>المسجل ${money(r.old)} ج، والمكتوب في الفاتورة ${money(r.new)} ج</span></li>`).join("")}</ul>
+    <p>من غير موافقته العلب دي هتتباع بالسعر المسجل لحد ما يغيّره، وهيوصله إشعار.</p>
+    <div class="row"><button class="btn" value="ask">المالك يوافق برقمه السري</button>
+      <button class="btn secondary" value="later">كمّل بالسعر المسجل</button>
+      <button class="btn secondary" value="cancel">رجوع</button></div></form>`;
+  app.appendChild(d);
+  return new Promise((resolve) => {
+    d.addEventListener("close", () => { resolve(["ask", "later"].includes(d.returnValue) ? d.returnValue : null); d.remove(); }, { once: true });
+    d.showModal();
+  });
+}
+
 app.addEventListener("mousedown", (e) => {
   if (e.button === 0 && e.target.closest("[data-purchase-card], [data-qa-card]") &&
       document.activeElement.matches("#qa input, table.lines input")) e.preventDefault();
@@ -4831,15 +4848,18 @@ app.addEventListener("click", async (e) => {
         if (t.isConnected) await elsewhere().catch((e2) => toast(e2.message, true));
         return;
       }
-      const decisions = await choosePurchasePrices(review);
+      const wait = review.waits?.length ? await newPricesWait(review.waits) : "ask";
+      if (!wait || !t.isConnected) return;
+      const later = wait === "later";                    // what stands on the shelf keeps its price too
+      const decisions = later ? Object.fromEntries(review.changes.map((c) => [c.item_id, { mode: "keep", batches: [] }])) : await choosePurchasePrices(review);
       if (!decisions || !t.isConnected) return;
       const approved = await api(`${base}/approve`, { method: "POST", body: {
-        version: review.version, price_token: review.token, price_decisions: decisions,
+        version: review.version, price_token: review.token, price_decisions: decisions, ...(review.waits?.length && !later ? { with_prices: true } : {}),
       } });
       if (!t.isConnected) return;
       CUR = approved;
       renderInvoice();
-      toast("تم اعتماد الفاتورة وإضافتها للمخزون");
+      toast(later ? "تم اعتماد الفاتورة وإضافتها للمخزون، والسعر الجديد مستني المالك" : "تم اعتماد الفاتورة وإضافتها للمخزون");
       purchaseLabels(CUR);
     } catch (err) {
       if (!t.isConnected) return;

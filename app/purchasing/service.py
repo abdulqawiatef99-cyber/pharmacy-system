@@ -1691,6 +1691,17 @@ class Purchasing:
         return {"changes": changes,
                 "token": hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()}
 
+    def prices_that_wait(self, ctx: Context, lines: list[dict]) -> list[dict]:
+        """The new public prices of this invoice that whoever approves may not set himself: [{item_id, name, old, new}]. He confirmed
+        «60.00» with the box in his hand, and it was sold at 56.00 with no word to him (24/12/2026). `old` is None for an item that
+        has no price yet: that one is never received without the price right."""
+        if ctx.allowed("items.price"):
+            return []
+        asked = {l["item_id"]: l["public_price"] for l in lines if l["item_id"] and l["public_price"] is not None}
+        return [{"item_id": r["id"], "name": r["name_en"] or r["name_ar"], "old": r["public_price"], "new": asked[r["id"]]} for r in self.db.all(
+            "SELECT id, name_en, name_ar, public_price FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))"
+            " ORDER BY coalesce(name_en, name_ar)", (ctx.org_id, json.dumps(list(asked)))) if r["public_price"] != asked[r["id"]]]
+
     def price_review_default(self, ctx: Context) -> str:
         ctx.require("purchases.read")
         setting = self.db.one("SELECT value FROM org_settings WHERE org_id=? AND key='purchase_price_default'",
@@ -1714,6 +1725,8 @@ class Purchasing:
             ctx.require("purchases.edit")
         inv, lines = self._load(ctx, inv_id)
         review = self._price_review(ctx, lines)
+        if inv["status"] == "draft":
+            review["waits"] = [w for w in self.prices_that_wait(ctx, lines) if w["old"] is not None]
         if inv["status"] != "draft":                       # as the invoice itself: his own draft he typed himself
             from ..procurement.purchase_plan import HIDDEN_LABEL, _hidden_of
             hidden = _hidden_of(self.db, ctx, [c["item_id"] for c in review["changes"]])
@@ -1777,8 +1790,12 @@ class Purchasing:
         return batch_id
 
     def approve(self, ctx: Context, inv_id: str, version: int | None, *, price_decisions: dict | None = None,
-                price_token: str | None = None, require_price_review: bool = False) -> dict:
+                price_token: str | None = None, require_price_review: bool = False, with_prices: bool = False) -> dict:
+        """`with_prices`: its new public prices are to be applied too, so the price right is asked for (the owner's PIN); without it
+        they wait for whoever has it, as before, and he is told."""
         ctx.require("purchases.approve")
+        if with_prices:
+            ctx.require("items.price")
         outer = self.db.conn.in_transaction
         with self.db.transaction():
             names_before = matching.before_change(self.db, ctx.org_id, outer)

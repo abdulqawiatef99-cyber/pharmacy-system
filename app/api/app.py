@@ -3765,7 +3765,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(purch.price_review(ctx, req.path_params["id"]))
         b = await body(req)
         return J(purch.approve(ctx, req.path_params["id"], b.get("version"), require_price_review=True,
-                               price_decisions=b.get("price_decisions"), price_token=b.get("price_token")))
+                               price_decisions=b.get("price_decisions"), price_token=b.get("price_token"), with_prices=b.get("with_prices") is True))
 
     @handler
     async def purchase_cancel(req):
