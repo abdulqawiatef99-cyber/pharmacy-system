@@ -163,8 +163,8 @@ def _prices_here(q, lines) -> list:
         own = {a["list_price"] if a["price_source"] == "changed" else a["pack_price"] for a in l["allocations"]} or {l["price_was"]}
         listed |= own
         here |= own if l["price_set"] is None else {l["price_set"] if type(l["price_set"]) is int else None}
-    return [(msg(label), " / ".join(map(q.money, sorted(prices - {None}))) or None)
-            for label, prices in (("approval.fact_price_listed", listed), ("approval.fact_price_here", here))]
+    listed, here = (" / ".join(map(q.money, sorted(prices - {None}))) or None for prices in (listed, here))
+    return [(msg("approval.fact_price_listed"), listed), (msg("approval.fact_price_here"), here)]
 
 
 def _lot_here(q, sale, line, key) -> list:
@@ -285,7 +285,8 @@ def _handover(q):
 
 
 def _drawer(q):
-    return [(msg("approval.fact_paid_in" if q.body.get("kind") == "deposit" else "approval.fact_paid_out"), q.figure(q.body.get("amount"))),
+    way = msg("approval.fact_paid_in") if q.body.get("kind") == "deposit" else msg("approval.fact_paid_out")
+    return [(way, q.figure(q.body.get("amount"))),
             (msg("approval.fact_reason"), q.typed("note"))]
 
 
