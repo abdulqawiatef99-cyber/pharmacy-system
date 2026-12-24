@@ -12,6 +12,7 @@ from app.db import new_id
 from app.inventory import service as inv
 from app.printing import service as printing, settings as printer
 from app.purchasing.service import Purchasing
+from app.recalls.service import Recalls
 from app.reports.owner_summary import shift_summary
 from app.sales import customers
 from app.sales.cash import CashDrawer
@@ -79,6 +80,25 @@ class TestOneBalance(APICase):
         refill = customers.profile(self.db, self.ctx, self.cust)["refills"][0]
         self.assertFalse(refill["in_stock"])
 
+    def test_a_box_on_its_last_day_is_still_sold(self):
+        self.sell(GOOD - 5)
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET expiry_date=? WHERE item_id=? AND batch_no='GOOD'", (self.day.isoformat(), self.item))
+        seen = self.everywhere()
+        self.assertEqual(seen, dict.fromkeys(seen, 5))
+        self.assertEqual(self.on_the_label(), self.day.strftime("%m/%y"))
+        self.assertEqual(self.ran_out(), [])
+
+    def test_a_lot_under_a_recall_is_not_offered_where_a_press_sells_it(self):
+        """The till holds it. The button that sells one box, and the two lists that the sale is filled from, say what the till says."""
+        self.sell(10)
+        r = Recalls(self.db)
+        r.add_notice(self.ctx, title="نشرة تجربة", items=[{"product_name": "Synthetic 10TAB", "batch_numbers": ["GOOD"], "action": "recall"}])
+        r.decide(self.ctx, self.db.one("SELECT id FROM recall_matches")["id"], "confirmed", None)
+        seen = self.everywhere()
+        self.assertEqual({k: seen[k] for k in ("the till", "the quick-sale buttons", "the customer's medicines", "the customer's monthly list")},
+                         dict.fromkeys(("the till", "the quick-sale buttons", "the customer's medicines", "the customer's monthly list"), 0))
+
     def test_what_ran_out_is_in_the_owners_list(self):
         self.sell(GOOD)
         self.assertEqual(self.ran_out(), ["Synthetic 10TAB"])
@@ -104,8 +124,9 @@ class TestOneBalance(APICase):
         return shift_summary(self.db, self.ctx, shift)["out_of_stock"]
 
     def test_the_label_shows_the_expiry_of_a_box_that_can_be_sold(self):
-        cfg = printer.get(self.db, self.ctx.org_id)
-        read = lambda: printing.label_data(self.db, self.ctx, self.db.one("SELECT * FROM items WHERE id=?", (self.item,)), cfg)["expiry"]      # noqa: E731
-        self.assertEqual(read(), (self.day + timedelta(days=400)).strftime("%m/%y"))
+        self.assertEqual(self.on_the_label(), (self.day + timedelta(days=400)).strftime("%m/%y"))
         self.sell(GOOD)
-        self.assertEqual(read(), "")
+        self.assertEqual(self.on_the_label(), "")
+
+    def on_the_label(self) -> str:
+        return printing.label_data(self.db, self.ctx, self.db.one("SELECT * FROM items WHERE id=?", (self.item,)), printer.get(self.db, self.ctx.org_id))["expiry"]
