@@ -4815,6 +4815,8 @@ window.I18N_EN = {
   "صنف لم يُضف للفاتورة": "an item did not reach the invoice",
   "لم يتم البيع — 0. راجع الفاتورة واضغط تاني": "The sale was not completed — 0. Check the invoice and press again",
   "آخر تعديل لم يُحفظ": "The last change was not saved",
+  "مُسح بعد «إتمام البيع»، ولم يتم البيع": "scanned after «Complete sale», and the sale was not completed",
+  "ليست على الفاتورة: مُسحت بعد «إتمام البيع»، ولم يتم البيع": "not on the invoice: scanned after «Complete sale», and the sale was not completed",
   "لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى": "The invoice did not open, and what you scanned was not added to it. Open it and scan again",
   "«0» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه": "«0» was not added to the previous invoice: go back to it and look for it",
   "لم يُضف إلى الفاتورة السابقة: 0": "Not added to the previous invoice: 0",
