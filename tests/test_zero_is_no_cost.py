@@ -131,6 +131,14 @@ class TestTheShelfByHand(ThreeItems):
         c.approve(self.ctx, sid, shortage_reason="lost")
         self.assertIn("ومش شامل 2 بدون تكلفة مسجلة", self.notices()[-1])
 
+    def test_the_count_writes_off_what_nobody_counted(self):
+        c, items = Counting(self.db), self.shelf("missed")
+        sid = c.create(self.ctx, title="جرد تجربة", scope="items", item_ids=[i for i, _ in items])
+        v = c.variances(self.ctx, sid)
+        c.approve(self.ctx, sid, zero_uncounted=True, zero_reason="lost", reason="مش على الرف خالص", uncounted_item_ids=[i for i, _ in items],
+                  uncounted_confirmation=v["uncounted_confirmation"])
+        self.assertIn("60.00 ج بالتكلفة للسطور اللي ليها تكلفة، ومش شامل 2 بدون تكلفة مسجلة", self.notices()[-1])
+
     def test_the_expired_written_off_together(self):
         lots = [lot for _, lot in self.shelf("expired", expiry=local_today() - timedelta(days=40))]
         expired_bulk.set_enabled(self.db, self.ctx, True)
