@@ -1,6 +1,6 @@
-"""Every door asks for its own right. The program demands a right in 489 places; a run of all 7,272 tests that need no browser, on
-24/12/2026, found 98 of them open every time and closed never: the check could be lost in an edit and nothing would say so. Among them
-taking back a sale, closing the shift, a salary, an advance, cancelling an approved purchase and the owner's own switches.
+"""Every door asks for its own right. The program demands a right in 489 places; in 98 of them, on 24/12/2026, no test had ever seen it
+refuse: an edit that lost the check would have passed all 7,272 tests that need no browser. Among them taking back a sale, closing the
+shift, a salary, an advance, cancelling an approved purchase and the owner's own switches.
 
 Each door is tried here by a person who holds every right of the program but the one it asks for. He is refused by the name of that right,
 and not one row of the pharmacy is different. Synthetic data only."""
