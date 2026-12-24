@@ -2,20 +2,21 @@
 from __future__ import annotations
 
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 from math import lcm
 
 from ..core import accounts, notify
 from ..core.errors import ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.estock_returns import day_returns
 from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
                              outstanding_value, retail_value, returns_history)
-from ..core.clock import pharmacy_tz
+from ..core.clock import pharmacy_tz, same_time_on
 
 
 def _period(date_from: str, date_to: str) -> tuple[date, date, str, str]:
@@ -210,7 +211,7 @@ def expiry_strip(db: Database, ctx: Context, months: int, today: date | None = N
     cutoff = out["cutoff"]
     hidden = int(ctx.can("items.hidden"))
     n = db.one(
-        "SELECT count(*) n, coalesce(sum(CASE WHEN b.expiry_date < ? THEN 1 ELSE 0 END), 0) expired"
+        f"SELECT count(*) n, coalesce(sum(CASE WHEN {LAST_DAY} < ? THEN 1 ELSE 0 END), 0) expired"
         " FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key JOIN items i ON i.id=sb.item_id"
         " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
         " AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?)",
@@ -242,8 +243,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
     # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
     # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
     # one flag per list: with one flag for both, the screen could not say which list was cut (M-044)
-    for list_name, cond, args in (("expired", "b.expiry_date < ?", (today.isoformat(),)),
-                                  ("near_expiry", "b.expiry_date >= ? AND b.expiry_date <= ?",
+    for list_name, cond, args in (("expired", f"{LAST_DAY} < ?", (today.isoformat(),)),
+                                  ("near_expiry", f"{LAST_DAY} >= ? AND b.expiry_date <= ?",
                                    (today.isoformat(), soon))):
         rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
@@ -279,7 +280,9 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
         # the price of the lot when it has its own (an older pack bought before a price rise is still sold at
         # its printed price): the item's current price for every pack overstated the stock against the sale
         # screen and the expiry list above (#324 R4)
-        for r in db.all("SELECT coalesce(c.name, 'بدون قسم') category, i.id item_id, sb.qty, ic.avg_cost,"
+        from ..inventory import layers
+        shelf = layers.Shelf(db, ctx.org_id, ctx.branch_id) if layers.on(db, ctx.org_id) else None     # ADR-032
+        for r in db.all("SELECT coalesce(c.name, 'بدون قسم') category, i.id item_id, sb.batch_key, sb.qty, ic.avg_cost,"
                         " coalesce(b.public_price, i.public_price, 0) price, i.pack_size"
                         " FROM stock_balances sb JOIN items i ON i.id=sb.item_id LEFT JOIN categories c ON c.id=i.category_id"
                         " LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
@@ -292,10 +295,11 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
             # app/inventory/service.py stores exactly that as the average cost, so a 0.00 reads here like no
             # cost at all - a 70.00 item would otherwise show 70.00 of expected profit
             cost = None if r["avg_cost"] is None else Decimal(r["avg_cost"])
-            if not cost:
+            worth = shelf.worth(r["item_id"], r["batch_key"], r["qty"]) if shelf else cost and r["qty"] * cost
+            if not worth:
                 no_cost[r["item_id"]] = no_cost.get(r["item_id"], 0) + r["qty"]
             else:
-                g[0] += r["qty"] * cost * 100
+                g[0] += worth * 100
             # an item's balances over several batches are one quantity, as a sale prices them (line_gross):
             # one unit here and two there of a pack of 3 is a whole pack, not three loose units
             k = (r["item_id"], r["price"], r["pack_size"])
@@ -322,7 +326,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
 
 
 def home(db: Database, ctx: Context) -> dict:
-    """The first screen: today at a glance and what needs attention, by permission."""
+    """The first screen: today at a glance and what needs attention, by permission. `know` on an alert: good to know, no decision waits
+    on it. `first`: the days and the drawer, for whoever may see them (first_screen.py)."""
     today = local_today()
     lo, hi = local_day_bounds(today)
     out: dict = {"today": today.isoformat(), "alerts": []}
@@ -337,7 +342,9 @@ def home(db: Database, ctx: Context) -> dict:
         # what the drawer actually took: the invoice plus its cash rounding, the way the day review already ties
         # (track 10, money 5: the first screen read up to 0.50 a sale high against the cash in the drawer)
         out["sales"]["taken"] = out["sales"]["total"] + out["sales"]["rounding"]
+        # to the same hour: an open day beside a whole one read «▼ 58%» at six in the evening, when it was 36 (the owner's day, 23/12/2026)
         y_lo, y_hi = local_day_bounds(today - timedelta(days=7))
+        y_hi = min(y_hi, same_time_on(today - timedelta(days=7)))
         out["sales_week_ago"] = db.one("SELECT coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=? AND status='completed'"
                                        " AND completed_at>=? AND completed_at<?", (ctx.org_id, ctx.branch_id, y_lo, y_hi))["t"]
     from ..sales import cash
@@ -353,14 +360,14 @@ def home(db: Database, ctx: Context) -> dict:
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
                    " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, soon))["c"]
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
+                         f" AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
         if expired:
-            out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports"})
+            out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports", "at": "expiry", "know": True})
         if n - expired > 0:
-            out["alerts"].append({"level": "warning", "text": f"{n - expired} تشغيلة تنتهي صلاحيتها خلال 30 يومًا", "link": "#/reports"})
+            out["alerts"].append({"level": "warning", "text": f"{n - expired} تشغيلة تنتهي صلاحيتها خلال 30 يومًا", "link": "#/reports", "at": "expiry", "know": True})
         short = db.one("SELECT count(*) c FROM items WHERE org_id=? AND shortage_at IS NOT NULL", (ctx.org_id,))["c"]
         if short:
-            out["alerts"].append({"level": "warning", "text": f"{short} صنف مسجل ناقصًا", "link": "#/shortages"})
+            out["alerts"].append({"level": "warning", "text": f"{short} صنف مسجل ناقصًا", "link": "#/shortages", "know": True})
     # this branch's couriers only: the money in a courier's hand belongs to the till that sold the invoice, and a
     # second branch's delivery showed here as if it were this one's (review part أ, 21/12/2026)
     d = db.one("SELECT count(*) n, coalesce(sum(d.cash_due),0) c FROM sale_deliveries d JOIN sales s"
@@ -368,11 +375,19 @@ def home(db: Database, ctx: Context) -> dict:
                " AND d.status IN ('out','delivered')", (ctx.org_id, ctx.branch_id)) \
         if ctx.can("sales.create") else {"n": 0}
     if d["n"]:
-        out["alerts"].append({"level": "info", "text": f"{d['n']} توصيلة مفتوحة — {d['c'] / 100:,.2f} ج مع مندوب التوصيل", "link": "#/pos"})
+        out["alerts"].append({"level": "info", "text": f"{d['n']} توصيلة مفتوحة — {d['c'] / 100:,.2f} ج مع مندوب التوصيل", "link": "#/pos", "know": True})
+    if ctx.can("purchases.approve") and ctx.can("purchases.read"):
+        # what somebody else typed, or what was left since yesterday: its boxes stand on the shelf and cannot be sold
+        p = db.one("SELECT count(*) n FROM purchase_invoices p WHERE p.org_id=? AND p.branch_id=? AND p.status='draft' AND (coalesce(p.created_by,'')<>? OR p.created_at<?)"
+                   " AND EXISTS (SELECT 1 FROM purchase_invoice_lines l WHERE l.invoice_id=p.id AND +l.org_id=p.org_id)",
+                   (ctx.org_id, ctx.branch_id, ctx.user_id, lo))["n"]
+        if p:
+            out["alerts"].append({"level": "warning", "text": f"{p} فاتورة شراء لم تُعتمد بعد: أصنافها لا تُباع", "link": "#/purchases"})
     if ctx.can("expenses.approve"):
-        e = db.one("SELECT count(*) n FROM expenses WHERE org_id=? AND status='pending'", (ctx.org_id,))["n"]
-        if e:
-            out["alerts"].append({"level": "warning", "text": f"{e} مصروف بانتظار موافقتك", "link": "#/expenses"})
+        e = db.one("SELECT count(*) n, sum(amount) total, min(spent_on) oldest FROM expenses WHERE org_id=? AND status='pending'", (ctx.org_id,))
+        if e["n"]:
+            out["alerts"].append({"level": "warning", "text": f"{e['n']} مصروف بانتظار موافقتك", "link": "#/expenses",
+                                  "amount": e["total"], "oldest": e["oldest"]})
         from ..finance import schedules
         for sc in schedules.listing(db, ctx, today):
             n = sc["next"]
@@ -384,7 +399,7 @@ def home(db: Database, ctx: Context) -> dict:
     soon = (today + timedelta(days=5)).isoformat()
     r = sum(due <= soon for due in next_refills(db, ctx.org_id).values()) if ctx.can("sales.read") else 0
     if r:
-        out["alerts"].append({"level": "info", "text": f"{r} عميل اقترب موعد طلبهم الشهري", "link": "#/customers"})
+        out["alerts"].append({"level": "info", "text": f"{r} عميل اقترب موعد طلبهم الشهري", "link": "#/customers", "know": True})
     from ..staff import messages as staff_messages
     if ctx.can(staff_messages.PERM):          # a task that was read leaves the top bar, never this list, until it is done
         t = staff_messages.summary(db, ctx)
@@ -394,4 +409,6 @@ def home(db: Database, ctx: Context) -> dict:
             out["alerts"].append({"level": "info", "text": f"{t['open_tasks'] - t['overdue']} مهمة مفتوحة مطلوبة منك", "link": "#/messages"})
     if ctx.can("notifications.read"):
         out["notifications_unread"] = notify.unread_count(db, ctx)
+    from . import first_screen
+    out["first"] = first_screen.board(db, ctx, today)
     return out

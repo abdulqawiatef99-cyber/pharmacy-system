@@ -10,10 +10,13 @@ from math import floor
 from ..catalog import repack
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
+from ..inventory.service import PHARMACY_OWNED
 from ..sales import cash
 from ..core.clock import local_day_bounds, local_today
+from .service import OWN_LOT
 
 TYPES = ("company", "warehouse", "distributor", "other")
 
@@ -337,16 +340,19 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     day = today or local_today()
     since = local_day_bounds(day - timedelta(days=60))[0]
     # what was sold before an item's pack was corrected, in the units of today's pack: whole units to add to the ledger's own
-    before = [(item_id, floor(more + Fraction(1, 2))) for (item_id, _), more in repack.sold_before(db, ctx, since).items()]
+    before = [(item_id, floor(more + Fraction(1, 2))) for (item_id, _), more in
+              repack.sold_before(db, ctx, since, own_lots=PHARMACY_OWNED).items()]
     # stock: what can still be sold (expired lots are not on the shelf, as in the order plan); sold: this
-    # branch's sales net of their returns and voids, read from the stock ledger like the order plan does
+    # branch's sales net of their returns and voids, read from the stock ledger like the order plan does. Both the pharmacy's own,
+    # as in the plan (N5): the hospital's boxes hid that the pharmacy had none of its own left
     rows = db.all(
         "WITH st AS (SELECT sb.item_id, sum(sb.qty) - coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
-        "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? GROUP BY sb.item_id),"
-        " w AS MATERIALIZED (SELECT item_id, qty_delta FROM stock_movements WHERE org_id=? AND +branch_id=?"
-        "  AND movement_type IN ('sale','sale_return') AND created_at>=?),"
+        f"  {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
+        f"  {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+        "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + PHARMACY_OWNED + " AND sb.batch_key NOT IN"
+        "  (SELECT batch_id FROM recall_matches WHERE org_id=? AND status='confirmed' AND batch_id IS NOT NULL) GROUP BY sb.item_id),"
+        " w AS MATERIALIZED (SELECT m.item_id, m.qty_delta FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=? AND +m.branch_id=?"
+        "  AND m.movement_type IN ('sale','sale_return') AND m.created_at>=?" + PHARMACY_OWNED + "),"
         " sold AS (SELECT item_id, -sum(qty_delta) q FROM (SELECT item_id, qty_delta FROM w UNION ALL"
         "  SELECT json_extract(value,'$[0]'), -json_extract(value,'$[1]') FROM json_each(?)) GROUP BY item_id)"
         " SELECT i.id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, i.pack_unit_name, i.min_stock, i.max_stock,"
@@ -358,7 +364,7 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
         " AND (i.shortage_at IS NOT NULL OR (i.min_stock>0 AND coalesce(st.q,0)<=i.min_stock)"
         "  OR (coalesce(st.q,0)<=0 AND coalesce(sold.q,0)>0))"
         " ORDER BY i.shortage_at IS NULL, coalesce(sold.q,0) DESC LIMIT 500",
-        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.branch_id, since, json.dumps(before), ctx.org_id))
+        (day.isoformat(), day.isoformat(), ctx.org_id, ctx.branch_id, ctx.org_id, ctx.org_id, ctx.branch_id, since, json.dumps(before), ctx.org_id))
     # one pass over the invoices for every item together: asked item by item inside the list's own query, it read all
     # the invoices once per item (3 seconds after four months of purchases, and more every month)
     last = {r["item_id"]: r["name"] for r in db.all(

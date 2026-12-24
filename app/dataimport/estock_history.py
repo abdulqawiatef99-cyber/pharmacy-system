@@ -270,6 +270,7 @@ def invoice(db: Database, ctx: Context, kind: str, estock_id: str) -> dict:
 def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
     """What a customer bought in E-Stock, per item: boxes that stayed with him (a strip is its part of the box, what came
     back is taken off: estock_units), how many invoices, first and last day. Most bought first."""
+    from ..sales.estock_returns import program_packs
     from .estock_units import COLUMNS, SoldUnits, as_text
     ctx.require("sales.read")
     if not db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
@@ -291,7 +292,8 @@ def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
         for r in a.rows(f'SELECT {sid} sid, {", ".join(a.col(bt, c, "b") + " " + c for c in COLUMNS)} FROM "e_Sales_header" h'
                         f' JOIN "e_{bt}" b ON {a.col(bt, "sales_id", "b")}={sid} WHERE {his}', tuple(ids)) if a.has(bt) else ():
             docs.setdefault(r["sid"], []).append(r)
-        units = SoldUnits(a, only={r["product_id"] for rows in invoices.values() for r in rows})
+        units, items = SoldUnits(a, only={r["product_id"] for rows in invoices.values() for r in rows}), a.map("items")
+        units.cards_now(program_packs(db, ctx.org_id, items))
         bought: dict[str, dict] = {}
         for number, rows in invoices.items():
             for r, line in zip(rows, units.invoice(rows, docs.get(number, []))):
@@ -299,7 +301,6 @@ def customer_items(db: Database, ctx: Context, customer_id: str) -> list[dict]:
                 it["boxes"] += line.sold - line.back - line.more
                 it["in"].add(number)
                 it["days"].add(r["at"] or "")
-        items = a.map("items")
     names = _names(db, ctx, "items", [items.get(pid) for pid in bought])
     return [{"source": SOURCE, "item_id": items.get(pid), "item": names.get(items.get(pid)), "estock_product_id": pid,
              "qty": as_text(it["boxes"]), "invoices": len(it["in"]), "first_day": _day(min(it["days"])),

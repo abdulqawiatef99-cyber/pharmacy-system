@@ -320,6 +320,21 @@ DENOMINATIONS = [20000, 10000, 5000, 2000, 1000, 500, 100, 50, 25]
 # cash a customer hands over already have. No drawer holds more, so a bigger number is a typing accident (a
 # barcode read into the amount box opened a shift with 6,221,234,567,890.00 EGP) and is refused.
 DRAWER_MAX = 100_000_000
+# Owner 27/11: a difference under a quarter of a pound at the close is passed over (#299). No coin makes such an amount: a strip or a
+# return leaves odd piasters in what the drawer should hold. So no reason is asked, nobody is alerted and no list calls it a
+# shortage; it is still recorded to the piaster, written on the shift's paper, and added up in the closings of the month.
+SMALL_DIFFERENCE = 25
+
+
+def small_difference(diff: int | None) -> bool:
+    return 0 < abs(diff or 0) < SMALL_DIFFERENCE
+
+
+def difference_word(diff: int | None) -> str:
+    """What the count came to, in the words of the shift's paper, its page and the owner's summary."""
+    if small_difference(diff):
+        return "مطابق، قروش ناقصة" if diff < 0 else "مطابق، قروش زيادة"
+    return "مطابق" if not diff else "عجز" if diff < 0 else "زيادة"
 
 
 def _too_large() -> ValidationFailed:
@@ -581,7 +596,8 @@ class CashDrawer:
             receiver = self._receiver(ctx, counted_cash - left, handover)
             expected = self._expected(sid)
             diff = counted_cash - expected
-            if diff and ctx.can("cash.see_expected") and len((note or "").strip()) < 3:
+            told = diff and not small_difference(diff)
+            if told and ctx.can("cash.see_expected") and len((note or "").strip()) < 3:
                 raise ValidationFailed(msg("cash.difference_note_required"), code="difference_note_required",
                                        details={"expected": expected, "difference": diff})
             # A close that leaves the next shift short does not pass on its own either: the owner's rule is a
@@ -628,7 +644,7 @@ class CashDrawer:
                             f"الفكة ناقصة {float_short / 100:,.2f} ج عن المطلوب",
                             f"إغلاق الشيفت: فضل في الخزينة {left / 100:,.2f} ج والمطلوب {wanted_float / 100:,.2f} ج"
                             + (f" · {note.strip()}" if (note or "").strip() else ""), "cash_shift", sid)
-            if diff:
+            if told:
                 who = self.db.one("SELECT full_name FROM users WHERE id=?", (ctx.user_id,))["full_name"]
                 notify.emit(self.db, ctx, "cash_difference", "error" if diff < 0 else "warning",
                             f"{'عجز' if diff < 0 else 'زيادة'} في الخزينة {abs(diff) / 100:,.2f} ج",
@@ -654,7 +670,7 @@ class CashDrawer:
             return ctx.approver_id or ctx.user_id
         if not ctx.approver_id or ctx.approver_id == ctx.user_id or "cash.manage" not in ctx.approver_permissions:
             raise Forbidden(msg("cash.handover_pin"), code="approval_required",
-                            details={"permission": "cash.manage", "label": "استلام نقدية الشيفت"})
+                            details={"permission": "cash.manage", "label": "استلام نقدية الشيفت", "amount": moved})
         return ctx.approver_id
 
     def close_result(self, ctx: Context, shift_id: str) -> dict:

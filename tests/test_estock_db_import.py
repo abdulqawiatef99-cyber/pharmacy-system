@@ -248,7 +248,7 @@ class TestFullMove(Base):
         self.assertIsNone(cost["unit_cost"])                      # negative E-Stock cost: posted without a cost
         exp = {r["expiry_date"] for r in self.db.all("SELECT expiry_date FROM batches WHERE item_id=?",
                                                      (self.item("100")["id"],))}
-        self.assertEqual(exp, {"2027-05-01", "2026-12-01"})
+        self.assertEqual(exp, {"2027-05-31", "2026-12-31"})        # E-Stock's first of the month is the month on the box
         b = self.db.one("SELECT b.batch_no, b.expiry_date, b.public_price FROM stock_movements m JOIN batches b"
                         " ON b.id=m.batch_id WHERE m.item_id=?", (self.item("E4")["id"],))
         self.assertEqual((b["batch_no"], b["expiry_date"]), ("1-1", None))   # E-Stock's batch key, no expiry

@@ -42,6 +42,8 @@ RULE_TYPES = ("duplicate_ingredient", "interaction", "max_qty", "lookalike")   #
 # Notices that state a constant fact about an item (no decision asked): written to safety_events once per
 # item and month, not on every sale. Kept in memory: after a restart each is written once more at most.
 ONCE_A_MONTH = ("insufficient_data",)
+# To go on in spite of a warning: the right it takes, and how many letters its written reason has at least
+GOING_ON = {"override": ("safety.override", 5), "block": ("safety.override_critical", 10)}
 _logged: set[tuple] = set()
 _logged_lock = threading.Lock()
 
@@ -426,19 +428,40 @@ class SafetyEngine:
                         allowed = False
                         continue
                     self._event(ctx, context_type, context_id, f, "acknowledged", reason or None)
-                elif need == "override":
-                    if not ctx.can("safety.override") or len(reason) < 5:
-                        self._event(ctx, context_type, context_id, f, "override_denied", reason or None)
+                elif need in GOING_ON:             # his own right, or lent by the PIN of whoever holds it
+                    right, letters = GOING_ON[need]
+                    if not ctx.allowed(right) or len(reason) < letters:
+                        self._event(ctx, context_type, context_id, f, "blocked" if need == "block" else "override_denied",
+                                    reason or None)
                         allowed = False
                         continue
-                    self._event(ctx, context_type, context_id, f, "overridden", reason)
-                elif need == "block":
-                    if not ctx.can("safety.override_critical") or len(reason) < 10:
-                        self._event(ctx, context_type, context_id, f, "blocked", reason or None)
-                        allowed = False
-                        continue
+                    if not ctx.can(right):        # the log names whoever sold it: say who let it pass
+                        by = self.db.one("SELECT full_name FROM users WHERE id=?", (ctx.approver_id,))
+                        reason += f" (بموافقة {by['full_name']})" if by else ""
                     self._event(ctx, context_type, context_id, f, "overridden", reason)
         return allowed
+
+    @staticmethod
+    def refuse(ctx: Context, findings: list[Finding], decisions: dict[int, str] | None = None) -> None:
+        """Say why `resolve` stopped the sale. An answer that is missing or too short is asked for again; a complete one
+        that only lacks the right is refused like every other right (his password, or an approval), and the reason is
+        never asked for a second time (testers, 23/12/2026: a circle with no end)."""
+        said = {n: ((decisions or {}).get(n) or "").strip() for n in range(len(findings))}
+        details = {"findings": [f.as_dict() for f in findings]}
+        asked = [(n, *GOING_ON[f.requires]) for n, f in enumerate(findings) if f.requires in GOING_ON]
+        short = max((letters for n, _, letters in asked if 0 < len(said[n]) < letters), default=0)
+        if short:
+            raise Conflict(msg("sale.safety_reason_short", n=short), code="safety_unresolved", details=details)
+        if all(f.requires != "forbid" and (f.requires != "confirm" or len(said[n]) >= 3)
+               and (f.requires != "acknowledge" or n in (decisions or {})) for n, f in enumerate(findings)) \
+                and all(said[n] for n, _, _ in asked):
+            for _, right, _ in asked:
+                try:
+                    ctx.require(right)
+                except Forbidden as e:
+                    e.details.update(details)          # what is passed over, for whoever approves it
+                    raise
+        raise Conflict(msg("sale.safety_pending"), code="safety_unresolved", details=details)
 
 
 # --------------------------------------------------------------------------

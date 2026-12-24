@@ -22,6 +22,7 @@ from ..catalog import repack
 from ..core import audit
 from ..core.accounts import iso, utcnow
 from ..core.errors import NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..core.clock import local_date_of, local_day_bounds, local_today
@@ -145,7 +146,7 @@ class Procurement:
             periods.setdefault(r["item_id"], []).append(r)
         stock = {r["item_id"]: (int(r["q"]), int(r["x"])) for r in self.db.all(
             "SELECT sb.item_id, coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-            " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+            f" {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
             " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + NOT_COVER + " GROUP BY sb.item_id",
             (self.today.isoformat(), o, b))}
         on_order = {r["item_id"]: int(r["q"]) for r in self.db.all(
@@ -204,7 +205,7 @@ class Procurement:
         """(units that can still be sold, units past their date). Expired stock is not cover: thirty expired
         units and nothing else used to hide the item from the order list (#324 S38)."""
         r = self.db.one("SELECT coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-                        " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+                        f" {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
                         " ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=?"
                         + NOT_COVER, (self.today.isoformat(), ctx.org_id, ctx.branch_id, item_id))
         return int(r["q"]) - int(r["x"]), int(r["x"])
@@ -240,7 +241,7 @@ class Procurement:
             ph = ",".join("?" * len(ids))
             for r in self.db.all(
                     "SELECT sb.item_id, coalesce(sum(sb.qty),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-                    " b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+                    f" {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
                     f" ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id IN ({ph})"
                     + NOT_COVER + " GROUP BY sb.item_id", (self.today.isoformat(), ctx.org_id, ctx.branch_id, *ids)):
                 out[r["item_id"]] = (int(r["q"]) - int(r["x"]), int(r["x"]))

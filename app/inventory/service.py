@@ -10,9 +10,11 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
+from . import layers
 
 COST_Q = Decimal("0.000001")
 
@@ -152,6 +154,18 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
                        details={"item_id": item_id, "available": current_batch,
                                 "requested": -qty_delta})
     item_qty_before = _item_qty(db, ctx.org_id, branch_id, item_id)
+    # the cost of the box that left (owner 23/12/2026, ADR-032): `kept` is None unless the owner opened the switch, and
+    # then nothing below differs from the moving average; the hospital's lots have their own cost and stay out of it
+    chosen = layers.setting(db, ctx.org_id)
+    per_lot, kept = layers.state_of(chosen), None
+    if per_lot != layers.OFF and not _hospital_lot(db, ctx.org_id, batch_id):
+        if per_lot == layers.ON and not chosen.get("begun"):
+            layers.begin(db, ctx.org_id, lambda branch, item, mean: _update_avg_cost(
+                db, ctx.org_id, branch, item, 0, 0, mean, exact=True))
+        kept = layers.prepare(db, ctx.org_id, branch_id, item_id, batch_id, qty=qty_delta, kind=movement_type,
+                              ref_type=ref_type, ref_id=ref_id, line=ref_line_id, cost=unit_cost)
+        if per_lot == layers.ON and movement_type in ("damage", "adjustment", "supplier_return") and ref_type != layers.PACK_FIX:
+            unit_cost = kept.unit_cost()           # callers pass the average; what each layer gave is in cost_takes
 
     mid = new_id()
     cost_str = str(unit_cost.quantize(COST_Q, ROUND_HALF_UP)) if unit_cost is not None else None
@@ -171,6 +185,13 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
     if _ever_used_column(db):
         db.execute("UPDATE items SET ever_used=1 WHERE id=? AND org_id=? AND ever_used=0", (item_id, ctx.org_id))
 
+    if kept:
+        kept.save(mid)
+        if per_lot == layers.ON:                   # the shelf's cost is what its boxes cost, each its own
+            mean = layers.mean(db, ctx.org_id, branch_id, item_id)
+            if mean is not None:
+                _update_avg_cost(db, ctx.org_id, branch_id, item_id, 0, 0, mean, exact=True)
+            return mid
     # Every addition of a known cost reweighs the shelf cost, and a customer return or a void is one of them
     # (owner 05/12/2026, 18:32: «المرتجع والإلغاء يعيدوا حساب تكلفة الرف بنفس طريقة المتوسط اللي بتتحسب بيها في
     # الشراء»). A unit that left the shelf at 10.00 comes back at 10.00, not at the average it never cost: four
@@ -186,17 +207,28 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
 def rescale_avg_cost(db: Database, org_id: str, item_id: str, old_pack: int, new_pack: int) -> None:
     """U3-1 pack-size correction: the average cost per base unit × old / new in every branch, so a box keeps its
     cost. Inside the caller's transaction."""
+    per_lot = layers.on(db, org_id)
     for r in db.all("SELECT branch_id FROM item_costs WHERE org_id=? AND item_id=?", (org_id, item_id)):
+        mean = layers.mean(db, org_id, r["branch_id"], item_id) if per_lot else None
+        if mean is not None:                       # its layers are in the new units already, and the average is theirs
+            _update_avg_cost(db, org_id, r["branch_id"], item_id, 0, 0, mean, exact=True)
+            continue
         _update_avg_cost(db, org_id, r["branch_id"], item_id, 0, 0, Decimal(0), scale=(old_pack, new_pack))
 
 
 def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
-                     qty_before: int, delta: int, unit_cost: Decimal, scale: tuple[int, int] | None = None) -> None:
+                     qty_before: int, delta: int, unit_cost: Decimal, scale: tuple[int, int] | None = None,
+                     exact: bool = False) -> None:
+    """exact: `unit_cost` is the new average itself (the mean of the shelf's own layers, ADR-032)."""
     r = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                (org_id, branch_id, item_id))
     old = Decimal(r["avg_cost"]) if r else None
     qty_after = qty_before + delta
-    if scale is not None:
+    if exact:
+        new = unit_cost
+        if old is not None and old == new.quantize(COST_Q, ROUND_HALF_UP):
+            return                                       # most sales leave the mean where it was: nothing to write
+    elif scale is not None:
         if old is None:
             return
         new = old * scale[0] / scale[1]
@@ -230,7 +262,7 @@ def stock_for_item(db: Database, ctx: Context, item_id: str, branch_id: str | No
     args: tuple = ()
     if sellable_only:
         from ..sales.service import local_today
-        only = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)")
+        only = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR " + LAST_DAY + ">=?)")
         args = (local_today().isoformat(),)
     rows = db.all(
         "SELECT sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.expiry_precision"

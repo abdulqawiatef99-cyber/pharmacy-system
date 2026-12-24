@@ -1,11 +1,14 @@
 """U3-1 «فحص بيانات الأصناف»: item data health report (owner / manager). Read only.
 
 Each row is one item with one problem: what is wrong, in plain Arabic, and what the program thinks the right value
-might be. Nothing is changed here: the screen's «صحّح» button opens the item card, and the person decides.
+might be. Nothing is changed here: a ready correction waits for a press (app/catalog/item_fixes.py, which finds the names, the
+strengths and the prices too), «صحّح» opens the item card, and the person decides.
 
-Checks (worst first):
+Checks (the most sold item first; worst first where they sold the same):
 - pack_vs_name: the count written in the name (e.g. «21TAB») does not fit the pack size. Real case: RANXAPIN 10MG
   21TAB with a pack of 6 strips; 21 tablets cannot be 6 equal strips, the real box is 3 strips of 7.
+- sold_in_parts: the card says «box of 1» and the old program sold it by the strip or the sachet (estock_parts), most
+  often sold first. The order counts each of them as a box, and the program cannot sell one, until its pack is corrected.
 - unit_price_split: the box price does not divide by the units in it, so units sold one by one add up to a different
   total than the box (strip price × strips ≠ box price).
 - no_public_price: public price 0 or missing (not a service) — the person's own «بدون سعر» tick too, marked
@@ -14,7 +17,7 @@ Checks (worst first):
   tablet was never written, so every quantity and price on it is read in the wrong unit.
 - price_vs_purchase: public price far (> 25%) from the public price on the last approved purchase invoice.
 - cost_above_public: average cost of a box above its public price (only for someone who may see costs).
-- duplicate_name: two or more active items with the same normalized name.
+- duplicate_name: two or more active items with the same normalized name, however it is spaced or its units spelled.
 - barcode_is_other_code: an item's barcode is another item's internal code (a scan may pick the wrong item).
 - stock_no_expiry: stock on hand with no expiry date (not a service).
 - negative_stock: the balance is below zero.
@@ -26,8 +29,11 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 
-from ..catalog.normalize import parse_name
+from ..catalog import item_fixes
+from ..catalog.normalize import pack_question, parse_name
 from ..core.permissions import Context
+from ..dataimport.estock_parts import sold_in_parts
+from ..dataimport.migration_review import WHOLE_PACK
 from ..db import Database
 
 ORDER = {"bad": 0, "warn": 1}
@@ -91,7 +97,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     org = ctx.org_id
     costs = ctx.can("costs.read")
     items = db.all(
-        "SELECT i.id, i.code, i.name_en, i.name_ar, i.name_norm, i.pack_size, i.base_unit_name, i.public_price,"
+        "SELECT i.id, i.code, i.name_en, i.name_ar, i.name_norm, i.dosage_form, i.pack_size, i.base_unit_name, i.public_price,"
         " i.is_service, coalesce(i.no_price,0) no_price, coalesce(sb.q,0) stock, coalesce(sb.no_exp,0) no_exp"
         " FROM items i LEFT JOIN (SELECT s.item_id, sum(s.qty) q,"
         "   sum(CASE WHEN s.qty>0 AND (s.batch_key='' OR b.expiry_date IS NULL) THEN s.qty ELSE 0 END) no_exp"
@@ -111,18 +117,26 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=?", (org, ctx.branch_id))}
     dup_names: dict[str, list] = {}
     for it in items:
-        dup_names.setdefault(it["name_norm"], []).append(it)
+        dup_names.setdefault(item_fixes.one_name(it["name_en"] or it["name_ar"] or ""), []).append(it)
     codes = {r["code"]: r["id"] for r in items if r["code"]}
     by_id = {r["id"]: r for r in items}
     bc_rows = db.all("SELECT barcode, item_id FROM item_barcodes WHERE org_id=?", (org,))
     out: list[dict] = []
     credit: dict[str, int] | None = None              # review g8: one grouped query, only once a pack problem shows
+    parts = sold_in_parts(db, ctx, {i["id"] for i in items if (i["pack_size"] or 1) <= 1 and not i["is_service"]} - {
+        r["entity_id"] for r in db.all("SELECT entity_id FROM audit_log WHERE org_id=? AND action=?", (org, WHOLE_PACK))})
     for it in items:
         ps, pub, svc = max(1, it["pack_size"] or 1), it["public_price"], bool(it["is_service"])
-        pk = pack_problem(it["name_en"] or it["name_ar"] or "", ps, it["base_unit_name"])
+        pk, part = pack_problem(it["name_en"] or it["name_ar"] or "", ps, it["base_unit_name"]), parts.get(it["id"])
+        if credit is None and (part or pk and not svc):
+            credit = open_credit_by_item(db, ctx)
+        if part:
+            out.append(_row(it, "sold_in_parts", "bad", f"الكارت بيقول العلبة 1، واتباع {part['times']} مرة في إي ستوك بـ"
+                            f" {_egp(part['price'])} والعلبة بـ {_egp(part['box'])}: غالبًا جزء من {part['part']}."
+                            " عدّ اللي جوه العلبة وصحّح العبوة", suggest=[part["part"]], pack_size=ps, times=part["times"],
+                            ask=pack_question(it["dosage_form"], it["name_en"], it["name_ar"]) or "strips",
+                            open_credit=credit.get(it["id"], 0)))
         if pk and not svc:
-            if credit is None:
-                credit = open_credit_by_item(db, ctx)
             out.append(_row(it, "pack_vs_name", "bad", pk["text"], suggest=pk["suggest"], pack_size=ps,
                             open_credit=credit.get(it["id"], 0)))
         if not svc and ps > 1 and pub and pub % ps:
@@ -164,8 +178,10 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             it = by_id.get(b["item_id"])
             if it:
                 out.append(_row(it, "barcode_is_other_code", "warn",
-                                f"الباركود {b['barcode']} هو نفسه كود صنف تاني — المسح ممكن يجيب الصنف الغلط"))
-    out.sort(key=lambda r: (ORDER[r["status"]], r["key"], r["name"]))
+                                f"الباركود {b['barcode']} هو نفسه كود صنف تاني — المسح ممكن يجيب الصنف الغلط", barcode=b["barcode"]))
+    out.sort(key=lambda r: (ORDER[r["status"]], r["key"], -r.get("times", 0), r["name"]))
+    # the ready corrections, what they find beside the checks above, and the most sold item first (owner 23/12/2026)
+    out, spaced, left = item_fixes.whole(db, ctx, out, by_id)
     counts: dict[str, int] = {}
     for r in out:
         counts[r["key"]] = counts.get(r["key"], 0) + 1
@@ -177,7 +193,7 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
     if limit is not None:
         out = out[:limit]
     return {"rows": out, "counts": counts, "total": total, "matching": shown, "items_checked": len(items),
-            "costs": costs,
+            "costs": costs, "spaces": spaced, "fixed": item_fixes._fix_rows(db, ctx), "left": left[:200],
             "no_price_by_choice": sum(1 for it in items if it["no_price"] and not it["public_price"]
                                       and not it["is_service"])}
 

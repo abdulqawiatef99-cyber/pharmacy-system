@@ -23,6 +23,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from ..core import audit
 from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import service as inventory
@@ -82,7 +83,7 @@ def stock(db: Database, ctx: Context) -> dict:
     today = local_today().isoformat()
     rows = []
     for r in db.all(
-            "SELECT sb.item_id, sb.qty, b.id batch_id, b.batch_no, b.expiry_date, b.public_price,"
+            "SELECT sb.item_id, sb.qty, b.id batch_id, b.batch_no, b.expiry_date, b.public_price, " + LAST_DAY + " last_day,"
             " i.code, coalesce(i.name_en, i.name_ar) name, i.pack_size, i.public_price item_price,"
             " (SELECT m.unit_cost FROM stock_movements m WHERE m.org_id=sb.org_id AND m.batch_id=b.id"
             "  AND m.qty_delta>0 AND m.unit_cost IS NOT NULL ORDER BY m.rowid DESC LIMIT 1) unit_cost"
@@ -93,7 +94,7 @@ def stock(db: Database, ctx: Context) -> dict:
         cost = Decimal(r["unit_cost"]) * r["qty"] * 100 if r["unit_cost"] is not None else None
         rows.append({"item_id": r["item_id"], "code": r["code"], "name": r["name"], "qty": r["qty"],
                      "pack_size": r["pack_size"], "batch_no": r["batch_no"], "expiry_date": r["expiry_date"],
-                     "expired": bool(r["expiry_date"] and r["expiry_date"] < today),
+                     "expired": bool(r["last_day"] and r["last_day"] < today),
                      "pack_price": r["public_price"] if r["public_price"] is not None else r["item_price"],
                      "_cost": cost})
     rows.sort(key=lambda x: (-(x["_cost"] or 0), x["name"] or ""))

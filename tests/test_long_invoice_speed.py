@@ -262,7 +262,12 @@ const { chromium } = require('playwright');
   }, look);
   await p.setViewportSize({ width: 1600, height: 900 });
   const open = async () => { await p.goto(base + '/#/pos'); await p.reload(); await p.waitForSelector('#posCart tbody tr:nth-child(12)'); };
-  const table = () => p.evaluate(() => document.querySelector('#posCart').innerHTML.replace(/\s+/g, ' '));
+  // which line he is on belongs to this visit, not to the invoice: the line just scanned is the chosen one (chosen() below reads it)
+  const table = () => p.evaluate(() => {
+    const cart = document.querySelector('#posCart').cloneNode(true);
+    cart.querySelectorAll('tbody tr').forEach((tr) => { tr.classList.remove('sel', 'in-strip'); if (!tr.className) tr.removeAttribute('class'); });
+    return cart.innerHTML.replace(/\s+/g, ' ');
+  });
   const row = (n) => p.locator('#posCart tbody tr', { hasText: `PROBE ITEM ${n}` });
   // every row on the page is marked, and a row that is drawn again comes without the mark
   const step = async (name, act) => {
@@ -275,7 +280,7 @@ const { chromium } = require('playwright');
   };
   // the same table drawn whole, from nothing, says the same
   const whole = async (name) => { const now = await table(); await open(); out.steps[name].whole = now === await table(); };
-  const chosen = () => p.evaluate(() => [...document.querySelectorAll('#posCart tbody tr')].flatMap((tr, i) => tr.classList.contains('sel') ? [i] : []));
+  const chosen = () => p.evaluate(() => [...document.querySelectorAll('#posCart tbody tr.sel')].map((tr) => tr.querySelector('.name-line b').innerText));
   await open();
   await step('scan', async () => { await p.fill('#posQ', code); await p.press('#posQ', 'Enter'); });
   out.view = await p.evaluate(() => { const r = document.querySelector('#posCart tr.just-added').getBoundingClientRect(),
@@ -292,14 +297,16 @@ const { chromium } = require('playwright');
   out.refused = await row('007').locator('[data-damt]').inputValue();
   await step('removed', () => row('002').locator('[data-rm]').click());
   await whole('removed');
-  // the chosen place stays chosen, and alone, when another line leaves the invoice (its last box taken off)
+  // the chosen line stays chosen, and alone, when another line leaves the invoice (its last box taken off). The place used to
+  // stay, so the mark went to the next item, and Delete took that one out (23/12/2026)
   await p.locator('#posQ').focus(); await p.keyboard.press('ArrowUp'); await p.keyboard.press('ArrowUp');
   out.chosen = await chosen();
   await step('last box', () => row('003').locator('[data-minus]').click());
   out.chosenAfter = await chosen();
   // the pane stays where he left it when a line out of sight changes
   await p.keyboard.press('Escape');
-  await p.evaluate(() => { document.querySelector('#posCart .invoice-lines').scrollTop = 300; });
+  await p.setViewportSize({ width: 1600, height: 660 });      // the rows are one text line each now: a lower window, so that there is something to scroll
+  out.put = await p.evaluate(() => { const pane = document.querySelector('#posCart .invoice-lines'); pane.scrollTop = 20; return pane.scrollTop; });
   await step('out of sight', () => p.evaluate(() => document.querySelector('#posCart tbody tr [data-plus]').click()));
   out.place = await p.evaluate(() => document.querySelector('#posCart .invoice-lines').scrollTop);
   // a discount on the whole invoice is shared over all of its lines
@@ -332,8 +339,8 @@ class TestOnlyTheChangedLinesAreDrawn(LongInvoiceCase):
         self.assertGreaterEqual(steps["refused"]["status"], 400)
         self.assertEqual((steps["refused"]["made"], out["refused"]), (["007"], ""))
         self.assertEqual(steps["removed"], {**ok, "made": [], "whole": True})
-        self.assertEqual((out["chosen"], out["chosenAfter"]), ([11], [11]))
-        self.assertEqual(out["place"], 300)
+        self.assertEqual((len(out["chosen"]), out["chosenAfter"]), (1, out["chosen"]))
+        self.assertEqual((out["put"], out["place"]), (20, 20))
         self.assertEqual((len(steps["shared"]["made"]), steps["shared"]["whole"]), (12, True))
 
     def test_a_change_draws_its_own_lines_only(self):

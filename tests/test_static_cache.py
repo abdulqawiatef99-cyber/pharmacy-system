@@ -55,3 +55,11 @@ class TestStaticCache(APICase):
         sw = (self.web / "sw.js").read_text(encoding="utf-8")
         self.assertIn("ignoreSearch: true", sw)
         self.assertIn("c.put(url.pathname, copy)", sw)
+
+
+class TestTheScreensOwnPolicy(APICase):
+    def test_no_screen_writes_a_style_attribute(self):
+        """The policy the pages are served with (style-src 'self') drops it in silence: a class says it instead."""
+        for name in ("app.js", "scan.js", "phone.js", "phone.html", "index.html"):
+            text = (api.WEB_DIR / name).read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"<[a-z][^<>]{0,300}? style=[\"'][^\"']*", text), [], name)

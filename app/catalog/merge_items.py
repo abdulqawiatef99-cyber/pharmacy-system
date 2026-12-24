@@ -45,7 +45,7 @@ def set_on(db: Database, ctx: Context, body) -> dict:
 
 # ------------------------------------------------------------------ the card that stayed, wherever the other is asked for
 def _table(db: Database) -> bool:
-    """0090 applied? A database is upgraded while the program runs, and the old program's move writes one that is older."""
+    """0091 applied? A database is upgraded while the program runs, and the old program's move writes one that is older."""
     return db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_merges'") is not None
 
 

@@ -14,6 +14,7 @@ from openpyxl import load_workbook
 from app.catalog import service as cat
 from app.core.clock import local_day_bounds, local_today
 from app.reports import hikma_claim as hk
+from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
@@ -41,6 +42,7 @@ const { readFileSync } = require('fs');
       const [d] = await Promise.all([p.waitForEvent('download'), p.locator(id).click()]);
       files[name] = [d.suggestedFilename(), readFileSync(await d.path()).toString('base64')];
     }
+    files.screen = ['', Buffer.from(await p.evaluate(() => JSON.stringify([...document.querySelectorAll('#hkOut tbody tr')].map((r) => [...r.cells].slice(0, 2).map((c) => c.innerText.trim()))))).toString('base64')];
     out.push(files);
   }
   console.log(JSON.stringify(out));
@@ -49,8 +51,8 @@ const { readFileSync } = require('fs');
 """
 
 
-def line(item, qty, value, cost):
-    return {"item_id": item, "name": f"Synthetic {item}", "code": None, "qty": qty, "value": value, "cost": cost,
+def line(item, qty, value, cost, gross=None):
+    return {"item_id": item, "name": f"Synthetic {item}", "code": None, "qty": qty, "value": value, "gross": value if gross is None else gross, "cost": cost,
             "margin": value - cost, "margin_bp": 2500, "no_cost": item == "D", "below_cost": False}
 
 
@@ -97,13 +99,16 @@ class TestTheHospitalsCopy(APICase):
         return [r for r in rows if r][2:]                                 # under the title and the period
 
     def test_no_word_of_how_a_figure_was_reached_and_the_lines_add_up(self):
-        credit = claim(hospital=part([], 0), previous_returns={"rows": [{}], "value": 200000, "cost": 180000, "due": 190000},
+        sold_at_less = {x: dict(claim()["boxes"][x], discounted=True) for x in "AB"}
+        credit = claim(pharmacy=part([line("A", 21, 91665, 71680, 101850), line("B", 2, 5868, 4000, 5934)], 91732),
+                       boxes={**claim()["boxes"], **sold_at_less},
+                       hospital=part([], 0), previous_returns={"rows": [{}], "value": 200000, "cost": 180000, "due": 190000},
                        counter_store=None, due=91732 - 190000, net=91732 - 1190000, total=91732 - 190000)
         full, back = self.files(claim(), credit)
         for f in (full, back):
             self.assertEqual(NEVER.findall(self.words(*f["hospital"])), [])
             self.assertTrue(NEVER.findall(self.words(*f["internal"])))     # the same look finds them where they belong
-            self.assertNotIn("openpyxl", self.words(*f["hospital"]))
+            self.assertNotIn("creator", zipfile.ZipFile(io.BytesIO(f["hospital"][1])).read("docProps/core.xml").decode())    # no author
         name, data = full["hospital"]
         self.assertEqual(name, "مطالبة مستشفى نور الحكمة – فرع شبين 01-12-2026 - 31-12-2026.xlsx")
         self.assertEqual([c.value for c in load_workbook(io.BytesIO(data))["الملخص"]["A"][:2]],
@@ -124,6 +129,16 @@ class TestTheHospitalsCopy(APICase):
         for ws in load_workbook(io.BytesIO(data)):                        # a price does not touch the quantity beside it
             self.assertEqual([c.coordinate for r in ws.iter_rows() for c in r
                               if isinstance(c.value, (int, float)) and not c.alignment.indent], [])
+        # the pharmacy's own file and the screen say a quantity the same way (they said 21)
+        self.assertEqual([r[:2] for r in self.table(full["internal"][1], "مخزن الصيدلية")[1:3]], [["Synthetic A", "7 علبة"], ["Synthetic B", "2 شريط"]])
+        shown = json.loads(full["screen"][1])
+        for name, qty in (("Synthetic A", "7 علبة"), ("Synthetic B", "2 شريط"), ("Synthetic C", "2 أمبول")):
+            self.assertIn([name, qty], [[n.split("\n")[0], q] for n, q in shown])
+        # an item sold at a discount: seven boxes at 145.50 are not 916.65 until the discount stands between them. Two strips of 29.67 sold
+        # 0.66 less say 0.66, as recorded, and not the 0.65 that two thirds of 89.00 would leave (Codex on 962)
+        self.assertEqual(self.table(back["hospital"][1], "أدوية من الصيدلية"), [
+            ["الصنف", "الكمية", "سعر العلبة", "خصم الصنف", "الإجمالي"], ["Synthetic A", "7 علبة", 145.5, -101.85, 916.65],
+            ["Synthetic B", "2 شريط", 89, -0.66, 58.68], ["الإجمالي", 975.33]])
         # a claim that ends in the hospital's favour is its credit, as the screen says it, never a minus to pay
         self.assertEqual(self.table(back["hospital"][1], "الملخص")[-1], ["رصيد لصالح المستشفى", 982.68])
 
@@ -153,3 +168,33 @@ class TestTheBoxesOfTheCopy(WiringCase):
         sales.append(self.sell(box, payments=[{"method": "credit", "amount": 9000}], customer=cust, units=3))
         inside()
         self.assertEqual((read()["boxes"][box]["pack_size"], read()["boxes"][box]["price"]), (3, None))
+        self.assertFalse(read()["boxes"][box]["discounted"])
+        with self.db.transaction():
+            self.db.execute("UPDATE sale_lines SET invoice_share=100 WHERE sale_id=?", (sales[0]["id"],))
+        self.assertTrue(read()["boxes"][box]["discounted"])
+
+    def test_a_discount_is_the_one_its_invoices_recorded(self):
+        """Codex on 962: the copy worked the discount out again from the box's price, and the loose strips are priced invoice by invoice: two of a box of three at 10.00 are 6.66 on
+        each of two invoices, and four together would be 13.33. What was recorded is 0.66 and 0.66; and when a strip comes back, what is left of it."""
+        end = local_today().replace(day=1) - timedelta(days=1)
+        cust = self.call("POST", "/api/customers", 201, json={"name": "Synthetic hospital", "credit_limit": 10_000_000})["id"]
+        hk.save_settings(self.db, self.ctx, "shibin", cust)
+        box = cat.create_item(self.db, self.ctx, {"name_en": "Synthetic at ten", "pack_size": 3, "base_unit_name": "شريط", "public_price": 1000})
+        self.stock(box, 60, "2")
+        s, day, sold = Sales(self.db), local_day_bounds(end)[0], []
+        for _ in range(2):
+            sid = s.create(self.ctx, cust)
+            d = s.add_line(self.ctx, sid, box, units=2)
+            d = s.update_line(self.ctx, sid, d["lines"][0]["id"], discount_amount=66)
+            sold.append(s.complete(self.ctx, sid, payments=[{"method": "credit", "amount": d["total"]}]))
+
+        def line():
+            with self.db.transaction():
+                self.db.execute("UPDATE sales SET completed_at=? WHERE customer_id=?", (day, cust))
+                self.db.execute("UPDATE sale_returns SET created_at=?", (day,))
+            r = self.call("GET", f"/api/reports/hikma-claim?branch=shibin&from={end.replace(day=1)}&to={end}")
+            self.assertTrue(r["boxes"][box]["discounted"])
+            return [r["pharmacy"]["lines"][0][k] for k in ("qty", "value", "gross")]
+        self.assertEqual(line(), [4, 1200, 1332])
+        s.return_items(self.ctx, sold[0]["id"], {sold[0]["lines"][0]["id"]: 1}, refund_method="credit", reason="مرتجع")
+        self.assertEqual(line(), [3, 900, 999])

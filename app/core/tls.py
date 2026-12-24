@@ -353,6 +353,22 @@ class MobileHttps:
             self.error = self._listener.error or msg("net.tls_listener_failed", port=self.port)
         return self.active
 
+    def follow(self, data_dir, hosts) -> bool:
+        """The router gave the PC another address while the program runs: a certificate for it, from the same authority,
+        for the connections that begin from now on. Nothing is started again and no phone has to trust anything new.
+        True when a certificate was made."""
+        if not self.active or self.material is None or self._listener is None:
+            return False
+        if all(h in self.material.hosts for h in normalise_hosts(hosts) if _permitted_host(h)):
+            return False
+        try:
+            self.material = prepare(data_dir, hosts)
+            self._listener.server.config.ssl.load_cert_chain(str(self.material.cert), str(self.material.key))
+        except (TlsError, OSError, ValueError) as e:      # what runs stays as it is, and the reason is in the log
+            LOG.error("tls: the new address has no certificate yet: %s", e)
+            return False
+        return True
+
     def stop(self) -> None:
         if self._listener is not None:
             self._listener.stop()

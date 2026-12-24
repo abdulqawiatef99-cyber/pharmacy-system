@@ -15,6 +15,7 @@ import re
 import sqlite3
 import time
 from fractions import Fraction
+from functools import lru_cache
 from datetime import date
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
@@ -26,6 +27,7 @@ from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
 from ..core.clock import paper_day_sql
 from ..core.errors import Conflict, DomainError, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import day_read, msg
 from ..core.numbers import MAX_SAFE, whole_number
 from ..core.permissions import Context
@@ -41,6 +43,12 @@ EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount
 EDITABLE_HEADER_FIELDS = {"supplier_id", "invoice_no", "invoice_date", "declared_total",
                           "extra_discount", "extra_tax", "notes", "pay_source", "pay_amount", "pay_ref"}
 PAY_CREDIT = "credit"          # on the supplier's account (آجل)
+
+
+@lru_cache(maxsize=4096)
+def _daily_rate(daily: float) -> Fraction:
+    """What sells in a day, exactly: 13/90, not 0.14444…"""
+    return Fraction(daily).limit_denominator(1_000_000)
 
 
 _KEY_MAP = {"discount_pct": "discount_bp"}
@@ -84,11 +92,11 @@ LIST_ORDERS = {
 # What the balance beside a purchase line means: the pharmacy's own units that can be sold (not the Hikma
 # hospital store's lots, 0039, and not the expired ones, review M-009), and the expired units apart, exactly as the
 # item card reads them (app/catalog/card.py). Expects the item aliased `i`; two parameters each: today, branch.
-SELLABLE_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0)"
+SELLABLE_STOCK_SQL = (f"(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR {LAST_DAY}>=? THEN sb.qty ELSE 0 END),0)"
                       " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                       " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
                       " AND coalesce(b.owner,'pharmacy')='pharmacy')")
-EXPIRED_STOCK_SQL = ("(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END),0)"
+EXPIRED_STOCK_SQL = (f"(SELECT coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END),0)"
                      " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                      " AND b.org_id=sb.org_id WHERE sb.org_id=i.org_id AND sb.branch_id=? AND sb.item_id=i.id"
                      " AND coalesce(b.owner,'pharmacy')='pharmacy')")
@@ -450,16 +458,18 @@ class Purchasing:
             (inv_id, ctx.org_id))]
         return dict(r), lines
 
+    @staticmethod
+    def _item_ids(lines: list[dict]) -> str:
+        """The items of these lines, each once, as the list that `json_each` reads."""
+        return json.dumps(sorted({l["item_id"] for l in lines if l["item_id"]}))
+
     def issues(self, ctx: Context, inv: dict, lines: list[dict]) -> list[validation.Issue]:
         from ..sales.service import local_today
-        item_ids = {l["item_id"] for l in lines if l["item_id"]}
-        items = {}
-        for iid in item_ids:
-            it = self.db.one("SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service,"
-                             " vat_bp FROM items WHERE id=? AND org_id=?",
-                             (iid, ctx.org_id))
-            if it:
-                items[iid] = dict(it)
+        # one question for all the lines, not one for each: an open invoice is read at every change
+        # (`+org_id`: by the items' own ids; the index of the pharmacy would walk its whole list of items)
+        items = {r["id"]: dict(r) for r in self.db.all(
+            "SELECT id, public_price, is_drug, pack_size, coalesce(is_service,0) is_service, vat_bp FROM items"
+            " WHERE +org_id=? AND id IN (SELECT value FROM json_each(?))", (ctx.org_id, self._item_ids(lines)))}
         dup_no = bool(inv["supplier_id"] and inv["invoice_no"]
                       and self._dup_invoice(ctx, inv["supplier_id"], inv["invoice_no"], exclude_id=inv["id"]))
         dup_content = bool(inv["content_hash"] and self.db.one(
@@ -517,7 +527,7 @@ class Purchasing:
         shelf = {}
         for k in range(0, len(ids), p.BATCH):
             chunk = ids[k:k + p.BATCH]
-            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE org_id=? AND id IN (%s)"
+            for r in self.db.all("SELECT id, pack_size, is_service FROM items WHERE +org_id=? AND id IN (%s)"
                                  % ",".join("?" * len(chunk)), (ctx.org_id, *chunk)):
                 items[r["id"]] = r
         live = [i for i in ids if i in items and not items[i]["is_service"]]
@@ -535,8 +545,7 @@ class Purchasing:
             for l in sorted(group, key=lambda x: (x["expiry_date"], x.get("line_no") or 0)):
                 days = (date.fromisoformat(l["expiry_date"]) - today).days
                 qty = (l["qty"] + (l["bonus_qty"] or 0)) * it["pack_size"]
-                rate = Fraction(daily).limit_denominator(1_000_000)          # 13/90, not 0.14444…
-                cap = rate * max(0, days - self.NEAR_DAYS)
+                cap = _daily_rate(daily) * max(0, days - self.NEAR_DAYS)
                 will = max(0, int(cap + Fraction(1, 2)) - ahead)             # half up
                 ahead += qty
                 if will >= qty:
@@ -614,24 +623,20 @@ class Purchasing:
             # A draft saved by a previous version may still have its old cached calculation.
             inv["computed_total"] = validation.computed_total(inv, lines)
         issues = self.issues(ctx, inv, lines)
-        items = {}
+        from ..sales.service import local_today
+        today = local_today().isoformat()
+        items = {r["id"]: dict(r) for r in self.db.all(          # one question for all the lines, as in `issues`
+            "SELECT id, name_en, name_ar, strength, dosage_form, pack_size, code,"
+            " pack_unit_name, base_unit_name, public_price, vat_bp,"
+            " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
+            " FROM items i WHERE +org_id=? AND id IN (SELECT value FROM json_each(?))",
+            (today, inv["branch_id"], today, inv["branch_id"], ctx.org_id, self._item_ids(lines)))}
         for l in lines:
             l["field_sources"] = json.loads(l["field_sources"])
             l["field_confidence"] = json.loads(l["field_confidence"])
             if l["item_id"]:
-                iid = l["item_id"]
-                if iid not in items:
-                    from ..sales.service import local_today
-                    today = local_today().isoformat()
-                    it = self.db.one(
-                        "SELECT name_en, name_ar, strength, dosage_form, pack_size, code,"
-                        " pack_unit_name, base_unit_name, public_price, vat_bp,"
-                        " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
-                        " FROM items i WHERE id=? AND org_id=?",
-                        (today, inv["branch_id"], today, inv["branch_id"], iid, ctx.org_id))
-                    items[iid] = dict(it) if it else None
-                item = items[iid]
-                l["item"] = {k: v for k, v in item.items() if k not in ("stock_qty", "expired_qty")} if item else None
+                item = items.get(l["item_id"])
+                l["item"] = {k: v for k, v in item.items() if k not in ("id", "stock_qty", "expired_qty")} if item else None
                 if item and ctx.can("inventory.read"):
                     # the balance beside the line is what the pharmacy can sell (review M-009: the pharmacy's own
                     # lots, not expired ones) and never the Hikma hospital store's (0039) - the same figure the item
@@ -2071,7 +2076,8 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
     receipt first, the way the shelf empties; `took` = those returns as (units, piasters credited for them,
     tax included). A return made from an invoice
     (part 3 item 6b) names its purchase line and is taken from that receipt first; a return by item and lot is
-    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396). If requested, record
+    taken from that supplier's receipts of the lot, oldest first (Codex P1 x2 on #396); one that says its goods came
+    with no invoice (`no_invoice`) is taken from what no invoice brought. If requested, record
     excess credit from legacy returns that exhausted a known supplier's receipts before taking all their units.
 
     The sales part is Codex audit 10/12/2026 P1: a receipt whose units were all sold still counted as fully
@@ -2085,7 +2091,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
     for r in db.all(
             "SELECT m.rowid seq, m.id, m.qty_delta, m.movement_type, m.ref_type, m.ref_id, m.ref_line_id,"
             " pi.supplier_id bought_from, sr.supplier_id returned_to, sl.unit_value,"
-            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, pi.status invoice_status"
+            " coalesce(sl.tax_value, 0) tax_value, sl.purchase_line_id, sl.no_invoice, pi.status invoice_status"
             " FROM stock_movements m"
             " LEFT JOIN purchase_invoices pi ON m.ref_type='purchase_invoice' AND pi.id=m.ref_id AND pi.org_id=m.org_id"
             " LEFT JOIN supplier_returns sr ON m.movement_type='supplier_return' AND sr.id=m.ref_id AND sr.org_id=m.org_id"
@@ -2111,7 +2117,7 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             if p:
                 p["left"] = max(p["left"] + r["qty_delta"], 0)
                 p["on_shelf"] = max(p["on_shelf"] + r["qty_delta"], 0)
-        elif r["returned_to"]:
+        elif r["returned_to"] and not r["no_invoice"]:
             n, tax = -r["qty_delta"], r["tax_value"]
             named = by_line.get(r["purchase_line_id"])
             for p in ([named] if named else []) + receipts:
@@ -2132,6 +2138,11 @@ def lot_receipts(db: Database, ctx: Context, branch_id: str, item_id: str, batch
             # The oldest units on the shelf are the ones that go (Codex audit 10/12/2026 P1), so `left` answers
             # «what does this receipt still own on the shelf», which is the only quantity a supplier may take back.
             gone = -r["qty_delta"]
+            for p in shelf if r["no_invoice"] else ():        # a return of goods no invoice brought names those: the invoices keep theirs
+                if not (p["ref_id"] and p["line_id"]):
+                    take = min(gone, p["on_shelf"])
+                    p["on_shelf"] -= take
+                    gone -= take
             while gone > 0 and shelf:
                 p = shelf[0]
                 if p["on_shelf"] <= 0:

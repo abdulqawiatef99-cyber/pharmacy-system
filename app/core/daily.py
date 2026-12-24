@@ -10,12 +10,15 @@ from datetime import date, timedelta
 
 from ..db import Database
 from . import notify
+from .expiry_rules import LAST_DAY
+from .messages import day_read
 from .permissions import Context
 
 log = logging.getLogger("pharm.daily")
 
 # review b-stock 9: the expiry notices count only the pharmacy's own lots, not the hospital's
 PHARMACY_OWNED = " AND coalesce(b.owner,'pharmacy')='pharmacy'"
+SPIKES_APART = 3          # more items than this that sell faster than usual are one line of the bell
 
 
 def _state(db: Database, org_id: str) -> dict:
@@ -51,13 +54,15 @@ def run(db: Database, today: date | None = None) -> int:
         # a hospital-owned lot (E-Stock's store 2) is not the pharmacy's shelf: same owner test as the purchase
         # plan (review b-stock 4). A recalled lot still counts here: expired, it still has to come off the shelf.
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                         " WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<?" + PHARMACY_OWNED,
+                         f" WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<?" + PHARMACY_OWNED,
                          (o["id"], today.isoformat()))["c"]
         # batches entering the last 30 days: one notice for the ones that are new since last time
         soon = (today + timedelta(days=30)).isoformat()
         soon_ids = {r["batch_key"] for r in db.all(
             "SELECT DISTINCT sb.batch_key FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=?"
-            " AND sb.qty>0 AND b.expiry_date>=? AND b.expiry_date<=?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
+            f" AND sb.qty>0 AND {LAST_DAY} BETWEEN ? AND ?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
+        from ..procurement import expired_returns as er
+        asks, first = er.to_ask(db, o["id"], today) if expired and er.enabled(db, o["id"]) else (0, None)
         # selling much faster than usual: last 7 days vs the 8 weeks before
         lo7, _ = local_day_bounds(today - timedelta(days=7))
         lo63, _ = local_day_bounds(today - timedelta(days=63))
@@ -78,7 +83,8 @@ def run(db: Database, today: date | None = None) -> int:
             if expired and (expired != st.get("expired_count") or not last_exp
                             or date.fromisoformat(last_exp) <= today - timedelta(days=7)):
                 notify.emit(db, ctx, "expired_stock", "error", f"{expired} تشغيلة انتهت صلاحيتها وما زال لها رصيد",
-                            "البيع منها ممنوع تلقائيًا — ارفعها من الرف وسجّلها (مرتجع للمورد أو إعدام)", "report", "expiry")
+                            f"{asks} منها لم تُطلب من المورد بعد، وآخر يوم لأقربها {day_read(first)}" if asks
+                            else "البيع منها ممنوع تلقائيًا — ارفعها من الرف وسجّلها (مرتجع للمورد أو إعدام)", *(("screen", "expired-returns") if asks else ("report", "expiry")))
                 st["expired_at"] = today.isoformat()
                 sent += 1
             st["expired_count"] = expired
@@ -90,17 +96,34 @@ def run(db: Database, today: date | None = None) -> int:
             st["soon_ids"] = sorted(soon_ids)
             st.pop("soon_count", None)
             notified = st.get("spikes", {})
+            told = []
             for r in spikes:
                 last = notified.get(r["item_id"])
                 if last and date.fromisoformat(last) > today - timedelta(days=7):
                     continue
                 weekly = r["before"] / 8.0
                 days_left = r["stock"] / (r["recent"] / 7.0) if r["recent"] else None
-                notify.emit(db, ctx, "sales_spike", "warning", f"بيع {r['name_en'] or r['name_ar']} زاد كثيرًا عن المعتاد",
-                            f"آخر 7 أيام: {r['recent']} وحدة، والمعتاد نحو {weekly:.0f} في الأسبوع"
-                            + (f" · الرصيد يكفي نحو {days_left:.0f} يوم" if days_left is not None else ""), "item", r["item_id"])
+                told.append((r["item_id"], r["name_en"] or r["name_ar"], f"آخر 7 أيام: {r['recent']} وحدة، والمعتاد نحو {weekly:.0f} في الأسبوع"
+                             + (f" · الرصيد يكفي نحو {days_left:.0f} يوم" if days_left is not None else ""), days_left))
                 notified[r["item_id"]] = today.isoformat()
-                sent += 1
+            if len(told) > SPIKES_APART:
+                # one line for all of them: forty stood over a drawer that was short and a discount (the owner's day, 23/12/2026).
+                # The names are all in it, the one that runs out first on top; as many notices as they need, for each is told once a week
+                told.sort(key=lambda t: (t[3] is None, t[3] if t[3] is not None else 0, t[1] or ""))
+                pages = ["الأقرب للنفاد أولًا: "]
+                for _i, name, _t, days in told:
+                    one = f"{name}" + (f" ({days:.0f} يوم)" if days is not None else "")
+                    if len(pages[-1]) + len(one) + 2 > notify.BODY:
+                        pages.append("")
+                    pages[-1] += ("، " if pages[-1] and not pages[-1].endswith(": ") else "") + one
+                for n, page in reversed(list(enumerate(pages, 1))):                  # the first of them last, so that it stands on top
+                    notify.emit(db, ctx, "sales_spike", "warning", f"{len(told)} صنف زاد بيعهم كثيرًا عن المعتاد" + (f" ({n} من {len(pages)})" if len(pages) > 1 else ""),
+                                page, "report", "spikes")
+                    sent += 1
+            else:
+                for item_id, name, text, _days in told:
+                    notify.emit(db, ctx, "sales_spike", "warning", f"بيع {name} زاد كثيرًا عن المعتاد", text, "item", item_id)
+                    sent += 1
             st["spikes"] = {k: v for k, v in notified.items() if date.fromisoformat(v) > today - timedelta(days=30)}
             from ..finance import schedules
             sent += schedules.remind(db, ctx, today, st)

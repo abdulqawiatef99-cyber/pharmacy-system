@@ -383,7 +383,7 @@ class TestScreenWiring(unittest.TestCase):
         self.assertIn("[/^#\\/expired-zero$/, viewExpiredZero]", js)
         self.assertIn('"expired-zero": ["تصفير المنتهي جماعي", "inventory.expired_bulk_zero"]', js)
         self.assertIn("/^\\/api\\/stock\\/expired-bulk-zero$/", js)          # ONCE_PATHS: the same press = same key
-        body = js[js.index("async function viewExpiredZero()"):js.index("async function viewReports()")]
+        body = js[js.index("async function viewExpiredZero()"):js.index("async function viewReports(")]
         self.assertIn("confirmInline(go)", body)                             # a two-press confirmation
         self.assertIn("/api/stock/expired-bulk-zero/preview", body)
         # Codex on #819: a preview answered after the choice changed never arms the confirmation

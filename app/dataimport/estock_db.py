@@ -44,6 +44,7 @@ from ..core.errors import Conflict, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
+from ..purchasing.model import printed_month
 
 SOURCE = "estock_db"
 COST_Q = Decimal("0.000001")
@@ -2231,7 +2232,7 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
         rows, units = [], 0
         for s in plan.stock:
             iid = item_map[s["product_id"]]
-            bid = inventory.get_or_create_batch(db, ctx, iid, s.get("batch_no"), s["expiry"], "day" if s["expiry"] else None)
+            bid = inventory.get_or_create_batch(db, ctx, iid, s.get("batch_no"), *printed_month(s["expiry"], "day"))
             if bid and s.get("batch_price") is not None:     # the legal price printed on this batch
                 db.execute("UPDATE batches SET public_price=? WHERE id=? AND org_id=? AND public_price IS NULL",
                            (s["batch_price"], bid, ctx.org_id))
@@ -2258,8 +2259,8 @@ def apply_plan(db: Database, ctx: Context, plan: Plan, ex: Export, *, packs_sha:
             rows, units = [], 0
             for h in hosp:
                 iid = item_map[h["product_id"]]
-                bid = inventory.get_or_create_batch(db, ctx, iid, h["batch_no"], h["expiry"],
-                                                    "day" if h["expiry"] else None, owner="hospital")
+                bid = inventory.get_or_create_batch(db, ctx, iid, h["batch_no"], *printed_month(h["expiry"], "day"),
+                                                    owner="hospital")
                 db.execute("UPDATE batches SET owner='hospital' WHERE id=? AND org_id=?", (bid, ctx.org_id))
                 inventory.post_movement(db, ctx, item_id=iid, qty_delta=h["units"], movement_type="opening",
                                         batch_id=bid, unit_cost=h["unit_cost"], ref_type="import_run", ref_id=run_id,

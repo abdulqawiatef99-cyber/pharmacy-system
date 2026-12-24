@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from .normalize import pack_question, valid_gtin
@@ -96,20 +97,25 @@ def require_category_for_new(db: Database, ctx: Context, cat_id: str) -> dict:
     return dict(target)
 
 
-def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None) -> int:
+MOVE_MAX = 500          # items moved by one call
+
+
+def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None, *, run: str | None = None, undo: bool = False) -> int:
     """Put items in a section. Moving an item into or out of a no-return section changes
-    what can be returned, so that needs the owner's permission."""
+    what can be returned, so that needs the owner's permission.
+    `run`: the sitting this belongs to (suggest_sections.py): the audit row then says where each item was, so that it can go back.
+    `undo`: back to where they were, though that section was closed before or since. A hidden item is nobody's but the owner's."""
     ctx.require("items.write")
-    if not isinstance(item_ids, list) or not item_ids or len(item_ids) > 500:
+    if not isinstance(item_ids, list) or not item_ids or len(item_ids) > MOVE_MAX:
         raise ValidationFailed("اختر الأصناف (حتى 500 مرة واحدة)")
     target = None
     if cat_id:
-        target = db.one("SELECT * FROM categories WHERE id=? AND org_id=? AND is_active=1", (cat_id, ctx.org_id))
+        target = db.one("SELECT * FROM categories WHERE id=? AND org_id=?" + ("" if undo else " AND is_active=1"), (cat_id, ctx.org_id))
         if not target:
             raise NotFound("القسم غير موجود")
-    marks = ",".join("?" * len(item_ids))
-    rows = db.all(f"SELECT i.id, coalesce(c.no_return,0) nr FROM items i LEFT JOIN categories c ON c.id=i.category_id"
-                  f" WHERE i.org_id=? AND i.id IN ({marks})", (ctx.org_id, *item_ids))
+    marks, seen = ",".join("?" * len(item_ids)), "" if ctx.can("items.hidden") else " AND coalesce(i.hidden,0)=0"
+    rows = db.all(f"SELECT i.id, i.category_id was, coalesce(c.no_return,0) nr FROM items i LEFT JOIN categories c ON c.id=i.category_id"
+                  f" WHERE i.org_id=? AND i.id IN ({marks}){seen}", (ctx.org_id, *item_ids))
     if len(rows) != len(set(item_ids)):
         raise NotFound("يوجد صنف غير موجود")
     new_nr = target["no_return"] if target else 0
@@ -117,7 +123,8 @@ def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | 
         ctx.require("items.no_return")
     with db.transaction():
         db.execute(f"UPDATE items SET category_id=? WHERE org_id=? AND id IN ({marks})", (cat_id, ctx.org_id, *item_ids))
-        audit.record(db, ctx, "item.category", "category", cat_id, after={"items": len(rows)})
+        audit.record(db, ctx, "item.category", "category", cat_id, after={"items": len(rows)} if run is None else {
+            "items": len(rows), "run": run, "moves": [[r["id"], r["was"]] for r in rows], **({"undo": True} if undo else {})})
     return len(rows)
 
 
@@ -155,12 +162,17 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " ORDER BY b.expiry_date IS NULL, b.expiry_date", (ctx.org_id, branch, item_id))]
+        from ..reports import cost_per_lot
+        own = cost_per_lot.of_item(db, ctx, item_id)      # ADR-032: each lot's boxes at their own cost, once that is the way
+        if own is not None:
+            for b in out["batches"]:
+                b["boxes"] = own.get(b["batch_id"] or "", [])
         # what can be sold: not the hospital's lots, not expired ones (review M-009); and what is held in all,
         # expired lots included, so the card's balance agrees with the expiry report
         from ..sales.service import local_today
         q = db.one(
-            "SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END),0) q,"
-            " coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END),0) x"
+            f"SELECT coalesce(sum(CASE WHEN b.expiry_date IS NULL OR {LAST_DAY}>=? THEN sb.qty ELSE 0 END),0) q,"
+            f" coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x"
             " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " AND coalesce(b.owner,'pharmacy')='pharmacy'",
@@ -254,14 +266,14 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
     return out
 
 
-def remove_barcode(db: Database, ctx: Context, item_id: str, barcode: str) -> None:
+def remove_barcode(db: Database, ctx: Context, item_id: str, barcode: str, *, note: dict | None = None) -> None:
     ctx.require("items.write")
     with db.transaction():
         n = db.execute("DELETE FROM item_barcodes WHERE org_id=? AND item_id=? AND barcode=?",
                        (ctx.org_id, item_id, barcode)).rowcount
         if not n:
             raise NotFound("الباركود غير مسجل على هذا الصنف")
-        audit.record(db, ctx, "item.barcode_remove", "item", item_id, before={"barcode": barcode})
+        audit.record(db, ctx, "item.barcode_remove", "item", item_id, before={"barcode": barcode}, after=note)
 
 
 MOVE_LABELS = {"purchase": "شراء", "purchase_reversal": "إلغاء شراء", "sale": "بيع", "sale_return": "مرتجع بيع",

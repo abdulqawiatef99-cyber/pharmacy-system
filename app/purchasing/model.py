@@ -147,9 +147,10 @@ def parse_percent(v) -> Decimal | None:
 
 def normalize_percent_column(values: list[Decimal | None]) -> tuple[list[Decimal | None], bool]:
     """If every non-empty value in a discount column is <= 1, the sheet stores
-    fractions (0.12) -> convert to percent. Returns (values, converted)."""
+    fractions (0.12) -> convert to percent. Returns (values, converted).
+    A column of nothing but ones is 1%, as written: read as fractions the whole invoice was free (#284)."""
     present = [v for v in values if v is not None]
-    if present and all(v <= 1 for v in present) and any(v > 0 for v in present):
+    if all(v <= 1 for v in present) and any(0 < v < 1 for v in present):
         return [v * 100 if v is not None else None for v in values], True
     return values, False
 
@@ -225,6 +226,20 @@ def parse_expiry(v, compact: bool = False) -> tuple[str | None, str | None]:
     except ValueError:
         return None, None
     return None, None
+
+
+def printed_month(iso: str | None, precision: str | None) -> tuple[str | None, str | None]:
+    """A date a FILE gave (the old program's, a supplier's, an Excel cell that shows «Jan-27»): boxes print a month, and a file
+    keeps that month as its first day. 2027-01-01 there is a box good until 31/01/2027, as when a person types 01/2027.
+    A full date a person typed from the box is not asked here: some boxes do print a day."""
+    if iso and precision == "day" and iso.endswith("-01"):
+        return _month_end(int(iso[:4]), int(iso[5:7])), "month"
+    return iso, precision
+
+
+def parse_file_expiry(v) -> tuple[str | None, str | None]:
+    """parse_expiry() for a value read from a file."""
+    return printed_month(*parse_expiry(v))
 
 
 def parse_date(v) -> str | None:

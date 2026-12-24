@@ -1,47 +1,25 @@
-"""Suggest a section for items that have none, from words in the name and the dosage form.
+"""A section for every item, in one sitting: what the program is sure of together, what it doubts one by one.
 
-Only a suggestion: the owner sees every item under each suggested section, unticks what is
-wrong and applies the rest himself (the program never files items by itself). Items that
-match nothing stay without a section."""
+The program never files an item by itself. `suggest` reads each item with no section (and, once the pharmacy has a section
+for each dosage form, the ones still in the one big medicines section): the words of its names (section_words.py), the
+form and the unit on its card, its group in the old program, and what its neighbours are (the same brand, the same active
+ingredient). Sure: the words name one shelf and nothing says another. All of those go together with one press (`apply_sure`),
+after he saw how many go where and their names. The rest is a list, the most sold first, with the likely sections as
+buttons. One press (`undo`) takes back everything of the sitting that nobody moved since."""
 from __future__ import annotations
 
-import re
+import json
+from collections import Counter, defaultdict
+from contextlib import closing
 
+from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
-from ..db import Database
+from ..db import Database, new_id
 from . import card
-from .normalize import normalize_form
+from .normalize import normalize_text
+from .section_words import Judged, group_kind, judge
 
 OLD_NAMES = {"ثلاجة": "تلاجة"}
-W = lambda *ws: re.compile(r"(?<![A-Z])(?:" + "|".join(ws) + r")(?![A-Z])")  # noqa: E731
-
-# (default section name, English-name pattern, Arabic-name pattern, dosage forms) — first match wins
-RULES = [
-    ("ثلاجة", W("INSULIN", "LANTUS", "LEVEMIR", "TOUJEO", "MIXTARD", "INSULATARD", "ACTRAPID", "NOVORAPID", "NOVOMIX",
-               "HUMALOG", "HUMULIN", "APIDRA", "TRESIBA", "RYZODEG", "OZEMPIC", "VICTOZA", "TRULICITY", "SAXENDA",
-               "VACCINE", "VACC", "ERYTHROPOIETIN", "EPREX", "RECORMON", "NEUPOGEN", "CLEXANE", "INNOHEP"),
-     re.compile(r"انسولين|أنسولين|فاكسين|مصل|طعم"), ()),
-    ("حقن", W("AMP", "AMPS", "AMPOULE", "AMPOULES", "VIAL", "VIALS", "INJ", "INJECTION", "IV", "IM", "S\\.C", "I\\.V", "I\\.M",
-             "PREFILLED", "PFS", "INFUSION"), re.compile(r"حقن|امبول|أمبول|فيال"), ("inj", "amp", "vial", "injection")),
-    ("ألبان وأغذية أطفال", W("MILK", "FORMULA", "BEBELAC", "SIMILAC", "APTAMIL", "BIOMIL", "NOVALAC", "CERELAC", "NAN",
-                             "PROSOBEE", "ISOMIL", "ENFAMIL", "HIPP", "GUIGOZ", "NUTRILON", "PEDIASURE", "NESTOGEN"),
-     re.compile(r"لبن|ألبان|البان|حليب|سيريلاك"), ()),
-    ("مستلزمات طبية", W("SYRINGE", "SYRINGES", "GAUZE", "BANDAGE", "PLASTER", "CANNULA", "CATHETER", "GLOVES", "GLOVE",
-                         "MASK", "MASKS", "LANCET", "LANCETS", "THERMOMETER", "COTTON", "STRIPS", "TEST", "NEEDLE", "NEEDLES",
-                         "URINE BAG", "ELASTIC", "CREPE", "SPLINT", "NEBULIZER", "GLUCOMETER"),
-     re.compile(r"سرنجة|شاش|رباط|بلاستر|قسطرة|كانيولا|جوانتي|كمامة|ترمومتر|قطن|شرائط|جهاز"), ()),
-    ("عناية واستعمال شخصي", W("SHAMPOO", "CONDITIONER", "SOAP", "WASH", "DEODORANT", "DEO", "TOOTHPASTE", "TOOTHBRUSH",
-                               "MOUTHWASH", "DIAPER", "DIAPERS", "PADS", "WIPES", "RAZOR", "SANITARY", "FEMININE", "SPRAY DEO",
-                               "BODY", "HAIR"),
-     re.compile(r"شامبو|صابون|غسول|مزيل|معجون|فرشة|حفاض|بامبرز|فوط|مناديل"), ()),
-    ("مستحضرات تجميل", W("SUNBLOCK", "SUNSCREEN", "SPF", "SERUM", "MAKEUP", "LIPSTICK", "MASCARA", "FOUNDATION",
-                          "MOISTURIZER", "MOISTURISING", "WHITENING", "ANTI AGING", "ANTI-AGING", "NAIL"),
-     re.compile(r"صن بلوك|واقي شمس|سيروم|ميكب|مكياج|روج|مرطب|تفتيح"), ()),
-    ("أدوية", W("TAB", "TABS", "TABLET", "TABLETS", "CAP", "CAPS", "CAPSULE", "CAPSULES", "SYRUP", "SYR", "SUSP",
-               "SUSPENSION", "DROPS", "DROP", "SUPP", "SUPPOSITORY", "SUPPOSITORIES", "SACHET", "SACHETS", "EFF",
-               "EFFERVESCENT", "ORAL", "MG", "MCG", "GM", "ML"),
-     re.compile(r"أقراص|اقراص|قرص|كبسول|شراب|نقط|لبوس|فوار|أكياس"), ("tab", "cap", "syrup", "susp", "drops", "supp")),
-]
 
 MEDICINES = "أدوية"
 # The owner's notes 41 and 42: injections shelved with the tablets, eye drops with the oral drops, «عاوزين نعمل زي
@@ -59,27 +37,18 @@ FORM_SECTIONS = [
 ]
 ABOUT = {**dict(FORM_SECTIONS), "حقن": "الأمبولات والفيالات والحقن الجاهزة. ما يحتاج إلى تبريد مكانه الثلاجة.",
          "ثلاجة": "كل ما يُحفظ مبرّدًا، حتى لو كان حقنة أو قطرة."}
-_BY_FORM = {"tab": 0, "cap": 0, "chew": 0, "lozenge": 0, "syrup": 1, "susp": 1, "eyedrops": 2, "cream": 4, "oint": 4,
-            "gel": 4, "lotion": 4, "supp": 5, "eff": 6, "sachet": 6, "spray": 7, "inhaler": 7}
-_LOCAL = {"drops", "eyedrops", "oint", "gel", "cream", "solution", "spray"}     # forms an eye, ear or nose item comes in
-_EYE_EAR_NOSE = (W("EYE", "EYES", "OPHTHALMIC", "OPHTH", "OPH", "EAR", "OTIC", "NASAL", "NOSE", "E\\.D", "E/D"),
-                 re.compile(r"(?<![ء-ي])(?:ال|لل)?(?:عين|عيون|أذن|اذن|أنف|انف)(?![ء-ي])"))
-_ORAL = (W("ORAL", "BY MOUTH"), re.compile(r"بالفم|للفم"))
-
-
-def _form_code(en: str, ar: str, form: str) -> str | None:
-    return form if form in _BY_FORM or form in _LOCAL else normalize_form(form) or normalize_form(en) or normalize_form(ar)
+# the shelf a judged kind stands on. The kinds of a dosage form go to their own section when the pharmacy has made it
+# (FORM_SECTIONS), and to the one medicines section otherwise.
+KIND_SECTION = {"fridge": "ثلاجة", "inj": "حقن", "milk": "ألبان وأغذية أطفال", "supplies": "مستلزمات طبية", "care": "عناية واستعمال شخصي", "beauty": "مستحضرات تجميل"}
+KIND_FORM = {k: FORM_SECTIONS[i][0] for i, k in enumerate(("solid", "liquid", "eye", "drops", "skin", "supp", "eff", "inhal"))}
+ORDER = [*KIND_SECTION.values(), *KIND_FORM.values(), MEDICINES]
 
 
 def form_section(en: str, ar: str, form: str) -> str | None:
     """The shelf section of one medicine from its dosage form, or None when its name does not say. «DROPS» alone is
     never guessed: eye drops and oral drops are the very mix the owner complains of, so a person decides it."""
-    code = _form_code(en, ar, form)
-    if code in _LOCAL and (_EYE_EAR_NOSE[0].search(en) or _EYE_EAR_NOSE[1].search(ar)):
-        return FORM_SECTIONS[2][0]
-    if code == "drops":
-        return FORM_SECTIONS[3][0] if _ORAL[0].search(en) or _ORAL[1].search(ar) else None
-    return FORM_SECTIONS[_BY_FORM[code]][0] if code in _BY_FORM else None
+    j = judge(en, ar, form)
+    return KIND_FORM.get(j.kind) if j.sure else None
 
 
 def add_form_sections(db: Database, ctx: Context) -> list[str]:
@@ -137,42 +106,230 @@ def shelf_guide(db: Database, ctx: Context) -> dict:
 ODD_NAMES = 20         # names listed under one section of a mixed place; the count is always the whole of it
 
 
+# ------------------------------------------------------------------ what the item's surroundings say
+TRUST, TRUST_FROM = 0.95, 20         # a source is believed when this share of at least so many items agrees with their own names
+
+
+def _old_groups(db: Database, ctx: Context) -> dict[str, str]:
+    """{item: the name of its group in the old program}: {} when there is no archive or it keeps no groups."""
+    from ..dataimport import estock_history as eh
+    from ..dataimport.estock_units import ident
+    if not eh.available(db):
+        return {}
+    try:
+        con = eh._con(db, ctx)
+    except NotFound:
+        return {}                              # another pharmacy's archive
+    with closing(con):
+        a = eh._Arch(con)
+        if not (a.has("Products") and a.has("Product_groups")):
+            return {}
+        c = lambda n: a.col("Product_groups", n)      # noqa: E731
+        names = {ident(r["id"]): (r["ar"] or r["en"] or "").strip() for r in a.rows(
+            f'SELECT {c("group_id")} id, {c("group_name_ar")} ar, {c("group_name_en")} en FROM "e_Product_groups"')}
+        ours = a.map("items")
+        return {ours[ident(r["pid"])]: names[ident(r["gid"])] for r in a.rows(
+            f'SELECT {a.col("Products", "product_id")} pid, {a.col("Products", "group_id")} gid FROM "e_Products"')
+            if ident(r["pid"]) in ours and names.get(ident(r["gid"]))}
+
+
+def _brand(it) -> str | None:
+    """The first word of the name, when it is long enough to be a brand."""
+    word = next(iter(normalize_text(it["name_en"] or it["name_ar"]).split()), "")
+    return word if len(word) >= 4 and not word.isdigit() else None
+
+
+def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str]) -> dict[str, Judged]:
+    """The same answers after the old group and the neighbours were heard. A group whose name says a shelf settles a doubt
+    when the pharmacy's own items prove it right (TRUST), and raises one when it says another kind of thing than the name
+    does. A brand, an active ingredient or a nameless group only puts the likeliest section first: it settles nothing."""
+    by_group, by_brand, by_ingredient = defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
+    keys = {}
+    agree = asked = 0
+    for it in items:
+        iid = it["id"]
+        j, g = said[iid], groups.get(iid)
+        named = group_kind(g) if g else None
+        keys[iid] = (g, named, _brand(it), it["ingredient_key"])
+        if j.sure:
+            for counts, key in ((by_group, g), (by_brand, keys[iid][2]), (by_ingredient, it["ingredient_key"])):
+                if key:
+                    counts[key][j.kind] += 1
+            if named:
+                asked, agree = asked + 1, agree + (named == j.kind or named in j.others)
+    trusted = asked >= TRUST_FROM and agree >= TRUST * asked
+    other_things = {"care", "beauty", "supplies", "milk"}
+
+    def most(counts: Counter, least: int) -> str | None:
+        if sum(counts.values()) < least:
+            return None
+        kind, n = counts.most_common(1)[0]
+        return kind if kind and n >= 0.9 * sum(counts.values()) else None
+
+    out = {}
+    for it in items:
+        j = said[it["id"]]
+        g, named, brand, ingredient = keys[it["id"]]
+        if named and j.sure and named != j.kind and trusted and (named in other_things) != (j.kind in other_things):
+            j = Judged(named, False, (j.kind, *(o for o in j.others if o != named)), g)
+        elif named and not j.sure and trusted and (j.kind in (None, named) or named in j.others):
+            j = Judged(named, True, (), g)
+        elif not j.sure:
+            near = most(by_brand[brand], 2) if brand else None
+            near = near or (most(by_ingredient[ingredient], 3) if ingredient else None) or named or (most(by_group[g], TRUST_FROM) if g else None)
+            if near and near != j.kind:
+                j = Judged(near, False, tuple(k for k in (j.kind, *j.others) if k and k != near), j.word)
+        out[it["id"]] = j
+    return out
+
+
+# ------------------------------------------------------------------ the sitting
+SOLD_MONTHS = 6
+DOUBTFUL_SHOWN = 300
+
+
+def _sold(db: Database, ctx: Context) -> dict[str, int]:
+    """{item: on how many invoices it was sold in the last six months}, the old program's and this one's."""
+    if not ctx.can("purchases.read"):
+        return {}
+    from ..procurement import demand
+    return {iid: sum(m["events"] for m in months.values())
+            for iid, months in demand.monthly(db, ctx, months=SOLD_MONTHS)["items"].items()}
+
+
 def suggest(db: Database, ctx: Context, show: int = 300) -> dict:
+    """The sitting as it stands: "groups" (what is sure, by section: every id, the first `show` names, the most sold first),
+    "doubtful" (the most sold first, each with its likely sections), "sold" (how far he is) and "last" (what can be taken back)."""
     ctx.require("items.write")
     cats = {r["name"]: dict(r) for r in db.all("SELECT id, name, no_return, mark FROM categories WHERE org_id=? AND is_active=1",
                                                 (ctx.org_id,))}
     for new, old in OLD_NAMES.items():             # sections created before the wording change keep working
         if new not in cats and old in cats:
             cats[new] = cats[old]
-    groups: dict[str, list] = {}
-    left = unclear = 0
+    fine = {name for name in KIND_FORM.values() if name in cats}
+
+    def section(kind: str | None) -> str | None:
+        name = KIND_SECTION.get(kind) or (KIND_FORM.get(kind) if KIND_FORM.get(kind) in fine else MEDICINES if kind else None)
+        return name if name in cats else None
+
     # with the dosage-form sections in use, an item already filed in the one big medicines section is offered its own
     # shelf too; an item he filed anywhere else is never touched
-    fine = {name for name, _ in FORM_SECTIONS if name in cats}
     big = cats[MEDICINES]["id"] if fine and MEDICINES in cats else None
-    for it in db.all("SELECT id, name_en, name_ar, dosage_form, category_id FROM items WHERE org_id=? AND status='active'"
-                     " AND (category_id IS NULL OR category_id=?)"
-                     + ("" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"), (ctx.org_id, big or "")):
-        en, ar, form = (it["name_en"] or "").upper(), it["name_ar"] or "", (it["dosage_form"] or "").lower()
-        hit = None
-        for name, pe, pa, forms in RULES:
-            if name not in cats:
-                continue
-            if pe.search(en) or (ar and pa.search(ar)) or (form and form in forms):
-                hit = name
-                break
-        if fine and hit in (None, MEDICINES):
-            own = form_section(en, ar, form)
-            unclear += own is None and _form_code(en, ar, form) == "drops"
-            hit = own if own in fine else hit
-        if it["category_id"] and hit not in fine and hit not in ("حقن", "ثلاجة"):
-            continue                   # filed in the medicines and nothing better to say: it stays, and is not «unmatched»
-        if not hit:
-            left += 1
+    seen = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"
+    items = db.all("SELECT id, name_en, name_ar, dosage_form, base_unit_name, category_id, ingredient_key FROM items WHERE org_id=? AND status='active'"
+                   f" AND coalesce(is_service,0)=0{seen}", (ctx.org_id,))
+    sold = _sold(db, ctx)
+    said = _with_neighbours(items, {it["id"]: judge(it["name_en"], it["name_ar"], (it["dosage_form"] or "").lower(), it["base_unit_name"])
+                                    for it in items}, _old_groups(db, ctx))
+    open_ids = {c["id"] for c in cats.values()}
+    groups: dict[str, list] = {}
+    doubtful, left, unclear, filed, sure_sold = [], 0, 0, 0, 0
+    row = lambda it: {"id": it["id"], "name_en": it["name_en"], "name_ar": it["name_ar"]}      # noqa: E731
+    for it in sorted(items, key=lambda i: -sold.get(i["id"], 0)):
+        has = it["category_id"] in open_ids
+        filed += bool(has and sold.get(it["id"]))
+        if has and it["category_id"] != big:
             continue
-        groups.setdefault(hit, []).append({"id": it["id"], "name_en": it["name_en"], "name_ar": it["name_ar"]})
+        j = said[it["id"]]
+        to = section(j.kind)
+        # «500 مجم» with no form is a medicine: enough for the one big section, not for a section of a form
+        if j.sure and to and not (fine and j.kind == "medicine"):
+            if has and to == MEDICINES:
+                continue               # its form's section is closed: it is where it belongs already
+            groups.setdefault(to, []).append(row(it))
+            sure_sold += bool(not has and sold.get(it["id"]))
+            continue
+        drops = j.kind in ("drops", "eye") and "drops" in (j.kind, *j.others)
+        unclear += bool(fine and drops)
+        if has and not drops:
+            continue                   # filed in the medicines and nothing better to say: it stays, and is not «unmatched»
+        left += not has
+        options = dict.fromkeys(section(k) for k in (j.kind, *j.others, *(("solid",) if j.kind == "medicine" else ())))
+        doubtful.append({**row(it), "sold": sold.get(it["id"], 0), "why": j.word, "was": it["category_id"] if has else None,
+                         "options": [{"id": cats[n]["id"], "name": n} for n in options if n][:3]})
     # every id (to apply), but only the first `show` names to review on screen (light on weak computers)
     out = [{"category_id": cats[n]["id"], "category": cats[n]["name"], "no_return": cats[n]["no_return"], "mark": cats[n]["mark"],
-            "count": len(groups[n]), "ids": [x["id"] for x in groups[n]], "items": groups[n][:show]}
-           for n in [r[0] for r in RULES[:-1]] + [f[0] for f in FORM_SECTIONS] + [MEDICINES] if n in groups]
-    return {"groups": out, "unmatched": left, "unclear_drops": unclear, "by_form": bool(fine)}
+            "count": len(groups[n]), "ids": [x["id"] for x in groups[n]], "items": groups[n][:show]} for n in ORDER if n in groups]
+    return {"groups": out, "unmatched": left, "unclear_drops": unclear, "by_form": bool(fine), "last": _last_run(db, ctx),
+            "doubtful": {"count": len(doubtful), "rows": doubtful[:DOUBTFUL_SHOWN]},
+            "sold": {"items": sum(1 for it in items if sold.get(it["id"])), "filed": filed, "sure": sure_sold, "months": SOLD_MONTHS}}
+
+
+def apply_sure(db: Database, ctx: Context, shown, off=()) -> dict:
+    """Files everything the program is sure of, together: what he saw and nothing else. `shown`: {section id: how many the screen
+    said}; when the shelves changed since, nothing is moved and he looks again. `off`: the items he unticked."""
+    ctx.require("items.write")
+    if not isinstance(shown, dict) or not shown or not isinstance(off, (list, tuple)) or not all(isinstance(i, str) for i in off):
+        raise ValidationFailed("اعرض الاقتراح الأول، وبعده طبّقه")
+    groups = suggest(db, ctx, show=0)["groups"]
+    if {g["category_id"]: g["count"] for g in groups} != shown:
+        raise Conflict("الاقتراح اتغيّر من ساعة ما ظهر. اضغط «اقتراح» وبص عليه تاني", code="suggestion_changed")
+    run, off, moved = new_id(), set(off), 0
+    with db.transaction():
+        for g in groups:
+            ids = [i for i in g["ids"] if i not in off]
+            for i in range(0, len(ids), card.MOVE_MAX):
+                moved += card.set_category(db, ctx, ids[i:i + card.MOVE_MAX], g["category_id"], run=run)
+    return {"run": run, "moved": moved, "sections": len(groups)}
+
+
+def _runs(db: Database, ctx: Context) -> list[dict]:
+    """The moves of the sittings, oldest first: [{run, at, user, to, moves: [[item, the section it was in]], undo}]."""
+    out = []
+    for r in db.all("SELECT entity_id, user_id, at, after_json FROM audit_log WHERE org_id=? AND action='item.category'"
+                    " AND json_extract(after_json,'$.run') IS NOT NULL ORDER BY seq", (ctx.org_id,)):
+        a = json.loads(r["after_json"])
+        out.append({"run": a["run"], "at": r["at"], "user": r["user_id"], "to": r["entity_id"], "moves": a["moves"], "undo": bool(a.get("undo"))})
+    return out
+
+
+def _last_run(db: Database, ctx: Context) -> dict | None:
+    """The last sitting that can still be taken back: how many items it moved, and when it began."""
+    runs = _runs(db, ctx)
+    undone = {r["run"] for r in runs if r["undo"]}
+    live = [r for r in runs if r["run"] not in undone]
+    if not live:
+        return None
+    mine = [r for r in live if r["run"] == live[-1]["run"]]
+    return {"run": mine[0]["run"], "at": mine[0]["at"], "items": len({m[0] for r in mine for m in r["moves"]})}
+
+
+def undo(db: Database, ctx: Context, run) -> dict:
+    """Takes back a whole sitting: every item goes to the section it was in before it, unless somebody moved it since."""
+    ctx.require("items.write")
+    mine = [r for r in _runs(db, ctx) if r["run"] == run]
+    if not mine:
+        raise NotFound("مفيش توزيع بالرقم ده")
+    if any(r["undo"] for r in mine):
+        raise Conflict("التوزيع ده اترجع قبل كده", code="already_undone")
+    before, after = {}, {}
+    for r in mine:
+        for item, was in r["moves"]:
+            before.setdefault(item, was)               # what it was before the first press of the sitting
+            after[item] = r["to"]
+    seen = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"          # an item he may not see is neither moved nor counted
+    now = {r["id"]: r["category_id"] for r in db.all(f"SELECT id, category_id FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?)){seen}",
+                                                     (ctx.org_id, json.dumps(list(before))))}
+    back: dict = defaultdict(list)
+    for item, was in before.items():
+        if item in now and now[item] == after[item] and was != after[item]:
+            back[was].append(item)
+    with db.transaction():
+        for was, ids in back.items():
+            for i in range(0, len(ids), card.MOVE_MAX):
+                card.set_category(db, ctx, ids[i:i + card.MOVE_MAX], was, run=run, undo=True)
+        if not back:
+            card.audit.record(db, ctx, "item.category", "category", None, after={"items": 0, "run": run, "moves": [], "undo": True})
+    n = sum(map(len, back.values()))
+    return {"back": n, "kept": sum(1 for i in now if before[i] != after[i]) - n}
+
+
+def file_one(db: Database, ctx: Context, item_ids: list, cat_id: str | None) -> int:
+    """A press in the doubtful list: part of the same sitting, so that «رجّع» takes it back with the rest. A new sitting begins
+    when the last one was taken back, was somebody else's, or is of another day."""
+    from ..core.accounts import iso, utcnow
+    runs = _runs(db, ctx)
+    undone = {r["run"] for r in runs if r["undo"]}
+    last = next((r for r in reversed(runs) if r["run"] not in undone), None)
+    run = last["run"] if last and last["user"] == ctx.user_id and last["at"][:10] == iso(utcnow())[:10] else new_id()
+    return card.set_category(db, ctx, item_ids, cat_id, run=run)

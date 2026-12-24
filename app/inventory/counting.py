@@ -23,13 +23,14 @@ from dataclasses import dataclass, field as dc_field
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
-from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
+from ..core.expiry_rules import (EXPIRED_STOCK_REASON, LAST_DAY, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired, last_day,
+                                 month_stops_first)
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales.service import cost_piasters, local_today
-from . import service as inventory
+from . import layers, service as inventory
 
 
 REPEAT_SECONDS = 2
@@ -442,7 +443,7 @@ class Counting:
                     notify.emit(self.db, ctx, "unusual_expiry_accepted", "warning",
                                 f"جرد بتاريخ صلاحية بعيد: {item['name_en'] or item['name_ar']} — {new_batch[1]}",
                                 (reason or "").strip(), "item", item_id)
-            lot = self.db.one("SELECT expiry_date, coalesce(owner,'pharmacy') owner FROM batches"
+            lot = self.db.one("SELECT expiry_date, expiry_precision, coalesce(owner,'pharmacy') owner FROM batches"
                               " WHERE id=? AND item_id=? AND org_id=?",
                               (batch_id, item_id, ctx.org_id)) if batch_id else None
             if batch_id and not lot:
@@ -478,7 +479,7 @@ class Counting:
             # is never approved, so it keeps its own batch as the scope. The difference from the system is compared
             # per batch (or per item when counted without batches) across the places, never against one place.
             hospital_lot = lot is not None and lot["owner"] != "pharmacy"
-            expired = new_qty > 0 and lot is not None and not hospital_lot and is_expired(lot["expiry_date"], today)
+            expired = new_qty > 0 and lot is not None and not hospital_lot and is_expired(last_day(lot, month_stops_first(self.db, ctx.org_id)), today)
             if expired and len(reason) < 5:
                 raise ValidationFailed(EXPIRED_STOCK_REASON, code="count_reason_required",
                                        details={"expiry": lot["expiry_date"], "why": "expired_stock"})
@@ -619,7 +620,7 @@ class Counting:
         from ..sales.service import local_today
         return self.db.one(
             "SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?"
-            " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
+            f" AND ({LAST_DAY}<? OR EXISTS (SELECT 1 FROM recall_matches m"
             " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
             + PHARMACY_OWNED + " LIMIT 1", (org_id, item_id, local_today().isoformat())) is not None
 
@@ -631,7 +632,7 @@ class Counting:
             "SELECT b.id, b.batch_no, b.expiry_date, b.expiry_precision, b.public_price,"
             " coalesce((SELECT sum(sb.qty) FROM stock_balances sb WHERE sb.org_id=b.org_id"
             "  AND sb.branch_id=? AND sb.item_id=b.item_id AND sb.batch_key=b.id),0) qty,"
-            " CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN 1 ELSE 0 END expired,"
+            f" CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN 1 ELSE 0 END expired,"
             " CASE WHEN EXISTS (SELECT 1 FROM recall_matches m WHERE m.org_id=b.org_id AND m.batch_id=b.id"
             "  AND m.status IN ('confirmed','handled')) THEN 1 ELSE 0 END recalled"
             " FROM batches b WHERE b.org_id=? AND b.item_id=?" + PHARMACY_OWNED +
@@ -720,7 +721,7 @@ class Counting:
                                " AND batch_key='' AND superseded_by IS NULL", (ctx.org_id, sid, item_id)):
                 raise ValidationFailed("الصنف ده متسجلش في الجرد من غير تشغيلة، فمفيش زيادة تتسجل على تشغيلة."
                                        " سجّله من شاشة العدّ الأول", code="no_item_level_line")
-            expired = is_expired(lot["expiry_date"], local_today())
+            expired = is_expired(last_day(lot, month_stops_first(self.db, ctx.org_id)), local_today())
             reason = (reason or "").strip()[:200] if expired else None
             if expired and len(reason) < 5:
                 raise ValidationFailed(EXPIRED_STOCK_REASON, code="count_reason_required",
@@ -747,6 +748,17 @@ class Counting:
                             reason, "batch", batch_id)
         return {"item_id": item_id, "batch_id": batch_id, "batch_no": lot["batch_no"],
                 "expiry_date": lot["expiry_date"], "expiry_precision": lot["expiry_precision"]}
+
+    def _own_worth(self, ctx: Context, branch_id: str, item_id: str, batch_id: str | None, diff: int, average: Decimal,
+                   on_a_lot: bool) -> Decimal | None:
+        """What a difference is worth once each box has its own cost, as `_post_adjust` would post it; None when it cannot be."""
+        from . import adjust
+        try:
+            parts = [(batch_id, diff)] if diff > 0 or on_a_lot else [(b, -n) for b, n in adjust.plan_take(
+                self.db, ctx, item_id, -diff, batch_id=None, reason="lost", branch_id=branch_id, pharmacy_only=True)]
+        except Conflict:                       # more than the shelf holds: the line says so itself, and is not posted
+            return None
+        return layers.would_be(self.db, ctx.org_id, branch_id, item_id, parts, average)
 
     def _variances(self, ctx: Context, sid: str) -> dict:
         from ..sales.service import local_today
@@ -786,7 +798,7 @@ class Counting:
             "SELECT coalesce(owner,'pharmacy') o FROM batches WHERE id=? AND org_id=?",
             (k[1], ctx.org_id)) or {"o": "pharmacy"})["o"] != "pharmacy"}
         large_reasons = self._large_entry_reasons(ctx.org_id, sid)
-        today = local_today()
+        today, stops_first = local_today(), month_stops_first(self.db, ctx.org_id)
         open_session = s["status"] == "open"
         expired_entries, expired_choices = self._expired_reason_dates(ctx.org_id, sid) if open_session else ({}, {})
         # review v12: the ceiling and the reason are the item's, across its batches and places (hospital lots apart)
@@ -798,6 +810,7 @@ class Counting:
                 item_counted[k[0]] = item_counted.get(k[0], 0) + r["counted"]
                 item_entries.setdefault(k[0], []).extend(r["_entries"])
                 item_places.setdefault(k[0], []).extend(r["_places"])
+        per_lot = layers.on(self.db, ctx.org_id)
         items_level = {k[0] for k in rows if k[1] == ""}
         items_batch = {k[0] for k in rows if k[1] != "" and k not in hospital}
         out = []
@@ -821,19 +834,23 @@ class Counting:
             c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                             (ctx.org_id, s["branch_id"], item_id))
             costed = bool(c and c["avg_cost"])
-            r["value"] = str((Decimal(c["avg_cost"]) * r["difference"]).quantize(Decimal("0.01"), ROUND_HALF_UP)) \
+            worth = Decimal(c["avg_cost"]) * r["difference"] if costed else None
+            if costed and per_lot and r["difference"]:       # the very boxes the approval takes or adds (ADR-032)
+                worth = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
+                                        r["difference"], Decimal(c["avg_cost"]), bool(bk)) or worth
+            r["value"] = str(worth.quantize(Decimal("0.01"), ROUND_HALF_UP)) \
                 if costed and ctx.can("costs.read") else None
             # the same figure in integer piasters, through the sale's own cost rule and nothing of its own: the
             # screen weighs the whole adjustment without a float (ADR-003), and a line whose cost is not recorded is
             # marked so the screen says the money leaves it out. No rounding lives here (Codex P1 on this patch):
             # cost_piasters is the one half-up rule for a cost, the way discount_of is for a discount.
-            r["value_piasters"] = (cost_piasters(Decimal(c["avg_cost"]) * r["difference"] * 100)
+            r["value_piasters"] = (cost_piasters(worth * 100)
                                    if costed and ctx.can("costs.read") else None)
             r["cost_known"] = costed
             # U3-5: the order of the report is by value (cost of the difference), high -> low, whoever reads it;
             # the figure itself is shown only with costs.read
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
-            r["_order"] = (1, abs(Decimal(c["avg_cost"]) * r["difference"])) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
+            r["_order"] = (1, abs(worth)) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
                 else (0, Decimal(abs(r["difference"])))
             if bk:          # the lot a line is about (a lot found on the shelf shows as «جديدة»: the books had none)
                 b = self.db.one("SELECT batch_no, expiry_date, expiry_precision FROM batches WHERE id=? AND org_id=?",
@@ -922,7 +939,7 @@ class Counting:
             # the places a line was counted in, kept for the pre-approval check (owner 08/12/2026, request ج-2):
             # «""» is the line counted with no place, and it is what the check has to see
             expiry = r.get("expiry_date")
-            if open_session and not r.get("problem") and own and r["difference"] > 0 and is_expired(expiry, today):
+            if open_session and not r.get("problem") and own and r["difference"] > 0 and is_expired(last_day(r, stops_first) if expiry else None, today):
                 # A lot can expire (or its date can be corrected) after the shelf count or lot choice.
                 if bk and any(expired_entries.get(eid) != expiry for eid, (_, qty) in
                               zip(r["_entries"], r["_places"]) if qty > 0):

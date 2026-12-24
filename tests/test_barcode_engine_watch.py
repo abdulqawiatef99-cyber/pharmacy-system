@@ -60,6 +60,42 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   // the time limit passes while a frame is still being read, and that reading then fails
   use(async () => { await sleep(60); throw new Error("late"); }, { moduleUrl: "file:///nowhere/missing.js" });
   out.failsLate = await run({ timeoutMs: 20 }, 250);
+  // one box after another (owner 23/12/2026): what each frame shows, one frame each 5 ms
+  const at = (rawValue, format = "ean_13", x = 4) => ({ rawValue, format, cornerPoints: [{ x, y: 4 }] });
+  const A = at("6223001234567"), B = at("6223007654321"), GS1 = at("010622300123456717290331" + "10B1", "data_matrix");
+  const many = { many: true, againMs: 60, timeoutMs: 150 };
+  // where frames are counted and not milliseconds the clock goes by the frames: on a busy machine two of them stood 60 ms apart, and one box was two
+  const realNow = Date.now, byFrames = async (fn) => { const t0 = realNow(); Date.now = () => t0 + frames * 5; try { return await fn(); } finally { Date.now = realNow; } };
+  use((n) => (n <= 30 ? [A] : []));                          // held for 30 frames: one box
+  out.held = await byFrames(() => run(many, 400));
+  let left = 0;                                              // taken away for 90 ms, then shown again: two boxes
+  use((n) => { if (n <= 5) { left = Date.now(); return [A]; } const t = Date.now() - left; return t > 90 && t < 120 ? [A] : []; });
+  out.twice = await run({ ...many, timeoutMs: 300 }, 900);
+  use((n) => (n <= 5 ? [A] : n <= 10 ? [GS1, A] : n <= 15 ? [GS1] : n <= 20 ? [B] : []));     // the two codes of one box, then another
+  // the cases that count frames: the clock of Windows ticks every 16 ms and not every 5, so they get time and are closed by hand
+  const slow = { ...many, timeoutMs: 5000 }, closedAfter = (ms) => async (w) => { await sleep(ms); w.stop(); };
+  out.sameBox = await byFrames(() => run(slow, 0, closedAfter(600)));
+  use((n) => (n % 2 ? [at("1111111111116"), at("2222222222222", "ean_13", 0)] : [at("1111111111116", "ean_13", 0), at("2222222222222")]));
+  out.shaking = await run(many, 60, async (w) => { await sleep(60); w.stop(); });      // two boxes in sight, the middle moves between them
+  // the box behind the one he sold is the next one he holds up, and it never left the picture (the second reader, on 967)
+  let away = 0;
+  const shows = (now, then) => { away = 0; return (n) => { if (n <= 5) return now; away ||= Date.now(); return then(Date.now() - away); }; };
+  use(shows([A, at("6223007654321", "ean_13", 0)], () => [B]));
+  out.behind = await run(slow, 0, closedAfter(500));
+  // the same for a second box of an item sold before: it came into the picture beside the one after it
+  use(shows([A], (t) => (t < 100 ? [] : t < 200 ? [B, at("6223001234567", "ean_13", 0)] : [A])));
+  out.secondOfAnItem = await run(slow, 0, closedAfter(700));
+  use((n) => (n <= 12 ? [A] : [B]));                         // the reading begins again with the box of before still in his hand
+  out.stillHeld = await run({ ...slow, held: GS1.rawValue }, 0, closedAfter(500));
+  use(() => [A, GS1]);
+  out.square = await run({ timeoutMs: 200 }, 60);
+  // two boxes of one item side by side may be of two expiries: the square code of the one beside is not this one's
+  const quad = (code, x, w, h) => ({ ...code, cornerPoints: [[-w, -h], [w, -h], [w, h], [-w, h]].map(([a, b]) => ({ x: 4 + x + a / 2, y: 4 + b / 2 })) });
+  const lines = (x) => quad(A, x, 200, 100), square = (x) => quad(GS1, x, 70, 70);
+  out.whose = {};
+  for (const [name, codes] of Object.entries({ beside: [lines(0), square(180)], far: [lines(0), square(400)], twoSquares: [lines(0), square(180), square(-190)],
+    twoLines: [lines(0), square(180), lines(260)], middle: [square(0), lines(400)] })) { use(() => codes); out.whose[name] = (await run({ timeoutMs: 200 }, 60)).calls.map((c) => c[2]); }
+  out.boxOf = ["6223001234567", "(01)06223001234567(17)290331", "]d20106223001234567", "0106223001234567", "ITEM-12", ""].map(PharmBarcode.boxOf);
   console.log(JSON.stringify(out));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -101,6 +137,35 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
 
     def test_a_code_read_after_the_camera_was_closed_is_dropped(self):
         self.ended("closedMidFrame", [])
+
+    def test_a_box_held_before_the_camera_is_one_box(self):
+        self.assertEqual(self.out["held"]["calls"][0], ["code", "6223001234567", "ean_13"])
+        self.assertEqual([c[0] for c in self.out["held"]["calls"]], ["code", "unreadable"], "one box, then the time limit")
+
+    def test_the_same_code_after_the_box_was_taken_away_is_a_second_box(self):
+        self.assertEqual([c[0] for c in self.out["twice"]["calls"]], ["code", "code", "unreadable"])
+
+    def test_the_two_codes_of_one_box_are_one_box(self):
+        self.assertEqual([c[1] for c in self.out["sameBox"]["calls"] if c[0] == "code"], ["6223001234567", "6223007654321"])
+        self.assertEqual(self.out["boxOf"], ["6223001234567"] * 4 + ["ITEM-12", ""])
+
+    def test_of_two_boxes_in_sight_the_second_is_not_taken_when_the_hand_shakes(self):
+        self.assertEqual(len(self.out["shaking"]["calls"]), 1, self.out["shaking"])
+
+    def test_a_box_that_stood_behind_is_taken_when_the_one_before_it_is_gone(self):
+        codes = lambda case: [c[1] for c in self.out[case]["calls"] if c[0] == "code"]
+        self.assertEqual(codes("behind"), ["6223001234567", "6223007654321"])
+        self.assertEqual(codes("secondOfAnItem"), ["6223001234567", "6223007654321", "6223001234567"])
+
+    def test_the_box_of_before_is_not_a_new_one_when_the_reading_begins_again(self):
+        self.assertEqual([c[1] for c in self.out["stillHeld"]["calls"] if c[0] == "code"], ["6223007654321"])
+
+    def test_of_the_two_codes_of_a_box_the_square_one_is_taken(self):
+        self.assertEqual(self.out["square"]["calls"][0][2], "data_matrix")
+
+    def test_the_square_code_of_the_box_beside_is_not_taken_for_this_one(self):
+        self.assertEqual(self.out["whose"], {"beside": ["data_matrix"], "far": ["ean_13"], "twoSquares": ["ean_13"], "twoLines": ["ean_13"],
+                                             "middle": ["data_matrix"]})
 
 
 if __name__ == "__main__":

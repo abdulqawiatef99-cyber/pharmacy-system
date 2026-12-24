@@ -117,13 +117,93 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "الكمية لم تعد متاحة (ربما بيعت من شاشة أخرى): حدّث الشاشة وقلّل الكمية",
         "en": "That quantity is no longer available (it may have sold on another screen): refresh and reduce the quantity",
     },
+    "sale.lot_no_date": {
+        "ar": "بلا تاريخ",
+        "en": "no date",
+    },
+    "sale.lot_short": {
+        "ar": "صلاحية {day} متاح منها {free} فقط: قلّل الكمية، أو اجعل الباقي في سطر ثانٍ من صلاحية أخرى",
+        "en": "Only {free} are available of expiry {day}: reduce the quantity, or put the rest on a second line from another expiry",
+    },
+    "sale.lot_gone": {
+        "ar": "لم يتبقَّ من صلاحية {day} ما يُباع (ربما بيعت من شاشة أخرى): اختر صلاحية أخرى من السطر",
+        "en": "Nothing is left to sell of expiry {day} (it may have sold on another screen): choose another expiry on the line",
+    },
+    "sale.lot_expired": {
+        "ar": "صلاحية {day} انتهت ولا تُباع: اختر صلاحية أخرى من السطر",
+        "en": "Expiry {day} has passed and is not sold: choose another expiry on the line",
+    },
+    "sale.lot_recalled": {
+        "ar": "صلاحية {day} من تشغيلة عليها منشور سحب مؤكد ولا تُباع: اختر صلاحية أخرى من السطر",
+        "en": "Expiry {day} is from a batch under a confirmed recall and is not sold: choose another expiry on the line",
+    },
+    "sale.lot_unknown": {
+        "ar": "الصلاحية المختارة غير صحيحة: افتح القائمة من السطر واختر من جديد",
+        "en": "The chosen expiry is not valid: open the list on the line and choose again",
+    },
+    "sale.lot_service": {
+        "ar": "هذا الصنف خدمة وليس له صلاحية: أكمل البيع كما هو",
+        "en": "This item is a service and has no expiry: go on with the sale as it is",
+    },
+    "sale.lot_hospital": {
+        "ar": "فاتورة مخزن المستشفى تُباع من الأقرب صلاحية دائمًا: أكمل البيع كما هو",
+        "en": "An invoice of the hospital's store always sells the nearest expiry: go on with the sale as it is",
+    },
+    "sale.lines_lot": {
+        "ar": "{name}: الصلاحية المختارة {day} لم تعد تكفي أو انتهت: اختر صلاحية أخرى من السطر ثم أتمم البيع",
+        "en": "{name}: the chosen expiry {day} is no longer enough or has passed: choose another on the line, then complete the sale",
+    },
+    "sale.lot_passed_over": {
+        "ar": "بيع من صلاحية {day} باختيار {who}، وكان الأقرب {nearest}",
+        "en": "Sold from expiry {day}, chosen by {who}; the nearest was {nearest}",
+    },
+    "sale.box_expired": {
+        "ar": "العلبة الممسوحة انتهت صلاحيتها ({day}) ولا تُباع: ضعها جانبًا وامسح علبة أخرى",
+        "en": "The scanned box has expired ({day}) and is not sold: put it aside and scan another box",
+    },
+    "sale.box_recalled": {
+        "ar": "العلبة الممسوحة من تشغيلة {batch} وعليها منشور سحب مؤكد ولا تُباع: ضعها جانبًا وراجع تنبيهات السحب",
+        "en": "The scanned box is from batch {batch}, which is under a confirmed recall, and is not sold: put it aside and check the recall alerts",
+    },
+    "sale.box_not_in_stock": {
+        "ar": "العلبة الممسوحة صلاحيتها {day}، ولا يوجد في الرصيد بهذا التاريخ: سُجّلت من الأقرب صلاحية",
+        "en": "The scanned box expires {day}, and the stock holds none with this date: it was taken from the nearest expiry",
+    },
+    "sale.box_two_prices": {
+        "ar": "العلبة الممسوحة صلاحيتها {day}، وفي الرصيد منها بأكثر من سعر: اختر سعر العلبة التي في يدك",
+        "en": "The scanned box expires {day}, and the stock holds it at more than one price: choose the price of the box in your hand",
+    },
+    "sale.line_price_invalid": {
+        "ar": "سعر العلبة غير صحيح: اكتب سعرًا أكبر من صفر بالجنيه والقرش",
+        "en": "The price of the box is not valid: enter a price above zero, in pounds and piasters",
+    },
+    "sale.line_price_hospital": {
+        "ar": "فاتورة مخزن المستشفى تُباع بالسعر المسجل لأن المطالبة تُحسب منه: أكمل البيع كما هو",
+        "en": "An invoice of the hospital's store sells at the registered price, for the claim is counted from it: go on with the sale as it is",
+    },
+    "sale.line_price_above": {
+        "ar": "السعر {price} ج أعلى من السعر المسجل {was} ج: اكتب السبب لتأكيده (مثال: سعر جديد لم يُسجَّل بعد)",
+        "en": "The price {price} EGP is above the registered price {was} EGP: write the reason to confirm it (for example: a new price not registered yet)",
+    },
+    "sale.line_price_below_cost": {
+        "ar": "السعر يخلّي {name} تحت التكلفة، والبيع بخسارة ممنوع لأي حد: اكتب سعرًا أعلى",
+        "en": "The price takes {name} below cost, and selling at a loss is refused for everyone: enter a higher price",
+    },
+    "sale.line_price_least": {
+        "ar": " (أقل سعر للعلبة {price} ج)",
+        "en": " (the lowest price of a box is {price} EGP)",
+    },
+    "sale.line_price_notice": {
+        "ar": "سعر تغيّر داخل فاتورة {no}",
+        "en": "A price changed inside invoice {no}",
+    },
     "sale.line_not_found": {
         "ar": "السطر غير موجود في الفاتورة: حدّث الشاشة واختر الصنف من جديد",
         "en": "Line not found on the invoice: refresh the screen and pick the item again",
     },
     "sale.lines_unavailable": {
-        "ar": "توجد أصناف غير متاحة أو بدون سعر: افتح السطر وحدّد الكمية أو السعر ثم أتمم البيع",
-        "en": "Some items are unavailable or have no price: open the line, set the quantity or the price, then complete the sale",
+        "ar": "{names}: الكمية غير متاحة أو بدون سعر. عدّل السطر ثم أتمم البيع",
+        "en": "{names}: the quantity is not available, or there is no price. Correct the line, then complete the sale",
     },
     "sale.lines_no_price": {
         "ar": "الفاتورة فيها صنف بدون سعر جمهور: اطلب من المالك أو المدير أن يكتب سعره في بطاقة الصنف (أو في سطر فاتورة الشراء)، ثم أتمم البيع. الصنف الذي يُباع مجانًا يُكتب سعره صفرًا",
@@ -208,6 +288,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "sale.safety_pending": {
         "ar": "تنبيهات السلامة الدوائية تحتاج قرارًا قبل إتمام البيع: افتح كل تنبيه واختر القرار أو اكتب سبب التجاوز، ثم أتمم البيع",
         "en": "Drug safety alerts need a decision before completing the sale: open each alert, choose the decision or type the override reason, then complete the sale",
+    },
+    "sale.safety_reason_short": {
+        "ar": "سبب الاستمرار قصير: اكتبه في {n} حروف على الأقل، ثم أتمم البيع",
+        "en": "The reason for going on is too short: write at least {n} letters, then complete the sale",
     },
     "sale.patient_phone_required": {
         "ar": "صرف السودوإفيدرين يحتاج رقم الهاتف المحمول للمريض (11 رقمًا) في خانة بيانات المريض، للتحقق من عدم الصرف له خلال أسبوع",
@@ -1067,6 +1151,35 @@ MESSAGES.update({
         "ar": "{name}: تعود الموافقة عندما يسجّل الدخول بكلمة المرور من جديد، والأفضل أن يغيّر رقمه السري",
         "en": "{name}: approval comes back when he signs in with his password again, and it is better that he changes his PIN",
     },
+    # what an approval opens, line by line (core/approval_words.py)
+    "approval.open_colleague": {"ar": "فتح فاتورة باعها شخص آخر", "en": "Open an invoice someone else sold"},
+    "approval.fact_invoice": {"ar": "رقم الفاتورة", "en": "Invoice"},
+    "approval.fact_old_invoice": {"ar": "رقمها في البرنامج القديم", "en": "Its number in the old program"},
+    "approval.fact_seller": {"ar": "البائع", "en": "Sold by"},
+    "approval.fact_sold_at": {"ar": "وقت البيع", "en": "Sold at"},
+    "approval.fact_late": {"ar": "مدة المرتجع", "en": "Return period"},
+    "approval.late": {"ar": "مرّ {age} يومًا، والمدة {days}", "en": "{age} days have passed, the period is {days}"},
+    "approval.fact_goods": {"ar": "يرجع للمخزون", "en": "Back to stock"},
+    "approval.fact_more": {"ar": "وأصناف أخرى", "en": "And more items"},
+    "approval.fact_new_total": {"ar": "فاتورة الاستبدال", "en": "Replacement invoice"},
+    "approval.fact_refund": {"ar": "يُرد للعميل", "en": "Refund to the customer"},
+    "approval.fact_reason": {"ar": "السبب", "en": "Reason"},
+    "approval.fact_customer": {"ar": "العميل", "en": "Customer"},
+    "approval.fact_total": {"ar": "إجمالي الفاتورة", "en": "Invoice total"},
+    "approval.fact_credit": {"ar": "آجل على حسابه", "en": "On his account"},
+    "approval.fact_owes_now": {"ar": "عليه الآن", "en": "He owes now"},
+    "approval.fact_owes_after": {"ar": "عليه بعدها", "en": "He will owe"},
+    "approval.fact_limit": {"ar": "حد الآجل", "en": "Credit limit"},
+    "approval.fact_warning": {"ar": "التنبيه", "en": "Warning"},
+    "approval.fact_item": {"ar": "الصنف", "en": "Item"},
+    "approval.fact_before": {"ar": "القيمة قبل الخصم", "en": "Value before the discount"},
+    "approval.fact_amount": {"ar": "المبلغ", "en": "Amount"},
+    "approval.fact_from": {"ar": "يسلّمه", "en": "Handed over by"},
+    "approval.fact_supplier": {"ar": "المورد", "en": "Supplier"},
+    "approval.fact_count": {"ar": "عدد الأصناف", "en": "Number of items"},
+    "approval.fact_price_now": {"ar": "السعر الآن", "en": "Price now"},
+    "approval.fact_price_new": {"ar": "السعر الجديد", "en": "New price"},
+    "approval.fact_change": {"ar": "تغيير الرصيد", "en": "Stock change"},
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1617,8 +1730,8 @@ MESSAGES.update({
         "en": "An item is not saved without a public price: write the pack's public price, or choose 'Item has no price' if it has none (a sample or a gift), or choose 'Service' for it",
     },
     "catalog.price_permission_required": {
-        "ar": "لا يُحفظ الصنف بدون سعر جمهور: محتاج صلاحية تعديل السعر لكتابته، أو اجعله خدمة إن كان بلا سعر",
-        "en": "An item is not saved without a public price: you need the price-editing permission to write it, or make it a service if it has no price",
+        "ar": "لا يُحفظ الصنف بدون سعر جمهور، وكتابته محتاجة صلاحية تعديل السعر: اطلب من المالك أو المدير إضافته",
+        "en": "An item is not saved without a public price, and writing it needs the price-editing permission: ask the owner or a manager to add it",
     },
     "catalog.no_price_with_price": {
         "ar": "«الصنف بدون سعر» لا يُجمع مع سعر: امسح السعر أو أزل العلامة، ثم احفظ",
@@ -1715,6 +1828,10 @@ MESSAGES.update({
     "sale.item_discount_exceeds": {
         "ar": "الخصم {discount} ج أكبر من قيمة الصنف {gross} ج: قلّل الخصم الأول ثم أعد المحاولة",
         "en": "The discount {discount} EGP is bigger than the item value {gross} EGP: lower the discount first, then try again",
+    },
+    "sale.discount_past_line": {
+        "ar": "«{name}»: الخصم المكتوب عليه {discount} ج أصبح أكبر من قيمته {gross} ج: عدّل خصمه الأول ثم أعد المحاولة",
+        "en": "“{name}”: the discount written on it, {discount} EGP, is now bigger than its value, {gross} EGP: change its discount first, then try again",
     },
     "sale.invoice_discount_exceeds": {
         "ar": "خصم الفاتورة {discount} ج أكبر من قيمتها {left} ج: قلّل الخصم الأول ثم أعد المحاولة",
@@ -2466,6 +2583,14 @@ MESSAGES.update({
         "ar": "هذا السطر عليه بونص: يُرجع كله (المدفوع والبونص) — أو اكتب سبب المرتجع الجزئي",
         "en": "This line carries a bonus: it goes back whole (paid and bonus) — or write the reason for a partial return",
     },
+    "returns.bonus_value_needed": {
+        "ar": "«{name}»: اشتريته ومعه بونص؛ اكتب قيمة العلبة كما في إيصال المورد (صفر لو لم يحسبها)",
+        "en": "“{name}” came with a bonus: write the value of a box as on the supplier's receipt (zero if he counted none)",
+    },
+    "returns.named_line_short": {
+        "ar": "«{name}»: الباقي في الرصيد مما سُجّل {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
+        "en": "“{name}”: only {left} units of what was registered are still in stock and {qty} are asked for: the stock went down since. Cancel the request and correct the register first",
+    },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
@@ -2545,6 +2670,14 @@ MESSAGES.update({
     "net.tls_address_not_local": {
         "ar": "العنوان أو الاسم {address} ليس على شبكة الصيدلية المحلية، وشهادة الصيدلية مسموح لها بشبكة الصيدلية فقط (عناوين الشبكة المحلية، وlocalhost، والأسماء المنتهية بـ .local): وصّل الجهاز على شبكة محلية، أو أوقف HTTPS للهواتف وارجع إلى http",
         "en": "The address or name {address} is not on the shop's local network, and the pharmacy certificate may only sign for it (local network addresses, localhost, and names ending in .local): put the PC on a local network, or turn HTTPS for phones off and go back to plain http",
+    },
+    "net.windows_this_pc_only": {
+        "ar": "سؤال ويندوز يظهر على شاشة الكمبيوتر نفسه: افتح هذه الشاشة من كمبيوتر الصيدلية واضغط الزر هناك.",
+        "en": "Windows asks on the PC's own screen: open this page on the pharmacy's PC and press the button there.",
+    },
+    "net.turn_on_first": {
+        "ar": "شغّل الهاتف على شبكة الصيدلية أولًا (الخطوة 1)، ثم اسمح له من ويندوز.",
+        "en": "Turn the shop network on first (step 1), then let Windows allow it.",
     },
     "net.tls_ca_missing": {
         "ar": "شهادة الجذر غير موجودة على هذا الجهاز: شغّل HTTPS للهواتف أولًا من شاشة الشبكة",

@@ -13,7 +13,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 
 
-from ..catalog.normalize import spelling_key, spelling_sql
+from ..catalog.normalize import letters_sql, normalize_text, spelling_key, spelling_sql
 from ..core.clock import local_day_bounds, local_day_text, local_month_sql, local_today
 
 # update 1: a name also matches by its Arabic spelling key (جالهوم = جلهوم, ى/ي, ة/ه), every word of the query
@@ -59,6 +59,7 @@ def search_terms(q: str) -> list[str]:
 # update 1 (owner 21/11: «د محمد الشربيني», E-Stock code 335, not found): titles are not part of the name
 _TITLES = {"د", "دكتر", "لدكتر", "دكتره", "لدكتره", "دك", "ا", "استاذ", "ستاذ", "استذ", "ستذ", "م", "مهندس", "مهندسه"}
 _TITLE_PREFIXES = ("", "د/ ", "د/", "د ", "د. ", "د.", "دكتر ", "لدكتر ", "دكتره ")   # in spelling_sql form
+_TITLE_LETTERS = ("", "د/ ", "د/", "د ", "د. ", "د.", "دكتور ", "الدكتور ", "دكتوره ", "الدكتوره ")   # the same titles as they are written
 ESTOCK_TAG = "كود إي ستوك: "
 # the E-Stock code as a number, for sorting (the move writes «كود إي ستوك: N» first in the notes)
 CODE_SQL = (f"CASE WHEN substr(coalesce(c.notes,''), 1, {len(ESTOCK_TAG)}) = '{ESTOCK_TAG}'"
@@ -84,17 +85,23 @@ def search_clause(q: str) -> tuple[str, list, str, list]:
     code_params = [ESTOCK_TAG + code, ESTOCK_TAG + code + "؛", ESTOCK_TAG + code + "؛"]
     parts.append(code_sql)
     params += code_params
-    # owner 21/11: the exact code first, then names starting with what was typed (a title before it allowed),
-    # then the rest
-    key = " ".join(words)
-    pre_sql, pre_params = ["substr(c.name, 1, length(?)) = ?"], [q, q]
-    if key:
-        name_key = spelling_sql("c.name")
-        for t in _TITLE_PREFIXES:
-            pre_sql.append(f"substr({name_key}, 1, length(?)) = ?")
-            pre_params += [t + key, t + key]
-    rank = f"CASE WHEN {code_sql} THEN 0 WHEN ? <> '' AND ({' OR '.join(pre_sql)}) THEN 1 ELSE 2 END"
-    return " OR ".join(f"({p})" for p in parts), params, rank, code_params + [q] + pre_params
+    # owner 21/11: the exact code first, then names starting with what was typed (a title before it allowed), then the rest.
+    # The letters as they were typed come before a name that is only spelled near it: «محمود» stood after five «محمد» (a debt
+    # goes to the account that is chosen, and Enter chooses the first; the tester's day, 23/12/2026)
+    typed = [w for w in normalize_text(q.replace("/", " ").replace(".", " ")).split() if spelling_key(w) and spelling_key(w) not in _TITLES]
+    name = letters_sql("c.name")
+
+    def begins(expr, prefixes, start):
+        return [f"substr({expr}, 1, length(?)) = ?"] * len(prefixes), [x for t in prefixes for x in (t + start, t + start)]
+    first_sql, first_params = begins("c.name", ("",), q)
+    if typed:
+        a, b = begins(name, _TITLE_LETTERS, " ".join(typed))
+        first_sql, first_params = first_sql + a, first_params + b
+    held = " AND ".join([f"instr(' '||{name}, ?) > 0"] * len(typed)) or "0"        # every word typed begins a word of the name
+    near_sql, near_params = begins(spelling_sql("c.name"), _TITLE_PREFIXES, " ".join(words)) if words else (["0"], [])
+    rank = (f"CASE WHEN {code_sql} THEN 0 WHEN ? <> '' AND ({' OR '.join(first_sql)}) THEN 1 WHEN {held} THEN 2"
+            f" WHEN {' OR '.join(near_sql)} THEN 3 ELSE 4 END")
+    return " OR ".join(f"({p})" for p in parts), params, rank, code_params + [q] + first_params + [" " + w for w in typed] + near_params
 
 
 def phone_forms(ph: str) -> list[str]:
@@ -285,6 +292,9 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
         "SELECT s.id, s.sale_no, s.total, s.completed_at, s.status FROM sales s WHERE s.org_id=? AND s.customer_id=?"
         f" AND s.status<>'draft'{mine} ORDER BY s.completed_at DESC LIMIT 30",
         (ctx.org_id, cid) + (() if not mine else (ctx.user_id,)))]
+    # what a colleague sold him is not shown to this person, and is never said to be nothing: how many, and no more
+    out["sales_not_shown"] = db.one("SELECT count(*) n FROM sales s WHERE s.org_id=? AND s.customer_id=? AND s.status<>'draft' AND s.created_by<>?",
+                                    (ctx.org_id, cid, ctx.user_id))["n"] if mine else 0
     today = today or local_today()
     refills = []
     for r in db.all("SELECT r.*, i.name_en, i.name_ar, i.pack_size, i.base_unit_name,"
