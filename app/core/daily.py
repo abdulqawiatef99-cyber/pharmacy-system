@@ -58,7 +58,7 @@ def run(db: Database, today: date | None = None) -> int:
         soon = (today + timedelta(days=30)).isoformat()
         soon_ids = {r["batch_key"] for r in db.all(
             "SELECT DISTINCT sb.batch_key FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=?"
-            f" AND sb.qty>0 AND {LAST_DAY}>=? AND b.expiry_date<=?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
+            f" AND sb.qty>0 AND {LAST_DAY} BETWEEN ? AND ?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
         # selling much faster than usual: last 7 days vs the 8 weeks before
         lo7, _ = local_day_bounds(today - timedelta(days=7))
         lo63, _ = local_day_bounds(today - timedelta(days=63))
