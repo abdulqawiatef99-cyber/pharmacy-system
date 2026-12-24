@@ -54,6 +54,7 @@ STRIP = _w("شريط شرائط شرايط شريحة strip strips")
 LIQUID = _w("شراب شرب syrup syrups syr syrp سيرب معلق suspension susp elixir اكسير linctus")
 EYE_DROPS = _w("قطرة قطره قطرات")
 DROPS = _w("نقط نقاط نقطة drop drops")
+RUBBED = _w("مساج massage جل جيل gel")
 SKIN = _w("كريم مرهم جل جيل لوشن لوسيون ايملجل فازلين رغوة رغوه دهان vaseline foam cream crm creme ointment oint gel emulgel emulsion lotion")
 SUPP = _w("لبوس لبوسة لبوسه لبوسات اقماع أقماع قمع تحاميل تحميلة supp supps suppository suppositories ovule ovules pessary pessaries")
 VAGINAL = _w("مهبلي مهبلى مهبلية مهبل vaginal vag")
@@ -223,7 +224,7 @@ def _judge(toks: tuple[str, ...], form: str, unit: str, cold: str) -> Judged:
         return out("care")
     if ("رول", "اون") in pairs or ("roll", "on") in pairs:
         said.append("رول اون")
-        return out("care")
+        return out("skin" if have & RUBBED else "care")   # «رول اون مساج جل» is rubbed on a sore back; a deodorant says neither word
     if any_of(SWEAT):
         return out("care", bool(have & SMELL) and not have & BEAUTY, "beauty")
     if have & SOLD_BY_LOOK and any_of(SOLD_BY_LOOK):
