@@ -2599,6 +2599,10 @@ MESSAGES.update({
         "ar": "«{name}»: الباقي في الرصيد مما سُجّل {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
         "en": "“{name}”: only {left} units of what was registered are still in stock and {qty} are asked for: the stock went down since. Cancel the request and correct the register first",
     },
+    "returns.lot_kept_for_supplier": {
+        "ar": "«{name}» تشغيلة {lot} معزولة لمرتجع الشركة. سجّل استلام الشركة، أو أخرجها من سجل المنتهي أولًا",
+        "en": "“{name}”, lot {lot}, is set aside for the supplier. Record what the supplier took, or take it out of the expired register first",
+    },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
         "en": "The number of boxes is larger than what you bought from this supplier; {left_boxes} boxes ({left_units} units) remain",
