@@ -16766,8 +16766,11 @@ async function viewExpiredReturns() {
     });
     act("[data-out]", async (b) => { if (!confirmInline(b)) return; await post(`/api/expired-returns/${b.dataset.out}/undo`); await load(); });
     act("[data-ask]", async (b) => {
-      const r = await post("/api/expired-requests", { supplier_id: b.dataset.ask, rows: D.register.filter((x) => x.supplier_id === b.dataset.ask).map((x) => x.id) });
-      toast(`✓ طلب رقم ${r.request_no}`); await load(); printInFrame(`/expired-request/${encodeURIComponent(r.id)}`);
+      // a request is received as one return, so it is as long as one: what is over stays in the register, under the same button
+      const all = D.register.filter((x) => x.supplier_id === b.dataset.ask).map((x) => x.id), rows = all.slice(0, D.longest);
+      const r = await post("/api/expired-requests", { supplier_id: b.dataset.ask, rows });
+      toast(all.length > rows.length ? `✓ طلب رقم ${r.request_no} بأول ${rows.length} سطر، وباقي ${all.length - rows.length}: اضغط تاني لطلب جديد` : `✓ طلب رقم ${r.request_no}`);
+      await load(); printInFrame(`/expired-request/${encodeURIComponent(r.id)}`);
     });
     act("[data-print]", async (b) => printInFrame(`/expired-request/${encodeURIComponent(b.dataset.print)}`));
     act("[data-late]", async (b) => printInFrame(`/expired-request/${encodeURIComponent(b.dataset.late)}?late=1`));
