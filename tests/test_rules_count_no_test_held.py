@@ -34,10 +34,11 @@ class Case(Refusals, CountCase):
 
 class TestCountedInTwoPlaces(Case):
     def test_what_is_sold_after_both_were_counted_stops_nothing(self):
-        """Three on the shelf and two in the store room, then one is sold: both places were counted before it, so the count is right as it
-        stands, five less one."""
+        """Three on the shelf and two in the store room, another item sold between them, then one of this: both its places were counted before
+        it was sold, so the count is right as it stands, five less one."""
         sid = self.cnt.create(self.ctx, title="جرد")
         self.count(sid, self.b, 3, "الرف")
+        self.sold(self.c, 1)
         self.count(sid, self.b, 2, "المخزن")
         self.sold(self.b, 1)
         self.assertEqual(self.problem(sid), [None])
@@ -83,6 +84,14 @@ class TestWhatWasNotCounted(Case):
         self.zero(sid)
         self.assertEqual(self.db.one("SELECT title FROM notifications WHERE kind='stock_loss'")["title"],
                          "تسوية جرد «جرد»: شطب 3 سطر — 13 وحدة (10.00 ج بالتكلفة للسطور اللي ليها تكلفة، ومش شامل 2 بدون تكلفة مسجلة)")
+
+
+    def test_the_answer_to_zeroing_is_yes_or_no(self):
+        sid = self.cnt.create(self.ctx, title="جرد")
+        self.count(sid, self.a, 20)
+        for flag in ("yes", 1, None):
+            with self.subTest(flag=flag):
+                self.refused(ValidationFailed, "قيمة تصفير الأصناف غير المجرودة غير صحيحة", lambda: self.cnt.approve(self.ctx, sid, zero_uncounted=flag, reason=GONE))
 
 
 class TestTheSmallCountOfTheDay(Case):

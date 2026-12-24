@@ -1,5 +1,6 @@
-"""The refusals of buying that no test had ever seen: 48 of the 151 of the purchase invoice, the return to a supplier and the supplier's
-account (counted on 24/12/2026: every test that needs no browser was run, and each line that refuses was looked at).
+"""The refusals of buying that no test had ever seen: 52 of the 151 of the purchase invoice, the return to a supplier and the supplier's
+account (counted on 24/12/2026: every test that needs no browser was run, and each line that refuses was looked at). 48 of them are here; the
+other four stand behind a check that refuses the same thing first.
 
 Each entry here is a person's mistake or a late screen; the server refuses it in the words of the program, with its code, and nothing of
 the pharmacy moves: every table is the same before and after. Synthetic data only."""
