@@ -22,6 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..catalog.normalize import pack_question
 from ..core import audit, notify, people
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id
@@ -654,7 +655,7 @@ class Sales:
             if self._batch_order else " AND m.batch_id=sb.batch_key"
         )
         rows = self.db.all(
-            "SELECT sb.item_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.public_price,"
+            "SELECT sb.item_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.public_price, " + LAST_DAY + " last_day,"
             " EXISTS (SELECT 1 FROM recall_matches m WHERE m.org_id=sb.org_id AND m.item_id=sb.item_id"
             + recalled_lot + " AND (m.status='confirmed' OR (m.status='handled' AND EXISTS ("
             "              SELECT 1 FROM stock_movements sm WHERE sm.org_id=sb.org_id AND sm.branch_id=sb.branch_id"
@@ -669,7 +670,8 @@ class Sales:
             return out                           # no hospital lots before 0039
         today = self.today.isoformat()
         for r in map(dict, rows):
-            out[r.pop("item_id")].append({**r, "expired": bool(r["expiry_date"] and r["expiry_date"] < today)})
+            last = r.pop("last_day")
+            out[r.pop("item_id")].append({**r, "expired": bool(last and last < today)})
         return out
 
     def _sellable(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
@@ -958,6 +960,8 @@ class Sales:
             if any(a.get("expiry_date") and (date.fromisoformat(a["expiry_date"]) - self.today).days
                    < NEAR_EXPIRY_DAYS for a in plan):
                 l["near_expiry"] = True
+            if s["status"] == "draft" and any((a.get("expiry_date") or "")[:7] == self.today.isoformat()[:7] for a in plan):
+                l["last_month"] = True       # still sold (owner 23/12/2026), and most customers take the printed month for expired
             subtotal += gross
             discount += disc
             lines.append(l)

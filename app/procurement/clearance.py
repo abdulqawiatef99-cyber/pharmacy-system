@@ -22,6 +22,7 @@ from fractions import Fraction
 
 from ..core.clock import local_day_bounds, local_today
 from ..core.errors import NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
@@ -53,7 +54,7 @@ def _lots(db: Database, ctx: Context, today: date, item_ids=None) -> dict[str, l
             " END, i.public_price) price FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
             " AND b.org_id=sb.org_id JOIN items i ON i.id=sb.item_id AND i.org_id=sb.org_id WHERE sb.org_id=? AND"
             " sb.branch_id=? AND sb.qty>0 AND i.status='active' AND i.is_service=0 AND (coalesce(i.hidden,0)=0 OR ?)"
-            " AND (b.expiry_date IS NULL OR b.expiry_date>=?)" + NOT_COVER + UNDECIDED + pick +
+            " AND (b.expiry_date IS NULL OR " + LAST_DAY + ">=?)" + NOT_COVER + UNDECIDED + pick +
             " ORDER BY i.id, b.expiry_date IS NULL, b.expiry_date, sb.batch_key",
             (ctx.org_id, ctx.branch_id, int(ctx.can("items.hidden")), today.isoformat(), *args)):
         out.setdefault(r["item_id"], []).append({**dict(r), "pack_size": max(int(r["pack_size"] or 1), 1)})

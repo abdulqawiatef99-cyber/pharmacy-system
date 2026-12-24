@@ -9,6 +9,7 @@ from math import lcm
 
 from ..core import accounts, notify
 from ..core.errors import ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
@@ -210,7 +211,7 @@ def expiry_strip(db: Database, ctx: Context, months: int, today: date | None = N
     cutoff = out["cutoff"]
     hidden = int(ctx.can("items.hidden"))
     n = db.one(
-        "SELECT count(*) n, coalesce(sum(CASE WHEN b.expiry_date < ? THEN 1 ELSE 0 END), 0) expired"
+        f"SELECT count(*) n, coalesce(sum(CASE WHEN {LAST_DAY} < ? THEN 1 ELSE 0 END), 0) expired"
         " FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key JOIN items i ON i.id=sb.item_id"
         " WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL"
         " AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy' AND (i.hidden=0 OR ?)",
@@ -242,8 +243,8 @@ def stock_report(db: Database, ctx: Context, today: date | None = None, months: 
     # the expired and the still-sellable are read apart, each with its own limit: 500 expired lots used to fill
     # the list and push every lot that is still sellable out of it, with no sign the list was cut (b-stock 5)
     # one flag per list: with one flag for both, the screen could not say which list was cut (M-044)
-    for list_name, cond, args in (("expired", "b.expiry_date < ?", (today.isoformat(),)),
-                                  ("near_expiry", "b.expiry_date >= ? AND b.expiry_date <= ?",
+    for list_name, cond, args in (("expired", f"{LAST_DAY} < ?", (today.isoformat(),)),
+                                  ("near_expiry", f"{LAST_DAY} >= ? AND b.expiry_date <= ?",
                                    (today.isoformat(), soon))):
         rows = db.all(
             "SELECT i.id item_id, i.name_en, i.name_ar, i.pack_size, i.base_unit_name, b.batch_no, b.expiry_date, sb.qty,"
@@ -353,7 +354,7 @@ def home(db: Database, ctx: Context) -> dict:
         n = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
                    " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<=? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, soon))["c"]
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=? AND sb.branch_id=?"
-                         " AND sb.qty>0 AND b.expiry_date IS NOT NULL AND b.expiry_date<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
+                         f" AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<? AND coalesce(b.owner,'pharmacy')='pharmacy'", (ctx.org_id, ctx.branch_id, today.isoformat()))["c"]
         if expired:
             out["alerts"].append({"level": "error", "text": f"{expired} تشغيلة انتهت صلاحيتها وبها رصيد — ارفعها من الرف", "link": "#/reports"})
         if n - expired > 0:

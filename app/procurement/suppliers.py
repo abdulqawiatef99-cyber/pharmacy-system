@@ -10,6 +10,7 @@ from math import floor
 from ..catalog import repack
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory.service import PHARMACY_OWNED
@@ -346,8 +347,8 @@ def shortages(db: Database, ctx: Context, today: date | None = None) -> list[dic
     # as in the plan (N5): the hospital's boxes hid that the pharmacy had none of its own left
     rows = db.all(
         "WITH st AS (SELECT sb.item_id, sum(sb.qty) - coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
-        "  b.expiry_date<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
+        f"  {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) q, coalesce(sum(CASE WHEN b.expiry_date IS NOT NULL AND"
+        f"  {LAST_DAY}<? THEN sb.qty ELSE 0 END),0) x FROM stock_balances sb LEFT JOIN batches b"
         "  ON b.id=nullif(sb.batch_key,'') WHERE sb.org_id=? AND sb.branch_id=?" + PHARMACY_OWNED + " AND sb.batch_key NOT IN"
         "  (SELECT batch_id FROM recall_matches WHERE org_id=? AND status='confirmed' AND batch_id IS NOT NULL) GROUP BY sb.item_id),"
         " w AS MATERIALIZED (SELECT m.item_id, m.qty_delta FROM stock_movements m" + OWN_LOT + " WHERE m.org_id=? AND +m.branch_id=?"

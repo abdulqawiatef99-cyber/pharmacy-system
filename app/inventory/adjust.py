@@ -12,7 +12,8 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import audit, notify
-from ..core.expiry_rules import EXPIRED_STOCK_REASON, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired
+from ..core.expiry_rules import (EXPIRED_STOCK_REASON, LAST_DAY, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired, last_day,
+                                 month_stops_first)
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.messages import day_read
 from ..core.permissions import Context
@@ -98,7 +99,7 @@ def plan_take(db: Database, ctx: Context, item_id: str, qty: int, *, batch_id: s
     expired_only, params = "", [ctx.org_id, branch_id, item_id]
     if reason == "expired":
         from ..sales.service import local_today
-        expired_only = " AND b.expiry_date < ?"
+        expired_only = f" AND {LAST_DAY} < ?"
         params.append(local_today().isoformat())
     if pharmacy_only:
         expired_only += " AND coalesce(b.owner,'pharmacy')='pharmacy'"
@@ -170,7 +171,7 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
     with db.transaction():
         lot = None
         if batch_id:
-            lot = db.one("SELECT expiry_date, coalesce(owner,'pharmacy') o FROM batches"
+            lot = db.one("SELECT expiry_date, expiry_precision, coalesce(owner,'pharmacy') o FROM batches"
                          " WHERE id=? AND org_id=? AND item_id=?", (batch_id, ctx.org_id, item_id))
             if not lot:
                 raise NotFound("التشغيلة لا تخص هذا الصنف")
@@ -198,8 +199,8 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
         if qty_delta > 0 and (typed or batch_id):
             from ..sales.service import local_today
             today = local_today()
-            lot_expiry = typed[1] if typed else lot["expiry_date"]
-            expired = is_expired(lot_expiry, today)
+            held = {"expiry_date": typed[1], "expiry_precision": typed[2]} if typed else lot
+            expired = is_expired(last_day(held, month_stops_first(db, ctx.org_id)), today)
             if expired and len(note or "") < 5:
                 raise ValidationFailed(EXPIRED_STOCK_REASON + " في خانة الملاحظة", code="expired_stock_reason_required")
         if typed and qty_delta > 0:
@@ -228,7 +229,7 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
             # or recalled lot would become sellable untracked stock. Same rule as the stocktake: add it by lot.
             # a hospital-owned expired/recalled lot is not sellable stock of ours and must not force the lot
             if db.one("SELECT 1 FROM batches b WHERE b.org_id=? AND b.item_id=?" + inv.PHARMACY_OWNED +
-                      " AND (b.expiry_date<? OR EXISTS (SELECT 1 FROM recall_matches m"
+                      f" AND ({LAST_DAY}<? OR EXISTS (SELECT 1 FROM recall_matches m"
                       " WHERE m.org_id=b.org_id AND m.batch_id=b.id AND m.status IN ('confirmed','handled')))"
                       " LIMIT 1", (ctx.org_id, item_id, local_today().isoformat())):
                 raise Conflict(f"«{name}»: فيه تشغيلة منتهية أو مسحوبة؛ الزيادة لازم تتسجل على التشغيلة الفعلية",
@@ -252,7 +253,7 @@ def adjust(db: Database, ctx: Context, item_id: str, *, qty_delta: int | None = 
                      after={"qty": current + qty_delta, "reason": reason, "note": note, "batch": batch_id, "value": value})
         if expired:
             notify.emit(db, ctx, "expired_stock_accepted", "warning",
-                        f"زيادة رصيد على تشغيلة منتهية: {name} ({day_read(lot_expiry)})", note, "batch", batch_id)
+                        f"زيادة رصيد على تشغيلة منتهية: {name} ({day_read(held["expiry_date"])})", note, "batch", batch_id)
         if value < 0 or known_cost is None:
             worth = f"{-value / 100:,.2f} ج بالتكلفة" if known_cost is not None else "بدون تكلفة مسجلة"
             # a surplus on an item with no recorded cost adds stock worth nothing on the books, and it used to

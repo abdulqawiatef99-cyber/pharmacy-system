@@ -10,6 +10,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -230,7 +231,7 @@ def stock_for_item(db: Database, ctx: Context, item_id: str, branch_id: str | No
     args: tuple = ()
     if sellable_only:
         from ..sales.service import local_today
-        only = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR b.expiry_date>=?)")
+        only = (" AND coalesce(b.owner,'pharmacy')='pharmacy' AND (b.expiry_date IS NULL OR " + LAST_DAY + ">=?)")
         args = (local_today().isoformat(),)
     rows = db.all(
         "SELECT sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.expiry_precision"
