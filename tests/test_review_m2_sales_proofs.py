@@ -113,6 +113,7 @@ async function fetch(path, opts) { sent.push(opts.headers["Idempotency-Key"] ?? 
   if (lose) throw new TypeError("network"); return { ok: true, status: 200, json: async () => ({}) }; }
 """
         code = harness + JS[start:end] + """
+linkLost = linkBack = () => {};          // the strip that says the PC does not answer, and its own questions, are not asked here
 (async () => {
   const out = [];
   for (const [path, body, wait, l] of %s) {

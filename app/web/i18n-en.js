@@ -5061,6 +5061,7 @@ window.I18N_EN = {
 "الكود فارغ، امسحه مرة أخرى": "The code is empty: scan it again",
 "الكود ناقص — امسحه مرة أخرى أو اكتبه": "The code is incomplete — scan it again or type it",
 "قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى": "The box after it was read and not recorded: scan it again",
+"البيع يتم الآن، ولم تُسجَّل هذه العلبة: امسحها بعد إتمامه": "The sale is being completed and this box was not recorded: scan it after it is done",
 "امسح بالكاميرا": "Scan with the camera",
 "امسح صنف بالكاميرا": "Scan an item with the camera",
 "الكشّاف": "Light",

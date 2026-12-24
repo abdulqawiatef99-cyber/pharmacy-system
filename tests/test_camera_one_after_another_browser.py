@@ -61,7 +61,8 @@ const { chromium } = require('playwright');
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   const p = await ctx.newPage(), out = {};
   await p.addInitScript(() => {               // the sound and the light of a phone, written down
-    window.__beeps = []; window.__light = [];
+    window.__beeps = []; window.__light = []; window.__read = 0;
+    navigator.vibrate = (x) => { if (x === 30) window.__read += 1; return true; };       // 30: a code was read
     const make = AudioContext.prototype.createOscillator;
     AudioContext.prototype.createOscillator = function () { const o = make.call(this), start = o.start.bind(o);
       o.start = (t) => { window.__beeps.push(Math.round(o.frequency.value)); return start(t); }; return o; };
@@ -76,6 +77,18 @@ const { chromium } = require('playwright');
     localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); }, [user, pw]);
   const until = (fn, arg) => p.waitForFunction(fn, arg, { timeout: 45000, polling: 50 });
   const last = () => p.evaluate(() => document.querySelector('dialog.scan-dialog [data-last]').innerText.replace(/\s+/g, ' ').trim());
+  if (where === 'pays at once') {                 // two boxes read, and «إتمام البيع» before the first of them was answered
+    await p.route((u) => u.pathname === '/api/items' && u.searchParams.get('scan') === '1', async (r) => { await new Promise((k) => setTimeout(k, 2500)); await r.continue(); });
+    await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
+    await p.tap('#posCam'); await until(() => window.__read >= 2);
+    out.answered = await p.evaluate(() => window.__beeps.length);
+    await p.tap('#posDone'); await until(() => window.__read >= 3);
+    out.third = await p.evaluate(() => [document.querySelector('#toast').innerText, window.__beeps.slice(-2)]);
+    await until(() => document.querySelector('#saleDone')); await p.waitForTimeout(400);
+    out.next = await p.evaluate(async () => (await (await fetch('/api/sales/drafts')).json()).drafts.map((d) => d.lines));
+    out.done = await p.evaluate(() => document.querySelector('#saleDone').innerText.replace(/\s+/g, ' ').trim());
+    console.log(JSON.stringify(out)); await b.close(); return;
+  }
   if (where === 'slow') {
     await p.route((u) => u.pathname === '/api/items' && u.searchParams.get('scan') === '1', async (r) => { await new Promise((k) => setTimeout(k, 2500)); await r.continue(); });
     await p.goto(base + '/#/pos'); await p.waitForSelector('#posCam'); await p.waitForTimeout(400);
@@ -200,6 +213,19 @@ class TestOneBoxAfterAnotherBeforeTheCamera(APICase):
         self.assertEqual(out["beeps"], [1760, 330, 262])
         self.assertIn("الكود ليس على صنف", out["says"])
         self.assertEqual(out["lines"], [1])
+
+    def test_a_box_that_waits_for_its_turn_is_on_the_invoice_he_pays(self):
+        """The second reader, on 967: the second code was in the camera's own line and not among the invoice's work, so the payment
+        went out with the first box alone."""
+        path = film(self.tmp / "pays.mjpeg", [(None, 30), (A, 45), (None, 10), (B, 60), (A, 45), (None, 900)])
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, path, "pays at once")
+        self.assertEqual(out["answered"], 0, "the press has to come before the first answer, or nothing is tried here")
+        self.assertIn("35.50", out["done"])
+        # a third box, shown while the sale was being completed, is on neither invoice, and he is told so at once
+        self.assertIn("امسحها بعد إتمامه", out["third"][0])
+        self.assertEqual((out["third"][1], out["next"]), ([330, 262], [0]))
+        self.assertEqual([tuple(r) for r in self.db.all("SELECT s.status, s.total, (SELECT count(*) FROM sale_lines l WHERE l.sale_id=s.id) FROM sales s WHERE s.status='completed'")],
+                         [("completed", 3550, 2)])
 
     def test_a_box_waiting_behind_a_question_is_told(self):
         path = film(self.tmp / "behind.mjpeg", [(None, 30), (UNKNOWN, 45), (None, 10), (A, 60), (None, 600)])
