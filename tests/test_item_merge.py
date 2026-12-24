@@ -14,8 +14,12 @@ from app.db import new_id
 from app.inventory import service as inv
 from app.inventory.counting import Counting
 from app.procurement import demand
+from app.inventory import layers
+from app.recalls.service import Recalls
 from app.sales.cash import CashDrawer
+from app.sales.named import Typed
 from app.sales.service import Sales
+from tests import test_cost_layers as per_box
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_api import H, APICase
@@ -108,6 +112,13 @@ class TestOneItem(Two):
             self.assertEqual(matching.match_line(self.db, self.ctx.org_id, supplier_id=self.sup, **line).item_id, self.kept, line)
         self.assertEqual((card(self.db, self.ctx, self.gone)["merged_into"]["item_id"], [m["code"] for m in card(self.db, self.ctx, self.kept)["merged_here"]]), (self.kept, ["702"]))
 
+    def test_the_old_name_names_it_and_a_piece_of_it_does_not(self):
+        self.merge()
+        for q, named in (("زانميرج", True), ("زانميرج 500", True), ("702", True), ("zanmerge", True)):
+            r = search(self.db, self.ctx, q)
+            self.assertEqual([(i["id"], bool(Typed(q, r["hint"]).rank(i))) for i in r["items"]], [(self.kept, named)], q)      # Enter at the sale takes it
+        self.assertEqual(mg.by_old_name(self.db, self.ctx.org_id, "ميرج"), [])                                                  # the middle of a word is no name
+
     def test_a_code_with_a_twin_of_its_own(self):
         other = self.item("E702", name_en="Zanother 10 tab")
         self.merge()
@@ -189,6 +200,73 @@ class TestTheWayBack(Two):
         self.assertEqual(cat.update_item(self.db, self.ctx, self.kept, {"status": "active"})["status"], "active")      # any other card sleeps and wakes as before
 
 
+class TestEachBoxAtItsOwnCost(Two):
+    """While the cost of each box is kept (ADR-032), every arrival of a lot goes to the other card as it was, and comes back so."""
+    open_now, sound, rows = per_box.Case.open_now, per_box.Case.sound, per_box.Case.rows
+
+    def setUp(self):
+        super().setUp()
+        self.stock(self.gone, "B1", FAR, 4, "12")                                        # the same lot, bought again cheaper: 6 at 18, 4 at 12
+
+    def left(self, item):
+        return [(r["no"], r["qty_left"], int(Decimal(r["unit_cost"])), r["basis"]) for r in self.db.all(
+            "SELECT b.batch_no no, l.* FROM cost_layers l JOIN batches b ON b.id=l.batch_key WHERE l.item_id=? AND l.qty_left>0 ORDER BY b.batch_no, l.id", (item,))]
+
+    def worth(self):
+        return sum(n * c for i in (self.kept, self.gone) for _, n, c, _ in self.left(i))
+
+    def test_the_arrivals_move_as_they_are_and_come_back_as_they_were(self):
+        self.open_now()
+        self.sell(self.gone, 2)
+        before, worth = {i: self.left(i) for i in (self.kept, self.gone)}, self.worth()
+        self.assertEqual(before, {self.kept: [("B1", 10, 15, "invoice")], self.gone: [("B1", 4, 18, "invoice"), ("B1", 4, 12, "invoice"), ("B9", 3, 18, "invoice")]})
+        run = self.merge()["merge"]
+        self.assertEqual(self.left(self.kept), [("B1", 10, 15, "invoice"), ("B1", 4, 18, "invoice"), ("B1", 4, 12, "invoice"), ("B9", 3, 18, "invoice")])
+        self.assertEqual((self.left(self.gone), self.worth()), ([], worth))
+        self.assertEqual(self.cost(self.kept), (Decimal(worth) / 21).quantize(Decimal("0.000001")))                  # the card's cost is what its boxes cost
+        self.sound()
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 11, "stayed": 0})
+        self.assertEqual({i: self.left(i) for i in (self.kept, self.gone)}, before)                                   # not the older boxes of the card that stayed
+        self.assertEqual(self.cost(self.kept), 15)
+        self.sound()
+
+    def test_what_was_sold_since_went_at_its_own_cost(self):
+        self.open_now()
+        run = self.merge()["merge"]
+        sold = self.sell(self.kept, 13)                                                                              # ten of its own at 15, and three that came, at 18
+        self.assertEqual([(r["qty_base"], int(Decimal(r["unit_cost"]))) for r in self.db.all("SELECT a.* FROM sale_allocations a JOIN sale_lines l ON l.id=a.sale_line_id"
+                                                                                            " WHERE l.sale_id=? ORDER BY a.rowid", (sold["id"],))], [(10, 15), (3, 18)])
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 10, "stayed": 3})
+        self.assertEqual((self.left(self.kept), self.left(self.gone)), ([], [("B1", 3, 18, "invoice"), ("B1", 4, 12, "invoice"), ("B9", 3, 18, "invoice")]))
+        self.sound()
+
+    def test_kept_and_not_read_yet(self):
+        layers.choose(self.db, self.ctx, True)
+        value = self.cost(self.kept) * 10 + self.cost(self.gone) * 13
+        self.assertEqual(layers.state(self.db, self.ctx.org_id), "kept")
+        run = self.merge()["merge"]
+        self.assertAlmostEqual(self.cost(self.kept) * 23, value, delta=Decimal("0.0001"))                             # the average is still the truth
+        self.assertEqual(self.left(self.kept), [("B1", 10, 15, "invoice"), ("B1", 6, 18, "invoice"), ("B1", 4, 12, "invoice"), ("B9", 3, 18, "invoice")])
+        self.sound()
+        mg.undo(self.db, self.ctx, run)
+        self.assertEqual(self.left(self.kept), [("B1", 10, 15, "invoice")])
+        self.sound()
+
+    def test_off_writes_nothing_and_a_switch_pressed_later_reads_the_ledger(self):
+        average = int(self.cost(self.gone) * 13 / 13 * 1000)
+        run = self.merge()["merge"]
+        self.assertEqual(self.db.one("SELECT count(*) n FROM cost_layers")["n"], 0)
+        self.assertEqual({r["ref_line_id"] for r in self.db.all("SELECT ref_line_id FROM stock_movements WHERE ref_id=?", (run,))}, {None})
+        self.open_now()
+        came = [(no, n, basis) for no, n, _, basis in self.left(self.kept)]
+        self.assertEqual(came, [("B1", 10, "invoice"), ("B1", 10, "estimate"), ("B9", 3, "estimate")])                # moved at the average of that day: said to be an estimate
+        self.assertEqual({int(Decimal(r["unit_cost"]) * 1000) for r in self.db.all("SELECT unit_cost FROM cost_layers WHERE item_id=? AND basis='estimate'", (self.kept,))}, {average})
+        self.sound()
+        mg.undo(self.db, self.ctx, run)
+        self.assertEqual(self.left(self.kept), [("B1", 10, 15, "invoice")])
+        self.sound()
+
+
 class TestWhatStopsIt(Two):
     def refused(self, words, kept=None, gone=None):
         why = self.why(kept, gone)
@@ -255,6 +333,48 @@ class TestWhatStopsIt(Two):
         self.assertEqual(sum(self.lots(self.kept).values()), 23)
         mg.undo(self.db, self.ctx, run)
         self.assertEqual(sum(self.lots(self.gone).values()), 13)
+
+    def notice(self, lot):
+        """An official notice of one lot; the match of each card's lot with that number."""
+        Recalls(self.db).add_notice(self.ctx, title="سحب تشغيلة", items=[{"product_name": "Zanmerge 500mg", "batch_numbers": [lot]}])
+        return lambda item: self.db.one("SELECT m.id, m.status FROM recall_matches m JOIN batches b ON b.id=m.batch_id WHERE m.item_id=? AND b.batch_no=?", (item, lot))
+
+    def test_a_lot_under_a_recall_stays_where_it_is(self):
+        match, recalls = self.notice("B9"), Recalls(self.db)
+        for status in ("pending", "confirmed", "handled"):                                 # handled, and boxes are on the shelf: the till stops them, and on the other card it would not
+            if status != "pending":
+                recalls.decide(self.ctx, match(self.gone)["id"], status, "تجربة")
+            self.refused("تشغيلة مسحوبة")
+        recalls.decide(self.ctx, match(self.gone)["id"], "not_ours", "شركة تانية")
+        run = self.merge()["merge"]
+        self.assertEqual(match(self.kept)["status"], "pending")                            # a new lot on this card: it is asked again
+        recalls.decide(self.ctx, match(self.kept)["id"], "confirmed", "تجربة")
+        with self.assertRaises(Conflict) as e:
+            mg.undo(self.db, self.ctx, run)                                                # on its old card nothing would stop the sale of it
+        self.assertIn("تشغيلة مسحوبة", e.exception.message)
+        self.assertEqual(sum(self.lots(self.gone).values()), 0)
+        recalls.decide(self.ctx, match(self.kept)["id"], "not_ours", "شركة تانية")
+        self.assertEqual(mg.undo(self.db, self.ctx, run)["units"], 9)
+
+    def test_boxes_set_aside_for_their_supplier_stay_where_they_are(self):
+        aside = lambda item, lot: self.db.execute(      # noqa: E731
+            "INSERT INTO expired_register (id, org_id, branch_id, item_id, batch_id, qty_base, expiry_date, box_batch, source, set_aside_by) VALUES (?,?,?,?,?,1,?,'B9','typed',?)",
+            (new_id(), self.ctx.org_id, self.ctx.branch_id, item, lot, FARTHER.isoformat(), self.ctx.user_id))
+        back = lambda: self.db.execute("UPDATE expired_register SET undone_at='2026-12-24T10:00:00.000Z', undone_by=?", (self.ctx.user_id,))      # noqa: E731
+        with self.db.transaction():
+            aside(self.gone, self.b9)
+        self.refused("مركونة للمورد")
+        with self.db.transaction():
+            back()
+        run = self.merge()["merge"]
+        with self.db.transaction():
+            aside(self.kept, self.db.one("SELECT id FROM batches WHERE item_id=? AND batch_no='B9'", (self.kept,))["id"])
+        with self.assertRaises(Conflict) as e:
+            mg.undo(self.db, self.ctx, run)
+        self.assertIn("مركونة للمورد", e.exception.message)
+        with self.db.transaction():
+            back()
+        self.assertEqual(mg.undo(self.db, self.ctx, run)["units"], 9)
 
     def test_one_merge_at_a_time_through_a_card(self):
         third = self.item("703", name_en="Zanmerge 500mg tab", public_price=4000)

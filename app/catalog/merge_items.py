@@ -4,6 +4,7 @@ The card that stays (`kept`) gets what is on the shelf, the barcodes, the codes 
 The card that goes is stopped, and its code, its label and its name go on finding the item: they answer with the card that stayed.
 The ledger and the old invoices are never rewritten: every lot moves by two movements («تحويل صادر» from one card, «تحويل وارد» to
 the other) at the cost and the price it has, and an old sale stays on the card it was made on; the plan reads both as one item.
+When the cost of each box is kept («التكلفة: كل علبة بخصمها»), every arrival of a lot moves by itself, at its own cost.
 What two cards say differently (strength, shape, maker, pack, the marks of a prescription) stops it: a wrong merge puts one drug
 under another's name. One press takes it all back: what is still on the shelf of the moved lots returns to its own card."""
 from __future__ import annotations
@@ -19,7 +20,7 @@ from . import matching
 from .normalize import FORM_GROUP, normalize_text, parse_name, strength_norm
 
 KEY = "item_merge"
-REF = "item_merge"                       # the ref_type of the movements
+REF = "item_merge"                       # the ref_type of the movements (layers.MERGE)
 RIGHTS = ("items.price", "items.write", "inventory.adjust")
 LIKELY = 0.9                             # how close two names are before one card offers the other
 # what points at a card and is not history: (table, the columns that name one row of it)
@@ -69,13 +70,13 @@ def follow(db: Database, org_id: str, rows: list[dict]) -> list[dict]:
 
 
 def by_old_name(db: Database, org_id: str, q: str) -> list[dict]:
-    """The cards that stayed, found by the name of the one that went: every word typed is in it."""
+    """The cards that stayed, found by the name of the one that went: every word typed begins a word of it, so he named it."""
     words = normalize_text(q).split()
     if not words or not _table(db):
         return []
     rows = db.all("SELECT m.kept_id, coalesce(g.name_norm,'')||' '||coalesce(g.name_ar_norm,'') names FROM item_merges m JOIN items g ON g.id=m.gone_id"
                   " WHERE m.org_id=? AND m.undone_at IS NULL", (org_id,))
-    ids = dict.fromkeys(r["kept_id"] for r in rows if all(w in r["names"] for w in words))
+    ids = dict.fromkeys(r["kept_id"] for r in rows if all(f" {w}" in f" {r['names']}" for w in words))
     return [dict(db.one("SELECT * FROM items WHERE id=? AND org_id=?", (i, org_id))) for i in ids]
 
 
@@ -98,7 +99,7 @@ def _says(it) -> dict[str, set]:
 
 def _lots(db: Database, org_id: str, item_id: str) -> list:
     return db.all("SELECT sb.branch_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.expiry_precision, b.public_price, coalesce(b.owner,'pharmacy') owner,"
-                  " EXISTS (SELECT 1 FROM recall_matches r WHERE r.org_id=sb.org_id AND r.batch_id=b.id AND r.status IN ('pending','confirmed')) recalled"
+                  " EXISTS (SELECT 1 FROM recall_matches r WHERE r.org_id=sb.org_id AND r.batch_id=b.id AND r.status<>'not_ours') recalled"
                   " FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'') AND b.org_id=sb.org_id"
                   " WHERE sb.org_id=? AND sb.item_id=? AND sb.qty<>0 ORDER BY sb.branch_id, b.expiry_date, sb.batch_key", (org_id, item_id))
 
@@ -110,6 +111,19 @@ def _loose_price(it) -> int | None:
 
 def _egp(p: int | None) -> str:
     return "من غير سعر" if p is None else f"{p // 100:,}.{p % 100:02d}"
+
+
+def _not_finished(db: Database, org_id: str, it, lots: list) -> list[str]:
+    """A lot under a recall, and boxes set aside for their supplier, stay where they are until they are finished: on another card the
+    till would sell the one, and the register would point at a lot that is empty."""
+    out, name = [], it["name_ar"] or it["name_en"]
+    if any(r["recalled"] for r in lots):
+        out.append(f"«{name}» عليه تشغيلة مسحوبة: خلّصها الأول")
+    if db.one("SELECT 1 FROM expired_register r LEFT JOIN expired_requests q ON q.id=r.request_id AND q.org_id=r.org_id WHERE r.org_id=? AND r.item_id=?"
+              " AND r.batch_id IN (SELECT value FROM json_each(?)) AND r.undone_at IS NULL AND q.closed_at IS NULL LIMIT 1",
+              (org_id, it["id"], json.dumps([r["batch_key"] for r in lots]))):
+        out.append(f"«{name}» له علب منتهية مركونة للمورد: خلّص مرتجعها الأول")
+    return out
 
 
 def _why_not(db: Database, ctx: Context, kept, gone) -> list[str]:
@@ -144,8 +158,7 @@ def _why_not(db: Database, ctx: Context, kept, gone) -> list[str]:
         why.append(f"رصيد «{name(gone)}» بالسالب: اعمله جرد الأول")
     if any(r["owner"] != "pharmacy" for r in lots):
         why.append(f"«{name(gone)}» له رصيد في مخزن المستشفى")
-    if any(r["recalled"] for r in lots):
-        why.append(f"«{name(gone)}» عليه تشغيلة مسحوبة: خلّصها الأول")
+    why += _not_finished(db, org, gone, lots)
     if any(not r["batch_key"] or (not r["batch_no"] and not r["expiry_date"]) for r in lots) and _loose_price(gone) != _loose_price(kept):
         why.append(f"رصيده من غير تشغيلة بسعر {_egp(_loose_price(gone))} والتاني بسعر {_egp(_loose_price(kept))}: وحّد السعر الأول")
     return why
@@ -212,14 +225,18 @@ def _lot_on_kept(db: Database, ctx: Context, kept, gone, lot) -> str | None:
 
 
 def _move(db: Database, ctx: Context, run: str, src: str, dst: str, branch: str, src_lot: str, dst_lot: str, qty: int, cost: str | None) -> None:
-    """Units of one lot from one card to the other, at their cost: each card's average is weighed again, so the shelf is worth the same."""
-    from ..inventory import service as inv
-    cost = Decimal(cost) if cost is not None else None
-    for item, lot, delta, kind in ((src, src_lot, -qty, "transfer_out"), (dst, dst_lot, qty, "transfer_in")):
-        held = inv._item_qty(db, ctx.org_id, branch, item)
-        inv.post_movement(db, ctx, item_id=item, qty_delta=delta, movement_type=kind, batch_id=lot or None, unit_cost=cost, ref_type=REF, ref_id=run, branch_id=branch, note="دمج صنفين")
-        if cost is not None:
-            inv._update_avg_cost(db, ctx.org_id, branch, item, held, delta, cost)
+    """Units of one lot from one card to the other, at their cost: each card's average is weighed again, so the shelf is worth the same.
+    While the cost of each box is read, the average is the ledger's own work and is what the boxes on the card cost."""
+    from ..inventory import layers, service as inv
+    average, kept = Decimal(cost) if cost is not None else None, layers.state(db, ctx.org_id)
+    moves = [(qty, average, None)] if kept == layers.OFF else layers.parts(db, ctx.org_id, branch, src, src_lot or None, qty, run)
+    for n, own, basis in moves:
+        for item, lot, delta, kind in ((src, src_lot, -n, "transfer_out"), (dst, dst_lot, n, "transfer_in")):
+            held = inv._item_qty(db, ctx.org_id, branch, item)
+            inv.post_movement(db, ctx, item_id=item, qty_delta=delta, movement_type=kind, batch_id=lot or None, unit_cost=own, ref_type=REF, ref_id=run,
+                              ref_line_id=basis, branch_id=branch, note="دمج صنفين")
+            if average is not None and kept != layers.ON:
+                inv._update_avg_cost(db, ctx.org_id, branch, item, held, delta, average)
 
 
 def _bring(db: Database, ctx: Context, run: str, kept, gone, lots: list) -> list:
@@ -229,6 +246,8 @@ def _bring(db: Database, ctx: Context, run: str, kept, gone, lots: list) -> list
         c = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?", (ctx.org_id, lot["branch_id"], gone["id"]))
         done.append([lot["branch_id"], lot["batch_key"], _lot_on_kept(db, ctx, kept, gone, lot) or "", lot["qty"], c["avg_cost"] if c else None])
         _move(db, ctx, run, gone["id"], kept["id"], *done[-1])
+    from ..recalls.service import Recalls
+    Recalls(db).match_new_batches(ctx)                      # as when boxes are bought: a lot that is new on this card may be in an old notice
     return done
 
 
@@ -289,6 +308,9 @@ def undo(db: Database, ctx: Context, run) -> dict:
         if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (ctx.org_id,)):
             raise Conflict("فيه جرد مفتوح: اقفله الأول", code="merge_refused")
         moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (run,))["moved"])
+        came = {(x[0], x[2]) for x in moved["lots"]}
+        if why := _not_finished(db, ctx.org_id, _item(db, ctx, kept), [r for r in _lots(db, ctx.org_id, kept) if (r["branch_id"], r["batch_key"]) in came]):
+            raise Conflict("مايرجعش دلوقتي: " + "، و".join(why), code="merge_refused")
         for branch, src, dst, qty, cost in moved["lots"]:
             n = min(qty, max(inv.batch_qty(db, ctx.org_id, branch, kept, dst or None), 0))
             if n:
@@ -313,6 +335,8 @@ def bring(db: Database, ctx: Context, run) -> dict:
         lots = [r for r in _lots(db, ctx.org_id, gone["id"]) if r["qty"] > 0]
         if not lots:
             raise Conflict("مفيش رصيد على البطاقة القديمة", code="merge_changed")
+        if why := _not_finished(db, ctx.org_id, gone, lots):
+            raise Conflict("مايتنقلش دلوقتي: " + "، و".join(why), code="merge_refused")
         moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (m["id"],))["moved"])
         moved["lots"] += _bring(db, ctx, m["id"], kept, gone, lots)
         db.execute("UPDATE item_merges SET moved=? WHERE id=?", (json.dumps(moved), m["id"]))

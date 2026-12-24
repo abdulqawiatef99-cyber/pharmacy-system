@@ -203,10 +203,11 @@ def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | 
     r = _search(db, ctx, q, limit, category, scan)
     r["items"] = merge_items.follow(db, ctx.org_id, r["items"])
     if q and not scan and not category:
-        old = merge_items.by_old_name(db, ctx.org_id, q)      # the name of a card merged into another: before any guess, after what was typed
-        guess = (r["hint"] or {}).get("kind") in ("spelling", "layout")
-        rows = {i["id"]: i for i in ([*old, *r["items"]] if guess else [*r["items"], *old])}
-        r["items"] = list(rows.values())[:limit]
+        old = merge_items.by_old_name(db, ctx.org_id, q)
+        if old and (r["hint"] or {}).get("kind") in ("spelling", "fuzzy", "layout"):
+            r = {**r, "items": old[:limit], "hint": None}      # he named it, by the name of a card that is in it now: no guess stands beside it
+        elif old:
+            r["items"] = list({i["id"]: i for i in (*r["items"], *old)}.values())[:limit]
     if not ctx.can("items.hidden"):
         r["items"] = [i for i in r["items"] if not i.get("hidden")]
     return r

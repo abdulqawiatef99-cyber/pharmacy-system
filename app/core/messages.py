@@ -1196,6 +1196,10 @@ MESSAGES.update({
         "ar": "الصنف له حركات مخزون فلا يتحول إلى خدمة: أضف صنف خدمة جديدًا",
         "en": "The item has stock movements and cannot become a service: add a new service item",
     },
+    "catalog.merged_item": {
+        "ar": "هذا الصنف مدموج في صنف آخر. أرجع الدمج من بطاقة الصنف الذي بقي",
+        "en": "This item was merged into another one. Undo the merge from the card that stayed",
+    },
     "catalog.barcode_invalid": {
         "ar": "باركود غير صحيح: اكتب باركودًا من أرقام أو حروف إنجليزية",
         "en": "Barcode is not valid: type a barcode of digits or English letters",
