@@ -14604,7 +14604,7 @@ async function viewSupplier(id) {
     <label class="chk"><input type="checkbox" name="chq"> بشيك</label>
     <label class="f">رقم الشيك / التحويل <input name="r" placeholder="مطلوب للشيك"></label>
     <label class="f grow">ملاحظة <input name="n"></label></div>
-    <p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
+    <p id="supPayLeft" aria-live="polite"></p><p class="muted" id="supPayHint"></p><button class="btn">سجّل الدفعة</button></form>` : ""}
   ${a.balance != null ? `<section class="panel" id="ssRep"><div class="row between"><h2>كشف حساب لفترة (للتقفيل مع المورد)</h2>${reportTools("sst")}</div>${rangeBar("ssRange", "last")}<div id="ssBox"></div></section>` : ""}
   <div class="grid2">
     <section class="panel"><h2>الفواتير</h2><table><thead><tr><th>الرقم</th><th>التاريخ</th><th>الحالة</th><th>الإجمالي</th></tr></thead><tbody>
@@ -14615,14 +14615,19 @@ async function viewSupplier(id) {
         <td class="num ${l.amount < 0 ? "ok" : ""}">${l.amount < 0 ? "− " : "+ "}${money(Math.abs(l.amount))}</td><td>${esc(l.by_name || "")}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا توجد حركات</td></tr>`}</tbody></table></section>` : ""}
   </div>`;
   document.querySelectorAll("[data-inv]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/purchases/${tr.dataset.inv}`; }));
-  const sp = $("#supPay");
+  const sp = $("#supPay"), owed = a.balance == null ? null : Math.max(0, a.balance);
+  // the sum with its commas and what it leaves him, said as it is typed: 50,000 for 5,000 is seen before it is recorded
+  const say = (paid, off) => { $("#supPayLeft").innerHTML = !paid ? "" : `<b>ستدفع الآن ${money(paid)} ج</b>${owed == null ? "" : ` · المستحق له ${money(owed)} ج · ${off > owed ? `الدفعة أكبر منه بـ ${money(off - owed)} ج` : `الباقي له بعد الدفعة ${money(owed - off)} ج`}`}`; };
   const hint = () => {
     const pct = sp.dm.value === "pct", a = toPiasters(sp.a.value) || 0, d = sp.d.value;
     $("#supDisc").hidden = !sp.dm.value;
     $("#supDiscL").textContent = pct ? "النسبة %" : "الخصم (ج)";
-    if (!sp.dm.value || !a || !d) { $("#supPayHint").textContent = ""; return; }
+    say(a, a);
+    $("#supPayHint").textContent = "";
+    if (!sp.dm.value || !a || !d) return;
     const disc = pct ? discountOf(a, toBp(d)) : toPiasters(d);
     const [paid, off] = pct ? [a - disc, a] : [a, a + disc];
+    say(paid, off);
     $("#supPayHint").textContent = `المدفوع: ${money(paid)} ج · الخصم: ${money(disc)} ج · يقل من حساب المورد: ${money(off)} ج`;
   };
   sp?.querySelectorAll("input, select").forEach((x) => x.addEventListener("input", hint));
@@ -14638,10 +14643,15 @@ async function viewSupplier(id) {
     // percent: the amount typed is what is cleared from the supplier's balance; the program works out the discount
     if (f.dm.value === "pct") Object.assign(body, { settle: toPiasters(f.a.value), discount_bp: toBp(f.d.value) || 0 });
     else Object.assign(body, { amount: toPiasters(f.a.value), discount: f.dm.value === "amt" ? toPiasters(f.d.value) || 0 : 0 });
-    await withBusy(f.querySelector("button:not([type=button])"), async () => {
-      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body });
+    await withBusy(f.querySelector("button:not([type=button])"), async function send(more = {}) {
+      try { const r = await api(`/api/suppliers/${id}/pay`, { method: "POST", body: { ...body, ...more } });
         toast(r.discount ? `✓ اتدفع: ${money(r.paid)} ج · الخصم: ${money(r.discount)} ج` : "✓ تم تسجيل الدفعة"); viewSupplier(id); }
-      catch (err) { toast(err.message, true); }
+      catch (err) {
+        if (err.code !== "payment_twice") return toast(err.message, true);
+        const why = (prompt(`${err.message}:`) || "").trim();          // the same sum within a day: another payment only when he says why
+        if (!why) return toast("لم تُسجّل الدفعة مرة ثانية", true);
+        await send({ second_of: err.details.payment_id, second_why: why });
+      }
     });
   });
   if (a.balance == null) return;
@@ -16365,7 +16375,7 @@ function firstCards(h, diff) {
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
-  cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
+  supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
 async function viewHome() {
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
