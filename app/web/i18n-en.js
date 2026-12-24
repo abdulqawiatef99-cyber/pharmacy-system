@@ -5060,6 +5060,7 @@ window.I18N_EN = {
 "تعذر تشغيل قارئ الباركود": "The barcode reader could not start",
 "الكود فارغ، امسحه مرة أخرى": "The code is empty: scan it again",
 "الكود ناقص — امسحه مرة أخرى أو اكتبه": "The code is incomplete — scan it again or type it",
+"قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى": "The box after it was read and not recorded: scan it again",
 "امسح بالكاميرا": "Scan with the camera",
 "امسح صنف بالكاميرا": "Scan an item with the camera",
 "الكشّاف": "Light",
