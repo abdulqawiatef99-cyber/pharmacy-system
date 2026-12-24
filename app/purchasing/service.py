@@ -763,7 +763,6 @@ class Purchasing:
         if version is not None and inv["version"] != version:
             raise Conflict(msg("purchase.stale_version_other_user"), code="stale_version",
                            details={"current_version": inv["version"]})
-        ctx.still_as_shown(inv_id, inv["version"])
         return dict(inv)
 
     def _bump(self, inv_id: str) -> None:
@@ -1784,6 +1783,7 @@ class Purchasing:
         with self.db.transaction():
             names_before = matching.before_change(self.db, ctx.org_id, outer)
             inv = self._draft_for_update(ctx, inv_id, version)
+            ctx.still_as_shown(inv_id, inv["version"])
             if inv["supplier_id"]:      # second line of defence: the liability never goes to another pharmacy's supplier
                 self._own_supplier(ctx, inv["supplier_id"])
             lines = [dict(r) for r in self.db.all(

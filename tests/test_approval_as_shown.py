@@ -101,6 +101,12 @@ class AsShown(Open):
         self.assertEqual(self.db.one("SELECT status FROM purchase_invoices")["status"], "draft")
         now = self.refused(self.send("POST", f"{path}/approve", {}, key=key), "purchases.approve")
         self.assertEqual([dict(self.said(x))["عدد الأصناف"] for x in (d, now)], ["1", "2"])
+        # a line he adds by an approval is two steps of one save: the first of them is no change behind the box
+        people.set_exception(self.db, self.ctx, self.asst, "purchases.edit", "deny")
+        body = {"line": {"item_id": self.cream, "qty": 3, "public_price": 45000}}
+        d = self.refused(self.send("POST", f"{path}/lines", body), "purchases.edit")
+        done = self.send("POST", f"{path}/lines", body, key=f"k{self.n}", token=self.approve(d)["token"])
+        self.assertLess(done.status_code, 300, done.text)
 
     def test_another_invoice_and_a_repeat_after_a_lost_answer_change_nothing_of_it(self):
         sale, line = self.line()
