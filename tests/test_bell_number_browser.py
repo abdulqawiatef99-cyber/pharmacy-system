@@ -19,7 +19,8 @@ const { chromium } = require('playwright');
   out.first = await bell(); out.screens = [await at('#/items'), await at('#/sales'), await at('#/home')];
   // ---- it was asked for on a screen he left at once: the number still comes
   const waits = [500]; await p.route('**/api/notifications?unread=1*', async (r) => { const a = await r.fetch(); await new Promise((ok) => setTimeout(ok, waits.shift() || 0)); await r.fulfill({ response: a }); });
-  const leave = () => p.evaluate(() => document.querySelector('#logout').click());
+  // out so soon after he came in that the form he signed in with still stands: it is the new one that takes the next name
+  const leave = async () => { await p.evaluate(() => { document.querySelector('#loginForm')?.setAttribute('data-old', ''); document.querySelector('#logout').click(); }); await p.waitForSelector('#loginForm:not([data-old])'); };
   await leave(); await enter('owner', pw); await p.evaluate(() => { location.hash = '#/items'; }); await p.waitForTimeout(1200); out.late = await bell();
   // ---- all read: nothing on the next screen either
   await at('#/notifications'); await p.click('#nRead'); await p.waitForFunction(() => document.querySelector('#bellN').hidden); out.read = await at('#/items');
