@@ -307,7 +307,8 @@ def undo(db: Database, ctx: Context, run) -> dict:
         for item, was in r["moves"]:
             before.setdefault(item, was)               # what it was before the first press of the sitting
             after[item] = r["to"]
-    now = {r["id"]: r["category_id"] for r in db.all("SELECT id, category_id FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?))",
+    seen = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"          # an item he may not see is neither moved nor counted
+    now = {r["id"]: r["category_id"] for r in db.all(f"SELECT id, category_id FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?)){seen}",
                                                      (ctx.org_id, json.dumps(list(before))))}
     back: dict = defaultdict(list)
     for item, was in before.items():
@@ -320,7 +321,7 @@ def undo(db: Database, ctx: Context, run) -> dict:
         if not back:
             card.audit.record(db, ctx, "item.category", "category", None, after={"items": 0, "run": run, "moves": [], "undo": True})
     n = sum(map(len, back.values()))
-    return {"back": n, "kept": sum(1 for i in before if before[i] != after[i]) - n}
+    return {"back": n, "kept": sum(1 for i in now if before[i] != after[i]) - n}
 
 
 def file_one(db: Database, ctx: Context, item_ids: list, cat_id: str | None) -> int:

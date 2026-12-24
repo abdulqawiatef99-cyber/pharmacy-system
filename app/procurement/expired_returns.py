@@ -69,6 +69,11 @@ def held(db: Database, ctx: Context) -> dict[str, dict[str, int]]:
     return out
 
 
+def _traced(r: dict) -> bool:
+    """Did an approved invoice of this program bring the units of this receipt?"""
+    return bool(r["line_id"] and r["supplier_id"] and r["invoice_status"] == "approved")
+
+
 def _parts(db: Database, ctx: Context, lot: dict, kept: dict[str, int]) -> list[dict]:
     """The free units of one expired lot by where they came from: {"qty", "line_id", "invoice_id", "supplier_id"}; the last part
     has no line: units no purchase invoice of this program brought (the move, a count)."""
@@ -77,7 +82,7 @@ def _parts(db: Database, ctx: Context, lot: dict, kept: dict[str, int]) -> list[
     for r in lot_receipts(db, ctx, ctx.branch_id, lot["item_id"], lot["batch_id"]):
         if free <= 0:
             break
-        if r["line_id"] and r["supplier_id"] and r["invoice_status"] == "approved":
+        if _traced(r):
             n = min(free, r["on_shelf"] - kept.get(r["line_id"], 0))
             if n > 0:
                 out.append({"qty": n, "line_id": r["line_id"], "invoice_id": r["ref_id"], "supplier_id": r["supplier_id"]})
@@ -242,10 +247,11 @@ def board(db: Database, ctx: Context) -> dict:
     asked = _requests(db, ctx, today)
     of_line: dict[str, dict[str, int]] = {}                                             # lot: what stands of each invoice's units
     for r in (*rows, *(x for q in asked if not q["closed"] for x in q["rows"])):      # somebody wrote them off, or counted fewer, since
-        mine, line = kept.get(r["batch_id"], {}), r["purchase_line_id"]
-        if line and r["batch_id"] not in of_line:
-            of_line[r["batch_id"]] = {x["line_id"]: x["on_shelf"] for x in lot_receipts(db, ctx, ctx.branch_id, r["item_id"], r["batch_id"]) if x["line_id"]}
-        r["short"] = r["balance"] < sum(mine.values()) or bool(line) and of_line[r["batch_id"]].get(line, 0) < mine.get(line, 0)
+        mine, line = kept.get(r["batch_id"], {}), r["purchase_line_id"] or ""
+        if r["batch_id"] not in of_line:
+            of_line[r["batch_id"]] = got = {x["line_id"]: x["on_shelf"] for x in lot_receipts(db, ctx, ctx.branch_id, r["item_id"], r["batch_id"]) if _traced(x)}
+            got[""] = r["balance"] - sum(got.values())                                   # what no invoice of this program brought
+        r["short"] = r["balance"] < sum(mine.values()) or of_line[r["batch_id"]].get(line, 0) < mine.get(line, 0)
     return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "rules": RULES, "longest": MAX_LINES, "waiting": waiting, "register": rows, "requests": asked,
             "coming": [{k: r[k] for k in ("item_id", "name_en", "name_ar", "pack_size", "base_unit_name", "expiry_date", "qty")} for r in coming],
             "share": _share(db, ctx, today, {x["supplier_id"] for x in (*waiting, *rows, *asked) if x["supplier_id"]}, names),
