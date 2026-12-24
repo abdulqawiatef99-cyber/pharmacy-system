@@ -11720,7 +11720,8 @@ function addItem(item, packs, units, scanned = false, note = "", box = null) {
 
 async function addPosLine(item, packs, units, scanned, note = "") {
   const sid = SALE.id, body = { item_id: item.id, packs, units, client_ref: newKey() }, box = item.box;
-  if (box?.expiry) body.box = { expiry: box.expiry, batch: box.guessed ? null : box.batch };
+  // its expiry, its batch, or both: a batch alone is enough to refuse a recalled box. One that could be read two ways is sent as such, and chooses no lot
+  if (box?.expiry || box?.batch) body.box = { expiry: box.expiry || null, batch: box.batch || null, guessed: !!box.guessed };
   let update;
   try { update = await api(`/api/sales/${sid}/lines`, { method: "POST", body }); }
   catch (er) {
