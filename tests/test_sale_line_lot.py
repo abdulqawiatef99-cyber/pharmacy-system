@@ -197,6 +197,18 @@ class TestWhatCanNeverBeChosen(LotCase):
             self.assertEqual(self.takes(self.s.add_line(ctx, sid, self.item, packs=1, box={"expiry": self.days[1], "batch": "L1"})), [[(1, 2)]])
             self.s.discard(ctx, sid)
 
+    def test_the_batch_alone_is_enough_to_refuse_a_recalled_box(self):
+        """Codex on 970: a code may carry the batch and no expiry, and one read without its separators may be read two ways."""
+        self.recall(self.lot[2])
+        for ctx in (self.ctx, self.actx):
+            sid = self.s.create(ctx)
+            for box in ({"batch": "L2"}, {"expiry": None, "batch": "l-2", "guessed": False}, {"expiry": None, "batch": "L2", "guessed": True},
+                        {"expiry": self.days[2], "batch": "L2", "guessed": True}):
+                self.refused("box_recalled", self.s.add_line, ctx, sid, self.item, packs=1, box=box)
+            self.assertEqual(self.s.get(ctx, sid)["lines"], [])
+            self.assertEqual(self.takes(self.s.add_line(ctx, sid, self.item, packs=1, box={"batch": "L1"})), [[(1, 2)]])      # another batch sells as before
+            self.s.discard(ctx, sid)
+
     def test_a_recalled_box_is_refused_though_the_count_says_none_is_left(self):
         """The second reader, on 970: the program had sold the last of the batch, and a box of it was still on the shelf."""
         box = lambda batch: dict(packs=1, box={"expiry": self.days[2], "batch": batch})
@@ -322,6 +334,13 @@ class TestTheSquareCodeOnTheBox(LotCase):
         self.assertEqual(self.s.get(self.ctx, sid)["lines"], [])
         self.assertEqual(self.s.add_line(self.ctx, sid, self.item, packs=1, lot=self.lot[3])["total"], 12000)
 
+    def test_a_batch_read_two_ways_settles_no_lot(self):
+        with self.db.transaction():
+            self.db.execute("UPDATE batches SET expiry_date=? WHERE id=?", (self.days[2], self.lot[3]))      # two lots of one month, 110 and 120
+        sid = self.s.create(self.ctx)
+        self.refused("lot_choose", self.s.add_line, self.ctx, sid, self.item, packs=1, box={**self.box(2, "L3"), "guessed": True})
+        self.assertEqual(self.takes(self.s.add_line(self.ctx, sid, self.item, packs=1, box=self.box(2, "L3"))), [[(3, 2)]])
+
     def test_an_expired_box_is_refused_for_everyone(self):
         for ctx in (self.ctx, self.actx):
             sid = self.s.create(ctx)
@@ -335,7 +354,7 @@ class TestTheSquareCodeOnTheBox(LotCase):
         self.assertEqual((self.takes(d), d["lines"][0]["lot_key"]), ([[(1, 2)]], None))
 
     def test_a_code_that_cannot_be_read_changes_nothing(self):
-        for box in ({}, {"expiry": None}, {"expiry": "2028-13-40"}, {"expiry": 5, "batch": ["x"]}, "x", 7):
+        for box in ({}, {"expiry": None}, {"expiry": "2028-13-40"}, {"expiry": 5, "batch": ["x"]}, {"batch": {"a": 1}, "guessed": "x"}, "x", 7):
             sid = self.s.create(self.ctx)
             self.assertEqual(self.takes(self.s.add_line(self.ctx, sid, self.item, packs=1, box=box)), [[(1, 2)]], box)
 
