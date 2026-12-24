@@ -11,7 +11,7 @@ from . import accounts, approvals, audit, security
 from .clock import local_date_of, local_day_bounds
 from .errors import DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
 from .messages import msg
-from .numbers import whole_number
+from .numbers import normalize_digits, whole_number
 from .permissions import (APPROVER_ROLES, DEFAULT_ROLES, GROUPS, PERMISSIONS, PIN_LOGIN_ROLES, ROLE_ORDER, Context)
 
 WEAK_PINS = {"2580", "0852", "102030", "010203"}
@@ -51,7 +51,7 @@ def _check_pin_format(pin: str) -> None:
 def set_pin(db: Database, ctx: Context, user_id: str, pin: str) -> None:
     if user_id != ctx.user_id:
         ctx.require("users.manage")
-    pin = str(pin or "").strip()
+    pin = normalize_digits(pin or "").strip()
     _check_pin_format(pin)
     if _member(db, ctx, user_id)["role_code"] == "owner" and user_id != ctx.user_id:
         raise Forbidden("الرقم السري للمالك يغيّره هو فقط", code="owner_locked")   # #131
@@ -72,7 +72,9 @@ def verify_pin(db: Database, user_id: str, pin: str, *, org_id: str, asked_by: C
     if u is None or not u["pin_hash"]:
         security.dummy_verify(str(pin))
         raise generic
-    if not security.verify_password(str(pin), u["pin_hash"]):
+    typed, number = str(pin), normalize_digits(pin)          # ٢٥٨٠ on a phone is the 2580 of the till
+    if not security.verify_password(number, u["pin_hash"]) and not (
+            typed != number and security.verify_password(typed, u["pin_hash"])):      # set before 23/12/2026 with those digits
         _failed_pin(db, u, org_id, asked_by)
         raise generic
     return dict(u)
