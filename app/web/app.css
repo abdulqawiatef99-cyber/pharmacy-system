@@ -181,7 +181,6 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .mt { margin-top: 12px; }
 .grow { flex: 1; }
 .review > *, .panel { min-width: 0; }
-.doc.compact { position: static; height: auto; }
 @media (max-width: 700px) {
   .lines thead { display: none; }
   .lines tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: 10px 0;
@@ -202,11 +201,19 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
   min-width: 44px; min-height: 44px; padding: 0; } }
 /* .btn and .pos-actions .btn set 40px and outrank one class: the id is what makes the measured height 44 */
 #posCam, #qaCam { min-height: 44px; min-width: 44px; }
+#posCam, #qaCam { padding: 0; }                          /* the picture has the whole button */
 #posCam { flex: 0 0 auto; align-self: center; }
 /* the camera shares the search row with the field: it sits beside the field instead of under it (a button in the
    search column cost a whole extra row on a 390x650 phone) */
 .pos-search-row { display: flex; gap: 6px; align-items: center; }
 .pos-search-row input { flex: 1 1 auto; min-width: 0; }
+/* the camera is drawn here and not written: the pass over the symbols (app.js EMOJI_ALLOWED) takes a camera out of every
+   text, and on a button that holds nothing else it left an empty white box on the sale and in the purchase invoice */
+.scan-btn { font-size: 0; }
+.scan-btn::before {
+  content: ""; inline-size: 24px; block-size: 24px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M3 7h4l2-3h6l2 3h4v13H3z'/%3E%3Ccircle cx='12' cy='13' r='4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .scan-dialog { padding: 14px; }
 .scan-box h3 { margin: 0; font-size: 1rem; }
 .scan-box video { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; display: block; margin-top: 8px; }
@@ -288,6 +295,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .invoice-card-fields dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 [data-price-warning] { margin-top: 4px; line-height: 1.35; }
 .approve label.f { margin-top: 10px; } .approve select, .approve input { width: 100%; }
+/* what an approval opens: one tight row for each thing, so the PIN stays in sight */
+.approve-facts { margin: 6px 0; } .approve .approve-facts td { padding: 2px 0; border: 0; background: none; font-weight: 600; text-align: start; }
+.approve .approve-facts td:first-child { padding-inline-end: 14px; white-space: nowrap; font-weight: 400; }
 .notes { list-style: none; padding: 0; margin: 0; }
 .notes li { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: start; }
 .notes li.new { background: var(--warn-bg); padding-inline: 8px; border-radius: 8px; }
@@ -411,14 +421,16 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .tab { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px 12px; cursor: pointer; min-height: 40px; display: inline-flex; gap: 8px; align-items: center; color: var(--ink); }
 .tab.on { border: 2px solid var(--brand); background: var(--brand-soft); font-weight: 700; }
 .tab .x { color: var(--muted); padding: 0 4px; border-radius: 6px; } .tab .x:hover { background: var(--err-bg); color: var(--err); }
+.tab.waits { background: var(--warn-bg); border-color: var(--warn); }       /* a customer who waits: his invoice does not come back by itself */
 .tab.add { color: var(--brand); font-weight: 700; border-style: dashed; }
 kbd { font: inherit; font-size: .75rem; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 0 5px; background: var(--bg); color: var(--ink); }
 .pos-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand); }
 .results { display: flex; flex-direction: column; gap: 6px; }
 .res { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.res:first-child { background: var(--info-bg); }
 .res.out { background: var(--err-bg); }
+.res.on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
+#posCustRes .on { background: var(--brand); color: var(--brand-ink); }
 .res .price { font-size: 1.1rem; white-space: nowrap; }
 .last-price { color: var(--muted); }
 .last-price .price { font-weight: 500; }
@@ -566,6 +578,29 @@ table.inv tr.inv-disc td { background: var(--info-bg); }
 table.inv tr.inv-void td { background: var(--err-bg); text-decoration: line-through; text-decoration-color: var(--err); }
 table.inv tr.inv-draft td { background: var(--zebra); font-style: italic; }
 table.inv tr.open td { outline: 2px solid var(--brand); outline-offset: -2px; }
+#sBody tr.open td { background: var(--brand-soft); box-shadow: inset 0 2px var(--brand), inset 0 -2px var(--brand); }
+/* the period's figures take one or two short rows, so the list itself is met sooner */
+#iBox .totals { gap: 6px; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+#iBox .totals > div { padding: 4px 8px; font-size: .8125rem; }
+#iBox .totals b { font-size: 1rem; }
+table.inv { font-size: .9375rem; }
+table.inv :is(th, td) { padding: 5px 4px; }
+table.inv td.when { white-space: nowrap; }
+/* the chosen invoice stands over the far columns of its list, between the bars: nothing of the list moves for it */
+.beside { position: fixed; z-index: 4; inset-inline-end: 0; top: calc(var(--beside-top, 0px) + 8px); bottom: calc(var(--beside-bottom, 0px) + 8px);
+  width: min(42vw, 680px); overflow: auto; overscroll-behavior: contain; padding: 12px 14px; background: var(--panel);
+  border: 1px solid var(--line); border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); box-shadow: 0 6px 28px rgba(0, 0, 0, .22); }
+[dir="rtl"] body[data-topbar="left"] .beside, [dir="ltr"] body[data-topbar="right"] .beside { inset-inline-end: var(--topbar-size, 0px); }
+.beside :is(.btn, td.nowrap) { white-space: nowrap; }
+.beside p { margin-block: 0 6px; }
+.beside :is(th, td) { padding: 5px 4px; }
+@media (max-width: 700px) {
+  .beside { inset: 0; width: auto; border: 0; border-radius: 0; z-index: 19; }
+  body[data-topbar="bottom"] .beside { bottom: var(--topbar-size, 0px); }
+  .beside td .btn { white-space: normal; padding-inline: 6px; }
+  .beside :is(th, td) { font-size: .875rem; }
+  body:has(.beside:not([hidden])) { overflow: hidden; }
+}
 table.inv tfoot td { font-weight: 700; border-top: 2px solid var(--ink); background: var(--panel); }
 .legend .lg { display: inline-flex; align-items: center; gap: 4px; }
 .legend .lg::before { content: ""; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); }
@@ -621,7 +656,7 @@ fieldset.lblp legend { padding: 0 6px; font-weight: 700; } fieldset.lblp p { gri
 .panel.sub { box-shadow: none; border: 1px solid var(--line, #ddd); margin-top: .5rem; }
 
 /* part 3 C: the cart line chosen with the arrow keys */
-.cart tbody tr.sel { outline: 2px solid var(--brand, #0a7); outline-offset: -2px; }
+.cart tbody tr.sel, #exList tr.sel { outline: 2px solid var(--brand, #0a7); outline-offset: -2px; }
 th[data-sort] { cursor: pointer; user-select: none; }
 th[data-sort]::after { content: " " attr(data-dir); }
 
@@ -727,29 +762,158 @@ th[data-sort]::after { content: " " attr(data-dir); }
 #posDetailsToggle, #posTools > summary, #qkTgl span:last-child, .pos-search-compact { display: none; }
 
 .purchase-workspace { grid-template-columns: minmax(0, 1fr) minmax(240px, 280px); }
-#pTabs { margin-block-end: 8px; }
 .purchase-workspace :is(.purchase-header, #qa, .purchase-lines-panel) { padding: 10px; margin-block-end: 10px; }
 .purchase-workspace :is(.purchase-fields, #qa .row) { gap: 6px 10px; }
-.purchase-header h1 { margin-block-end: 4px; font-size: 1.25rem; }
+.purchase-top { gap: 6px 10px; margin-block-end: 8px; }
+.purchase-top h1 { margin: 0; font-size: 1.25rem; }
+.purchase-top > a { margin-inline-start: auto; }
+#pTabs { margin: 0; }
 .purchase-fields > label { flex: 0 1 8rem; min-inline-size: 0; }
 .purchase-fields > label:has(.spHide, #supType, [data-h="declared_total"], #paySrc) { flex-basis: 10.5rem; }
 .purchase-workspace :is(.purchase-fields, #qa) :is(input, select) { min-height: 34px; padding-block: 3px; }
 .purchase-fields :is(input, select), .purchase-fields .sp { inline-size: 100%; min-inline-size: 0; }
 .purchase-fields .f, #qa .f { font-size: max(13px, .875rem); line-height: 1.3; }
 #puDeclaredHint { display: block; margin-block-start: 4px; font-size: var(--table-small); }
+#qa { position: relative; }
 #qa h2 { margin-block-end: 5px; }
 #qa .narrow { inline-size: 5.5rem; }
 #qa .grow { min-inline-size: 12rem; }
 #qaRes:empty, #qaPicked:empty { display: none; }
+.qa-say { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin-block-start: 4px; }
+.qa-say > * { margin: 0; }
 .purchase-summary .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .purchase-summary .totals div { padding: 6px 8px; }
 .purchase-summary .invoice-actions { gap: 6px; }
 .purchase-summary .invoice-actions .btn { padding-block: 4px; padding-inline: 8px; min-height: 32px; }
-.purchase-workspace .invoice-lines { max-block-size: max(200px, calc(var(--invoice-space) - 13rem)); }
 .purchase-workspace .legend { margin-block: 0 5px; font-size: var(--table-small); }
 .purchase-workspace .doc { top: var(--invoice-sticky-top); max-block-size: var(--invoice-space); }
 .lines [data-taxmode] { max-inline-size: 9rem; }
 .lines td[data-label]::before { font-size: var(--table-small); }
+
+/* Owner 23/12/2026: the purchase invoice holds more items on the screen. From 761px up the screen is the window: the
+   entry row and the lines take the whole column, the invoice's own boxes, its totals and what is wrong with it stand
+   beside them, and only the lines and that side scroll. 40 lines as they open, seen whole: 0 before and 12 now at
+   1366x768, 1 and 17 at 1600x900 (tests/test_purchase_rows_on_screen_browser.py). */
+@media screen and (min-width: 761px) {
+  .purchase-workspace { align-items: stretch; margin-block-end: -16px; }      /* main's own padding: the page has nothing to scroll */
+  .purchase-workspace .invoice-main { display: flex; flex-direction: column; gap: 6px; block-size: max(26rem, var(--invoice-space)); }
+  #app .purchase-workspace .invoice-main > * { flex: none; margin-block: 0; }
+  #app .purchase-workspace .invoice-main > .purchase-body { flex: 1 1 0; min-block-size: 0; }
+  .purchase-body > .purchase-lines-panel { block-size: 100%; margin: 0; display: flex; flex-direction: column; }
+  .purchase-body .invoice-lines { flex: 1 1 0; min-block-size: 0; }
+  .purchase-body.review { grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .purchase-body.review > * { block-size: 100%; max-block-size: none; margin: 0; overflow: auto; }
+  /* one line that never changes its height: the title, the open invoices (narrower when there are many, the new one
+     always in sight), and the screen's explanation until the first item is written */
+  .purchase-top { flex-wrap: nowrap; block-size: 34px; }
+  .purchase-top > * { flex: none; }
+  .purchase-top #pTabs { flex: 1 1 20rem; min-inline-size: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .purchase-top .tab { flex: 0 1 auto; min-inline-size: 5rem; display: block; line-height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .purchase-top .tab.add { flex: none; position: sticky; inset-inline-end: 0; }
+  #app .purchase-top :is(.tab, .tourbtn) { min-height: 30px; padding-block: 1px; }
+  .purchase-top .helpline { display: flex; gap: 6px; flex: 0 5 auto; min-inline-size: 0; margin: 0; padding-block: 3px; white-space: nowrap; }
+  .purchase-top .helpline span { overflow: hidden; text-overflow: ellipsis; }
+  .purchase-workspace:has([data-purchase-line]) .helpline { display: none; }
+  .purchase-side { display: flex; flex-direction: column; gap: 6px; position: sticky; inset-block-start: var(--invoice-sticky-top);
+    block-size: max(26rem, var(--invoice-space)); }
+  #app .purchase-side > .purchase-header { flex: none; margin: 0; padding: 6px 10px 8px; }
+  .purchase-side > .purchase-summary { flex: 1 1 0; min-block-size: 0; position: static; max-block-size: none; }
+  .purchase-side .invoice-side-scroll { flex: 1 1 auto; }
+  .purchase-header .purchase-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 8px; align-items: end; }
+  .purchase-fields > label:is(:first-child, :has(.dmyf, #paySrc, [readonly])) { grid-column: 1 / -1; }
+  .purchase-side .f { font-size: 13px; line-height: 1.2; }
+  #app .purchase-side .purchase-fields :is(input, select) { min-height: 30px; padding-block: 1px; }
+  .purchase-fields > label:has(#paySrc) { position: relative; }                    /* where the choice came from, on the label's own line */
+  .purchase-fields > label:has(#paySrc) small { position: absolute; inset-block-start: 0; inset-inline-end: 0; font-size: 12px; }
+  .purchase-side .seg2 { padding: 2px; } .purchase-side .seg2 button { min-height: 28px; padding: 0 3px; font-size: 13px; }
+  .purchase-side .dmyf { flex-wrap: nowrap; inline-size: 100%; } .purchase-side .dmyf .btn { min-height: 30px; padding-block: 1px; }
+  .purchase-side .dmyf:has(.dmyerr:not([hidden])) { flex-wrap: wrap; }
+  /* when it was typed in and when it was approved: to be read, on one line each, under the boxes */
+  #app .purchase-fields > label:has([readonly]) { order: 1; display: flex; flex-direction: row; gap: 4px; align-items: baseline; font-size: 12px; white-space: nowrap; }
+  #app .purchase-side .purchase-fields input[readonly] { flex: none; inline-size: 8.1rem; margin-inline-start: auto; min-height: 0; padding: 0; border: 0; background: none; font-size: 12px; text-align: end; opacity: 1; color: var(--ink); }
+  .purchase-side #puDeclaredHint { display: none; }                          /* the total's own label says it */
+  .purchase-side .totals { display: block; }
+  .purchase-side .totals div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px;
+    padding: 2px 4px; border-width: 0 0 1px; border-radius: 0; background: none; }
+  .purchase-side .totals b { font-size: 1.0625rem; }
+  .purchase-side .totals > div:first-child { display: none; }                      /* the same figure stands in its own box, right above */
+  .purchase-side .totals .t-ok { background: var(--ok-bg); } .purchase-side .totals .t-warn { background: var(--warn-bg); }
+  .purchase-side .totals .t-err { background: var(--err-bg); }
+  /* the entry row: every box on the same line whatever its label, and the answers of the search over the lines, so that
+     nothing below jumps while he types */
+  #qa h2 { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  #app #qa { padding: 5px 10px; }
+  #app #qa .row { align-items: flex-end; gap: 4px 6px; }
+  #qa .row .f:not(.grow) { inline-size: min-content; }
+  #qa .grow { min-inline-size: 11rem; }
+  #qa .f { font-size: 13px; line-height: 1.2; }
+  #qa .narrow { inline-size: 4.2rem; padding-inline: 6px; appearance: textfield; }
+  #qa .narrow::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  #qa :is(#qaQty, #qaBonus) { inline-size: 3.2rem; }
+  #qa select { max-inline-size: 6.6rem; padding-inline: 4px; }
+  #qa #qaAdd { min-height: 34px; padding-block: 3px; }
+  .qa-say { min-block-size: 27px; margin-block-start: 3px; }
+  .qa-say .btn { min-height: 26px; padding-block: 1px; }
+  #qa:not(:focus-within) #qaRes { display: none; }
+  #qaRes { position: absolute; inset-inline: 0; inset-block-start: calc(100% - 2rem); z-index: 6; max-block-size: 50dvh; overflow: auto; margin: 0;
+    padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
+}
+
+/* the lines as a table (a phone keeps its cards): one row for each item, no wider than the pane, and the strip */
+@media screen and (min-width: 701px) {
+  .purchase-lines-panel { --pu-strip: calc(var(--table-input) + 1.75rem); position: relative; }
+  #app .purchase-lines-panel { padding: 3px 8px calc(var(--pu-strip) + 7px); }
+  .purchase-lines-panel .lines { table-layout: fixed; inline-size: 100%; min-inline-size: 42rem; }
+  .purchase-lines-panel .lines :is(th, td) { padding-inline: 3px; }
+  .purchase-lines-panel .lines th:nth-child(1) { inline-size: 1.7rem; }
+  .purchase-lines-panel .lines th:nth-child(3) { inline-size: 3.6rem; }
+  .purchase-lines-panel .lines th:nth-child(4) { inline-size: 3rem; }
+  .purchase-lines-panel .lines th:nth-child(5) { inline-size: 5.2rem; }
+  .purchase-lines-panel .lines th:nth-child(6) { inline-size: 3.7rem; }
+  .purchase-lines-panel .lines th:nth-child(7) { inline-size: 4.6rem; }
+  .purchase-lines-panel .lines th:nth-child(8) { inline-size: 6.4rem; }
+  .purchase-lines-panel .lines th:nth-child(9) { inline-size: 6.3rem; }
+  .purchase-lines-panel .lines th:nth-child(10) { inline-size: 0; padding: 0; }                       /* the strip's cell, out of the row */
+  .purchase-lines-panel .lines input { inline-size: 100%; min-inline-size: 0; padding-inline: 5px; appearance: textfield; }
+  #app .purchase-lines-panel .lines input:not([type=checkbox], [type=radio]) { font-size: .9375rem; padding-block: 1px; }
+  .purchase-lines-panel .lines input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .purchase-lines-panel .lines td.name > :is(.raw, .raw + div, [data-line-item-info]) { display: inline; margin-inline-end: 6px; }
+  .purchase-lines-panel .lines td.name > .raw.pu-same, .purchase-lines-panel .pu-sure { display: none; }
+  .purchase-lines-panel .lines [data-chosen] { outline: 2px solid var(--brand); outline-offset: -2px; }
+  .purchase-lines-panel .lines [data-chosen] > td { background: var(--brand-soft); }
+  #app .purchase-lines-panel .lines td:is(:first-child, .name) { padding-block-start: 4px; }
+  /* what is said about a line: the whole width of the table, under its own row */
+  .pu-said { inline-size: 0; }
+  .pu-said:has(.muted, [data-price-warning]:not([hidden])) { margin-block: calc(var(--table-input) - 23px) 2px; }     /* clear of the boxes */
+  .pu-said .muted { display: inline; margin-inline-end: 10px; }
+  .pu-said > div { inline-size: calc(100cqi - 2.5rem); line-height: 1.3; }
+  .purchase-lines-panel .invoice-lines { container-type: inline-size; }
+  /* the strip: out of the pane that scrolls, on the bottom edge of the panel */
+  .purchase-lines-panel .lines td.pstrip { display: none; }
+  .purchase-lines-panel .lines [data-chosen] > td.pstrip { position: absolute; inset-inline: 8px; inset-block-end: 4px; block-size: var(--pu-strip);
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 2px 10px; padding: 3px 6px 5px; border: 1px solid var(--line); border-radius: 8px; }
+  .pstrip .f { display: grid; font-size: 13px; line-height: 1.2; color: var(--muted); }
+  .pstrip .f b { color: var(--ink); min-block-size: var(--table-input); align-content: center; white-space: nowrap; }
+  .pstrip .f input { inline-size: 5.6rem; }
+  .pstrip .f select { inline-size: 7rem; }
+  .pstrip .pu-no { align-self: center; white-space: nowrap; }
+  .pstrip .pacts { display: flex; gap: 6px; margin-inline-start: auto; }
+  .review .purchase-lines-panel { --pu-strip: calc(2 * var(--table-input) + 2.9rem); }
+}
+@media screen and (min-width: 701px) and (max-width: 1199px) {
+  .purchase-lines-panel { --pu-strip: calc(2 * var(--table-input) + 2.9rem); }
+  .purchase-lines-panel .lines th:nth-child(4) { inline-size: 2.6rem; }
+  .purchase-lines-panel .lines th:nth-child(5) { inline-size: 4.8rem; }
+  .purchase-lines-panel .lines th:nth-child(6) { inline-size: 3.4rem; }
+  .purchase-lines-panel .lines th:nth-child(7) { inline-size: 4rem; }
+  .purchase-lines-panel .lines th:nth-child(8) { inline-size: 5.6rem; }
+}
+@media screen and (min-width: 761px) and (max-width: 1199px) {
+  .purchase-workspace { grid-template-columns: minmax(0, 1fr) 240px; }
+  .purchase-fields > label:has([readonly]) { flex-wrap: wrap; }
+}
+@media screen and (min-width: 761px) and (max-width: 900px) { .purchase-workspace { margin-block-end: -10px; } }
+:root:not([data-density="comfortable"]) #app .purchase-lines-panel { --table-padding: 1px; --table-input: 28px; }
 
 @media screen and (max-width: 760px) {
   html:has(.purchase-workspace) { scroll-padding-block-end: calc(min(38dvh, 16rem) + 2rem); }
@@ -757,6 +921,12 @@ th[data-sort]::after { content: " " attr(data-dir); }
     --invoice-dock-size: min(38dvh, 16rem);
     grid-template-columns: minmax(0, 1fr); padding-block-end: var(--invoice-dock-size);
   }
+  /* one column: the title, the invoice's own boxes, the entry row, then the lines */
+  .purchase-workspace :is(.invoice-main, .purchase-side) { display: contents; }
+  .purchase-workspace :is(.purchase-top, .purchase-header, #qa, .purchase-lines-panel) { margin-block: 0; }
+  .purchase-top, .purchase-header { order: 1; }
+  .purchase-workspace :is(#qa, #qaSlot) { order: 2; }
+  .purchase-body { order: 3; min-inline-size: 0; }
   .purchase-summary {
     position: fixed; inset: auto 10px var(--invoice-bottom);
     max-block-size: var(--invoice-dock-size); box-shadow: 0 -2px 8px rgb(0 0 0 / 15%);
@@ -834,6 +1004,9 @@ th[data-sort]::after { content: " " attr(data-dir); }
     border: 1px solid var(--line); border-radius: var(--radius); padding: 8px;
   }
   #posSafety:not(:empty) { z-index: 3; }
+  /* the sale that just finished stands over the invoice, which is empty then, with its buttons in sight. Left to the grid
+     it was a column of 88px beside it, 660px long, on a screen that does not scroll (23/12/2026: no receipt from a phone) */
+  #saleDone { grid-area: lines; align-self: start; z-index: 3; margin: 0; max-block-size: 100%; overflow: auto; }
   #posSafety > .panel { margin: 0; }
   .pos-details:not(.on) { display: none; }
   .pos-bar {
@@ -890,6 +1063,27 @@ th[data-sort]::after { content: " " attr(data-dir); }
    This block is the phone alone: no rule here reaches a screen wider than 700px, and every rule is measured by
    tests/test_pos_phone_layout.py at 390x650 and 1280x1024. */
 @media screen and (max-width: 700px) {
+  /* what he types has the whole width, the item first and the customer under it. They stood side by side, 182px each,
+     and their answers with them: one answer of eight in sight, its name cut into three lines (23/12/2026). The answers
+     open down to the edge of what is seen, the keyboard counted (--seen, app.js) */
+  .pos.invoice-workspace {
+    grid-template: "tabs tabs quick tools" auto "search search search search" auto "customer customer customer customer" auto
+                   "lines lines lines lines" minmax(5rem, 1fr) "pay pay pay pay" auto / minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .pos-entry #posRes, .pos-customer #posCustRes:not(:empty) { max-block-size: max(11rem, calc(var(--seen, 100dvh) - var(--invoice-top) - 7.5rem)); box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
+  .pos-entry > label.small:not(:has(:checked)) { display: none; }      /* «اعرضهم» under the answers turns it on; it shows while it is on */
+  .pos-customer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  .pos-customer > .seg2 { flex: none; }
+  .pos-customer > label.f { flex: 1 1 9rem; margin: 0; }
+  .pos-customer > p { flex-basis: 100%; }
+  /* one answer: its name and price in one row, what can be sold of it under them, wide enough for a thumb */
+  .pos-entry .res { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px; }
+  .pos-entry .res > .grow { display: contents; }
+  .pos-entry .res > .grow > b { flex: 1 1 55%; min-inline-size: 0; }
+  .pos-entry .res > .grow > .muted { order: 1; flex: 1 1 100%; }
+  .pos-entry .res > :is(.btn, .badge) { order: 2; }
+  .pos-entry .res > .btn { flex: 1 1 4.25rem; padding: 2px 4px; line-height: 1.2; white-space: normal; }
+  .pos-book.pos-book-tab { order: 1; }                                 /* the invoices first */
   /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
      whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
      thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on
@@ -986,6 +1180,30 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
 }
 
+/* on a phone held upright a message stands over the bar: in the middle it covered the buttons of the finished sale, at the
+   bottom the approval of the invoice */
+@media screen and (max-width: 600px) {
+  body:has(.pos.invoice-workspace) #toast, body:has(.purchase-workspace) #toast { inset-block: calc(var(--dhikr-h, 0px) + 6px) auto; }
+}
+/* a table read as cards (app.js tableCards): what decides first (the mark), then the figures by twos, each with the name of
+   its column, and what is pressed or typed on a row of its own. The rights of one person: the right and his own answer;
+   the four roles' columns are for a wide screen */
+@media screen and (max-width: 700px) {
+  #app table.cards, #app table.cards tbody { display: block; }
+  #app table.cards thead { display: none; }
+  #app table.cards tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
+  #app table.cards tbody tr:nth-child(even) { background: var(--zebra); }
+  #app table.cards tbody tr:nth-child(even) > td { background: none; }
+  #app table.cards td { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; text-align: start; overflow-wrap: anywhere; }
+  #app table.cards td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; }
+  #app table.cards td:has(.badge) { order: -1; }
+  #app table.cards td:is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #app table.cards td:empty { display: none; }
+  #app table.cards :is(button, .btn, input:not([type=checkbox], [type=radio]), select) { min-block-size: 44px; }
+  #app table.perms :is(th, td):nth-child(n + 2):nth-child(-n + 5):not([colspan]) { display: none; }
+}
+@media screen and (max-width: 700px) and (pointer: coarse) { #posDone kbd, #tabNew kbd { display: none; } }      /* no such keys under a thumb */
+
 /* ---------------------------------------------------------------- الجرد في الموبايل (390px)
    «قرار المدير والنماذج، المالك لسه ماجربوش»: the count from the phone too. Measured on this base at 390x650 with a session of twelve items:
    the list table is 332px inside a 390px screen (no sideways scroll), its rows 52-66px, but five of the eight controls
@@ -1019,11 +1237,35 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-workspace .lines tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
   .purchase-workspace .lines td { min-inline-size: 0; }
   .purchase-workspace .lines td :is(input, select) { inline-size: 100%; max-inline-size: none; }
-  .purchase-workspace .lines td.pacts { grid-column: 1 / -1; order: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .purchase-workspace .lines td.pstrip { grid-column: 1 / -1; order: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px; }
+  .pstrip .pacts { grid-column: 1 / -1; order: -1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .pstrip .pu-no { display: none; }
+  .pstrip .f { min-inline-size: 0; font-size: var(--table-small); color: var(--muted); }
+  .pstrip .f b { display: block; color: var(--ink); }
   .purchase-workspace .lines td[data-rest] { order: 2; }
-  .purchase-workspace .lines tr:not([data-rest-open]) td[data-rest] { display: none; }
+  .purchase-workspace .lines tr:not([data-rest-open]) [data-rest] { display: none; }
   .purchase-workspace .lines td.ptax { grid-column: 1 / -1; }
   .pu-rest { display: inline-flex; align-items: center; }
+}
+/* the item he adds: its answers open right under the name, before the ten boxes. They opened after them, at 949px of a screen
+   of 844, behind the totals: he typed a name and saw nothing (23/12/2026). The totals are one small table and not 256px. */
+@media screen and (max-width: 700px) {
+  #qa { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 10px; scroll-margin-block-start: calc(var(--invoice-header, 0px) + var(--dhikr-h, 0px) + 6px); }
+  #qa > .row, #qa > .row > .row { display: contents; }
+  #qa > h2 { order: -3; flex: 1 1 100%; margin: 0; }
+  #qa > .row > :is(label.grow, #qaCam) { order: -2; }
+  #qa > .row > label.grow { flex: 1 1 calc(100% - 60px); min-inline-size: 0; }
+  #qa > :is(#qaRes, #qaPicked, #qaErr) { order: -1; flex: 1 1 100%; margin: 0; }
+  #qa .narrow { inline-size: 100%; }
+  #qa > .row > .row > label.f { flex: 1 1 28%; }
+  #qaAdd { flex: 1 1 100%; }
+  .purchase-summary .totals { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .purchase-summary .totals div { padding: 2px 6px; font-size: .75rem; line-height: 1.3; }
+  .purchase-summary .totals b { font-size: 1rem; }
+  .purchase-summary .invoice-side-scroll { padding: 6px; }
+  .purchase-summary .invoice-actions { flex-wrap: nowrap; }
+  .purchase-summary #approve { flex: 1 1 auto; }
+  .purchase-workspace { --invoice-dock-size: 11rem; }
 }
 /* the boxes above the lines too, on a phone held upright. Not up to 700px: there the taller boxes push the quick-add
    row under a bar that stands at the bottom (tests/test_u2_topbar_places_layout.py, 700x900). */
@@ -1038,6 +1280,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
     position: static; block-size: auto; max-block-size: none; overflow: visible;
   }
   .invoice-lines th { position: static; }
+  .pstrip :is(.pu-no, .pacts) { display: none; }
 }
 
 /* h6 unified search in the top bar */
@@ -1049,7 +1292,33 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .topbar .gs-box a { display: block; color: var(--ink); padding: 6px 8px; border-radius: 8px; }
 .topbar .gs-box a.on, .topbar .gs-box a:hover { background: var(--brand-soft); }
 .gs-none { margin: 6px 8px; }
-@media (max-width: 700px) { .gs-wrap { flex: 1 1 100%; order: 2; } }
+@media (max-width: 700px) {
+  /* the phone's bar in two rows. It took 203 of 844 px on every screen (four rows), and more than half of what the
+     keyboard leaves. Up: the program's own mark (the way home), who is signed in, the bells, the help. Under it: the
+     search, a glass that opens over the whole row when it is pressed, then the screens, and «المزيد» always in sight.
+     «ملاحظة» is in «المزيد» too («الشكاوى والمقترحات»). Not for a bar that stands on a side: that one is a column. */
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar:not([hidden]) {
+    display: grid; grid-template: "home who msg bell help" 44px "find nav nav nav nav" 44px / 44px minmax(0, 1fr) auto auto auto; gap: 4px 6px; padding: 4px 8px;
+  }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar :is(.brand, nav > a, .more > summary, #bell, #msgBell):not([hidden]) { display: inline-flex; align-items: center; min-block-size: 44px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .brand { grid-area: home; padding: 0; font-size: 0; background: url("/static/icon.svg") center / 34px no-repeat; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .who { grid-area: who; min-inline-size: 0; display: flex; align-items: center; gap: 4px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar #who { flex: 0 1 auto; min-inline-size: 0; padding: 12px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar :is(#logout, .helpbtn) { flex: none; min-inline-size: 44px; min-block-size: 44px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar #msgBell { grid-area: msg; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar #bell { grid-area: bell; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .helpbtn { grid-area: help; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .fb { display: none; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .gs-wrap { grid-area: find; min-inline-size: 0; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .gs-wrap:is(:focus-within, :has(.gs-q:not(:placeholder-shown))) { grid-column: 1 / -1; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar:has(.gs-wrap:is(:focus-within, :has(.gs-q:not(:placeholder-shown)))) nav { display: none; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .gs-q { min-block-size: 44px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .gs-wrap:not(:focus-within, :has(.gs-q:not(:placeholder-shown))) .gs-q { padding: 0; cursor: pointer; background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230f5e57' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='10' cy='10' r='6'/%3E%3Cpath d='M15 15l6 6'/%3E%3C/svg%3E") center / 24px no-repeat; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .gs-wrap:not(:focus-within, :has(.gs-q:not(:placeholder-shown))) .gs-q::placeholder { color: transparent; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar nav { grid-area: nav; min-inline-size: 0; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .more { position: sticky; inset-inline-end: 0; background: var(--brand); }
+  body:not([data-topbar="right"], [data-topbar="left"]) .more .menu { max-block-size: calc(100dvh - 130px); }
+}
 
 /* ---------------------------------------------------------------- «شريط الأزرار» في أربع مواضع (المالك 10/12)
    فوق هو اللي كان عليه البرنامج. في التلاتة التانية الشريط بيخرج من مسار الصفحة ويقف على حرف الشاشة، والصفحة

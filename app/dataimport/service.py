@@ -33,7 +33,7 @@ from ..db import Database, new_id
 from ..inventory import service as inventory
 from ..purchasing.importers import files
 from . import estock
-from ..purchasing.model import parse_decimal, parse_expiry, to_piasters
+from ..purchasing.model import parse_decimal, parse_file_expiry, to_piasters
 
 ITEM_HEADERS: dict[str, list[str]] = {
     "code": ["كود", "الكود", "كود الصنف", "رقم الصنف", "code", "item code", "item no", "id", "sku"],
@@ -559,7 +559,7 @@ class DataImport:
             else:
                 d["qty"] = str(dec)
         if raw.get("expiry") not in (None, ""):
-            iso, prec = parse_expiry(raw.get("expiry"))
+            iso, prec = parse_file_expiry(raw.get("expiry"))
             if iso:
                 d["expiry_date"], d["expiry_precision"] = iso, prec
             else:

@@ -38,7 +38,7 @@ from ..core.permissions import Context
 from ..db import Database, new_id
 from ..purchasing.importers import files
 from ..purchasing.importers.table import _header_field, _SYN
-from ..purchasing.model import (normalize_percent_column, parse_decimal, parse_expiry, parse_percent, parse_qty_bonus,
+from ..purchasing.model import (normalize_percent_column, parse_decimal, parse_file_expiry, parse_percent, parse_qty_bonus,
                                 pct_to_bp, to_piasters)
 from . import purchase_plan as pp
 from .smart_order import real_discount_bp
@@ -241,7 +241,7 @@ def _line(cells: dict, disc) -> dict | None:
     else:
         flat = shown
     real = None if flat is None else real_discount_bp(None, None, qty or 1, bonus, flat)
-    expiry, _precision = parse_expiry(cells.get("expiry_date"))
+    expiry, _precision = parse_file_expiry(cells.get("expiry_date"))
     code = _text(cells.get("raw_barcode"))
     return {"raw_name": name, "name_norm": norm, "raw_code": _text(cells.get("raw_code"))[:60] or None,
             "raw_barcode": normalize_barcode(code), "public_price": public, "net_price": net, "shown_bp": shown,

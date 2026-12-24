@@ -22,6 +22,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Hashable
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -41,9 +42,10 @@ from .. import config as config_mod
 from ..catalog import service as catalog
 from ..catalog.normalize import pack_question
 from ..catalog.last_price import add_last_prices
-from ..core import accounts, login_attempts, approvals, audit, idempotency, notify, people, uploads
+from ..core import accounts, login_attempts, approval_words, approvals, audit, idempotency, notify, people, uploads
 from ..core.days import read_day_required
 from ..core.errors import Conflict, DomainError, Forbidden, NotFound, Unauthorized, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg, translate
 from .hostcheck import LOOPBACK, normalise_address     # one address form, so ::ffff:127.0.0.1 and 127.0.0.1 compare the same
 from ..core.numbers import MAX_SAFE, whole_number
@@ -558,6 +560,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         db = Database(s.db_path)
         db.migrate()
     accounts.sync_system_roles(db)
+    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -820,14 +823,28 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                      + registers.replay_scope(ctx_of(req))).hexdigest()
         return approvals.Intent(key, fingerprint)
 
-    async def _approval_summary(req: Request) -> dict:
-        summary = {"method": req.method, "target": req.url.path}
-        if req.headers.get("content-type", "").partition(";")[0].lower() != "application/json":
-            return summary
+    async def _reads_invoice(req: Request) -> str | None:
+        """The address of the invoice a request only looks at. The figures of a return (`preview`) come by a POST that is
+        run and rolled back: they are a read of that invoice, so the approval that opened it covers them and no other
+        one is asked for. The save is never one: it takes a PIN of its own, bound to its exact bytes."""
+        m = re.fullmatch(r"(/api/sales/[^/]+)/(?:return|exchange)", req.url.path) if req.method == "POST" else None
+        if not m:
+            return None
         try:
-            payload = json.loads(await _read_body(req))
-        except (ValueError, UnicodeError):
-            return summary
+            sent = json.loads(await _read_body(req))
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+        return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
+
+    async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
+        """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
+        summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
+        payload = None
+        if not reads and req.headers.get("content-type", "").partition(";")[0].lower() == "application/json":
+            try:
+                payload = json.loads(await _read_body(req))
+            except (ValueError, UnicodeError):
+                pass
         if isinstance(payload, dict):
             for field in ("amount", "public_price", "qty", "version"):
                 if type(payload.get(field)) is int:
@@ -835,6 +852,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             lines = payload.get("lines")
             if isinstance(lines, dict) and lines and all(type(qty) is int for qty in lines.values()):
                 summary["qty"] = sum(lines.values())
+        try:
+            english = req.headers.get("x-ui-lang", "")[:2].lower() == "en"
+            summary.update(await run_in_threadpool(approval_words.describe, db, ctx_of(req), summary["method"],
+                                                   summary["target"], payload, refusal, english=english))
+        except DomainError:
+            pass                        # he may not see what it is about: the box names the right alone, as before
+        except Exception:               # a line of words never costs the approval itself
+            log.exception("no words for the approval of %s %s", summary["method"], summary["target"])
         return summary
 
     def _may_approve(e, permission) -> bool:
@@ -970,12 +995,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         async def wrapped(req: Request):
             token = req.headers.get("x-approval", "")[:128]
             action = f"{req.method} {req.url.path}"
-            before = None
+            before = reads = None
             try:
+                reads = await _reads_invoice(req)
+                if reads:
+                    action = f"GET {reads}"
                 if token and req.url.path != "/api/approvals/check":
                     ctx = await run_in_threadpool(ctx_of, req)
-                    intent = await _approval_intent(req)
-                    if req.method not in ("GET", "HEAD") and intent is None:
+                    intent = None if reads else await _approval_intent(req)
+                    if not reads and req.method not in ("GET", "HEAD") and intent is None:
                         raise ValidationFailed(msg("api.approval_intent_required"), code="approval_intent_required")
                     if intent is not None:
                         before = await run_in_threadpool(_audit_mark, ctx)
@@ -1001,12 +1029,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 permission = details.get("permission") if isinstance(details, dict) else None
                 original_mark = getattr(req.state, "action_audit_mark", before)
                 if (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
-                        and req.method == "GET" and approvals.eligible(ctx, permission)):
+                        and (reads or req.method == "GET") and approvals.eligible(ctx, permission)):
                     # a read is bound too: the grant is for this method, path and permission only
                     challenge = await run_in_threadpool(
                         approvals.challenge, ctx, req.state.session_token, action, permission, None)
-                    details = {**details, "summary": {"method": req.method, "target": req.url.path},
-                               "challenge": challenge}
+                    details = {**details, "summary": await _approval_summary(req, details, reads), "challenge": challenge}
                 elif (ctx is not None and isinstance(permission, str) and _may_approve(e, permission)
                         and req.method not in ("GET", "HEAD") and approvals.eligible(ctx, permission)
                         and req.url.path != "/api/approvals/check"):
@@ -1016,7 +1043,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
                             approvals.challenge, ctx, req.state.session_token, action, permission, intent)
-                        details = {**details, "summary": await _approval_summary(req), "challenge": challenge}
+                        details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message
                 if req.headers.get("x-ui-lang", "")[:2].lower() == "en":     # D6: English screen, English refusal
@@ -3190,8 +3217,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # shows units of the same item. expired_qty is the part of on_hand that is past its date.
             qty = {r["item_id"]: dict(r) for r in db.all(
                 f"SELECT sb.item_id,"
-                f" sum(CASE WHEN b.expiry_date IS NULL OR b.expiry_date>=? THEN sb.qty ELSE 0 END) q,"
-                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date<? THEN sb.qty ELSE 0 END) x"
+                f" sum(CASE WHEN b.expiry_date IS NULL OR {LAST_DAY}>=? THEN sb.qty ELSE 0 END) q,"
+                f" sum(CASE WHEN b.expiry_date IS NOT NULL AND {LAST_DAY}<? THEN sb.qty ELSE 0 END) x"
                 f" FROM stock_balances sb LEFT JOIN batches b ON b.id=nullif(sb.batch_key,'')"
                 f" WHERE sb.org_id=? AND sb.branch_id=?"
                 f" AND coalesce(b.owner,'pharmacy')=?"
@@ -3200,7 +3227,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             # U2-35: the nearest expiry still to come of what is on the shelf
             soon = {r["item_id"]: r["e"] for r in db.all(
                 f"SELECT sb.item_id, min(b.expiry_date) e FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND b.expiry_date>=?"
+                f" WHERE sb.org_id=? AND sb.branch_id=? AND sb.qty>0 AND {LAST_DAY}>=?"
                 f" AND coalesce(b.owner,'pharmacy')=? AND sb.item_id IN ({','.join('?' * len(ids))}) GROUP BY sb.item_id",
                 (ctx.org_id, ctx.branch_id, _today_local().isoformat(), store, *ids))}
             for r in rows:
@@ -3209,9 +3236,17 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
-        hidden_no_stock = 0
+        hidden_no_stock, gone = 0, None
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
+            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
+            # named is sent beside the answers, and the screen marks none of them for Enter.
+            typed = normalize_text(query.get("q", ""))
+            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
+            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
+                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
+                rows = [r for r in rows if r is not gone]
             rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
@@ -3226,7 +3261,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
@@ -3492,6 +3527,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if req.method == "PUT":
             return J(catalog.save_stock_reprice(db, ctx, await body(req)))
         return J(catalog.stock_reprice_setting(db, ctx.org_id))
+
+    @handler
+    async def month_only_expiry_setting(req):
+        # owner 23/12/2026: a box that shows a month and no day: sold to the end of it, or stopped from its first day
+        from ..core import expiry_rules
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "PUT":
+            b = await body(req)
+            if not isinstance(b, dict):
+                raise ValidationFailed(msg("api.body_invalid"))
+            return J(await run_in_threadpool(expiry_rules.set_month_only, db, ctx, b.get("stops_first")))
+        ctx.require("settings.manage")
+        return J(expiry_rules.month_only_setting(db, ctx.org_id))
 
     @handler
     async def discount_ceiling_setting(req):
@@ -4224,12 +4272,27 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         except (TypeError, ValueError):
             raise ValidationFailed(f"قيمة غير صحيحة: {name}")
 
+    # One person signed in on two devices has one list of open invoices, and each screen used to take the last of them: two
+    # customers' items met in one invoice (23/12/2026). So the server remembers which device worked on an open invoice last.
+    # The name is one the browser made for itself: it opens nothing, a wrong or missing one only means «not known».
+    open_on: dict[str, tuple[str, float]] = {}
+
+    def device_of(req) -> str:
+        return req.headers.get("x-device", "")[:64]
+
+    def works_on(req, sid: str) -> None:
+        if device_of(req):
+            if len(open_on) > 5000:
+                open_on.clear()                      # nothing depends on an old one
+            open_on[sid] = (device_of(req), time.monotonic())
+
     @handler
     async def sales_create(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
         sales = Sales(db)
         sid = await run_in_threadpool(sales.create, ctx, b.get("customer_id") or None)
+        works_on(req, sid)
         return J(await run_in_threadpool(sales.get, ctx, sid), status_code=201)
 
     @handler
@@ -4244,16 +4307,21 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_get(req):
-        return J(Sales(db).get(ctx_of(req), req.path_params["id"]))
+        sale = Sales(db).get(ctx_of(req), req.path_params["id"])
+        if req.headers.get("x-works-on"):            # the sale screen takes it, not only a look at it: it is worked on there now
+            works_on(req, sale["id"])
+        return J(sale)
 
     @handler
     async def sales_add_line(req):
         ctx = await run_in_threadpool(ctx_of, req)
         b = await body(req)
-        return J(await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
-                                         packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
-                                         discount_bp=_int(b.get("discount_bp"), "discount"),
-                                         client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None)))
+        sale = await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
+                                       packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
+                                       discount_bp=_int(b.get("discount_bp"), "discount"),
+                                       client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None))
+        works_on(req, sale["id"])                    # after the answer: only an invoice this person may work on is remembered
+        return J(sale)
 
     @handler
     async def sales_remove_line(req):
@@ -4262,7 +4330,11 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     @handler
     async def sales_drafts(req):
-        return J({"drafts": Sales(db).list_drafts(ctx_of(req))})
+        drafts = Sales(db).list_drafts(ctx_of(req))
+        for d in drafts:
+            name, at = open_on.get(d["id"], ("", 0.0))
+            d["elsewhere"] = bool(name and device_of(req) and name != device_of(req) and time.monotonic() - at < 12 * 3600)
+        return J({"drafts": drafts})
 
     @handler
     async def sales_details(req):
@@ -4422,6 +4494,16 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise NotFound(msg("api.device_result_missing"))
         return J({"devices": device_words(req, checkout_results[key])})
 
+    def _may_see_figures(ctx, new_sid: str = ""):
+        """Whoever may open an invoice may see what a return of it would give back: nothing is written, and the save asks
+        for each right by itself, with the figures in front of whoever types his PIN. A late return used to ask for one
+        PIN to see them and a second one to save. The replacement of an exchange is opened by his own rights alone: an
+        approval for one invoice shows nothing of another."""
+        if new_sid:
+            Sales(db).get(replace(ctx, approver_permissions=frozenset()), new_sid)
+        seen = approvals.SEEN_BEFORE_THE_SAVE | ({"sales.return_others"} if ctx.can("sales.totals") else set())
+        return replace(ctx, approver_permissions=ctx.approver_permissions | seen)
+
     @handler
     async def sales_return(req):
         ctx = await run_in_threadpool(ctx_of, req)
@@ -4432,6 +4514,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
             # the one confirmation screen before saving (owner 04/12/2026, part 2 of simple returns)
+            ctx = _may_see_figures(ctx)
             return J(await run_in_threadpool(Sales(db).return_quote, ctx, req.path_params["id"], lines,
                                              refund_method=str(b.get("refund_method", "")),
                                              channel_id=b.get("channel_id")))
@@ -4455,6 +4538,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             raise ValidationFailed(msg("sale.return_items"), code="empty_return")
         lines = {str(k): _int(v, "qty") for k, v in raw.items()}
         if b.get("preview"):
+            ctx = await run_in_threadpool(_may_see_figures, ctx, str(b.get("new_sale_id") or ""))
             return J(await run_in_threadpool(Sales(db).return_value, ctx, req.path_params["id"], lines,
                                              new_sid=str(b["new_sale_id"]) if b.get("new_sale_id") else None,
                                              refund_method=str(b.get("refund_method", "")),
@@ -4999,7 +5083,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     @handler
     async def shift_report_page(req):
         """Closing report sized for the 80mm receipt printer (browser print)."""
-        from ..sales.cash import DENOMINATIONS
+        from ..sales.cash import DENOMINATIONS, difference_word, small_difference
         ctx = ctx_of(req)
         r = CashDrawer(db).report(ctx, req.path_params["id"])
         org = db.one("SELECT name FROM organizations WHERE id=?", (ctx.org_id,))["name"]
@@ -5031,7 +5115,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                            for d in DENOMINATIONS if den.get(str(d)))
         diff = r["difference"]
         res = ("" if r["status"] != "closed" else
-               f"<tr class='t'><td>{'مطابق' if not diff else ('عجز' if diff < 0 else 'زيادة')}</td><td>{m(abs(diff or 0))}</td></tr>")
+               f"<tr class='t'><td>{difference_word(diff)}</td><td>{m(abs(diff or 0))}</td></tr>")
         # delivery cash recorded in this shift by mistake and corrected to credit after its close: the figures
         # above are final, this line says how much of the difference is no real shortage
         res += "".join(f"<tr><td><small>من الفرق: مبلغ توصيل الفاتورة {c['sale_no']} سُجّل بالخطأ ثم صُحّح إلى آجل</small></td>"
@@ -5069,7 +5153,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                     f"<tr class='t'><td>المحوَّل إلى الخزينة الرئيسية</td><td>{m((r['counted_cash'] or 0) - fl)}</td></tr>"
                     f"{short}</table>")
         hint = ""
-        if r["status"] == "closed" and diff:
+        if r["status"] == "closed" and diff and not small_difference(diff):
             hint = "<p><small>دوّر على سبب الفرق من شاشة الشيفت ← «دوّر على الفرق» (قروش الفواتير، فتح الدرج، المرتجعات).</small></p>"
         page = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>إغلاق الشيفت</title>
@@ -5413,7 +5497,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         for part in (req.query_params.get("items") or "").split(",")[:200]:
             iid, _, n = part.partition(":")
             if iid:
-                wanted.append((iid, max(1, min(int(n) if n.isdigit() else 1, 500))))
+                wanted.append((iid, max(1, min(int(n) if n.isdecimal() else 1, 500))))
         e = _html.escape
         cells, refused = [], []
         for iid, n in wanted:
@@ -5834,6 +5918,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/purchase-vat", purchase_vat_setting, methods=["GET", "PUT"]),
         Route("/api/settings/stock-price", stock_price_settings, methods=["GET", "PUT"]),
         Route("/api/settings/discount-ceiling", discount_ceiling_setting, methods=["GET", "PUT"]),
+        Route("/api/settings/month-only-expiry", month_only_expiry_setting, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/approve", purchase_approve, methods=["GET", "POST"]),
         Route("/api/purchases/{id}/cancel", purchase_cancel, methods=["POST"]),
         Route("/api/files/{id}", file_get),

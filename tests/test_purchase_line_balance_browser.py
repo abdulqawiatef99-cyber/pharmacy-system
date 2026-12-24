@@ -47,7 +47,7 @@ const { chromium } = require('playwright');
   await p.locator('#qaAdd').click();
   await p.waitForTimeout(1200);
   out.cell = await p.evaluate(() => {
-    const td = document.querySelector('td[data-label="الرصيد"]');
+    const td = document.querySelector('[data-purchase-line] [data-label="الرصيد"]');
     return td ? td.innerText.trim() : null;
   });
   out.api = await p.evaluate(async (u) => {

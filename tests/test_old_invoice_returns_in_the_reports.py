@@ -3,6 +3,7 @@
 The shift counted it, for the money left the drawer. The day's review, the sale screen, the sales report, «الربح»,
 «المرتجعات», the staff's report, the check before the close and the owner's summary of the shift read `sale_returns` only,
 where such a return is not written, and said that nothing came back. Every name and figure here is invented."""
+from dataclasses import replace
 from datetime import date, timedelta
 from unittest import mock
 
@@ -93,3 +94,27 @@ class TestTheDayItCameBack(_Base):
         self.back()
         _, other = self.second_tenant()
         self.assertEqual(self.read(ctx=other), self.says(0, 0))
+
+    def test_a_return_with_no_branch_on_its_record_counts_in_one_branch(self):
+        """The branch is on a return's record since these reports read it. An older one says it by its goods; a service has
+        none, so the drawer that paid says it, and with no cash either the branch the old program's data was moved into."""
+        with self.db.transaction():
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES ('br-second', ?, 'الفرع التاني')", (self.ctx.org_id,))
+        here, there = self.ctx, replace(self.ctx, branch_id="br-second")
+        CashDrawer(self.db).open(there, 2000)
+        written = audit.record
+
+        def as_before(db, ctx, action, *a, after=None, **k):
+            written(db, ctx, action, *a, after={x: v for x, v in after.items() if x not in ("branch_id", "age_days")}, **k)
+
+        def says(ctx):
+            return day_review(self.db, ctx, today())["returns"]["total"]
+        with mock.patch.object(audit, "record", as_before):
+            self.ret({"1": 3}, key="goods", ctx=there)                       # a box of 30.00: its goods went back to that shelf
+            self.assertEqual((says(here), says(there)), (0, 3000))
+            with self.db.transaction():
+                self.db.execute("UPDATE items SET is_service=1 WHERE code='102'")
+            self.ret({"2": 6}, key="cash", ctx=there)                         # 30.00 of a service, its cash from that drawer
+            self.assertEqual((says(here), says(there)), (0, 6000))
+            self.ret({"2": 1}, key="card", ctx=there)                         # the last 5.00 by card: nothing says where
+        self.assertEqual((says(here), says(there)), (500, 6000))

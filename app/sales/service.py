@@ -22,6 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..catalog.normalize import pack_question
 from ..core import audit, notify, people
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.permissions import PERMISSIONS, Context
 from ..db import Database, new_id
@@ -654,7 +655,7 @@ class Sales:
             if self._batch_order else " AND m.batch_id=sb.batch_key"
         )
         rows = self.db.all(
-            "SELECT sb.item_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.public_price,"
+            "SELECT sb.item_id, sb.batch_key, sb.qty, b.batch_no, b.expiry_date, b.public_price, " + LAST_DAY + " last_day,"
             " EXISTS (SELECT 1 FROM recall_matches m WHERE m.org_id=sb.org_id AND m.item_id=sb.item_id"
             + recalled_lot + " AND (m.status='confirmed' OR (m.status='handled' AND EXISTS ("
             "              SELECT 1 FROM stock_movements sm WHERE sm.org_id=sb.org_id AND sm.branch_id=sb.branch_id"
@@ -669,7 +670,8 @@ class Sales:
             return out                           # no hospital lots before 0039
         today = self.today.isoformat()
         for r in map(dict, rows):
-            out[r.pop("item_id")].append({**r, "expired": bool(r["expiry_date"] and r["expiry_date"] < today)})
+            last = r.pop("last_day")
+            out[r.pop("item_id")].append({**r, "expired": bool(last and last < today)})
         return out
 
     def _sellable(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
@@ -958,6 +960,8 @@ class Sales:
             if any(a.get("expiry_date") and (date.fromisoformat(a["expiry_date"]) - self.today).days
                    < NEAR_EXPIRY_DAYS for a in plan):
                 l["near_expiry"] = True
+            if s["status"] == "draft" and any((a.get("expiry_date") or "")[:7] == self.today.isoformat()[:7] for a in plan):
+                l["last_month"] = True       # still sold (owner 23/12/2026), and most customers take the printed month for expired
             subtotal += gross
             discount += disc
             lines.append(l)
@@ -1250,8 +1254,7 @@ class Sales:
         dispensing.check_answers(self.db, ctx.org_id, findings, safety_decisions or {}, sid)
         if not self.safety.resolve(ctx, findings, safety_decisions or {}, context_type="sale",
                                    context_id=sid):
-            raise Conflict(msg("sale.safety_pending"), code="safety_unresolved",
-                           details={"findings": [f.as_dict() for f in findings]})
+            self.safety.refuse(ctx, findings, safety_decisions)
         with self.db.transaction():
             s = self._draft(ctx, sid)
             if s["version"] != preview["version"]:
@@ -1497,11 +1500,13 @@ class Sales:
     def list_drafts(self, ctx: Context) -> list[dict]:
         ctx.require("sales.create")
         out = []
-        for r in self.db.all("SELECT id, kind, created_at FROM sales WHERE org_id=? AND branch_id=? AND"
+        for r in self.db.all("SELECT * FROM sales WHERE org_id=? AND branch_id=? AND"
                              " status='draft' AND created_by=? ORDER BY created_at", (ctx.org_id, ctx.branch_id,
                                                                                     ctx.user_id)):
             n = self.db.one("SELECT count(*) c FROM sale_lines WHERE sale_id=?", (r["id"],))["c"]
-            out.append({**dict(r), "lines": n})
+            # blank: nothing of any customer is on it yet, so it may serve the next one
+            out.append({"id": r["id"], "kind": r["kind"], "created_at": r["created_at"], "lines": n,
+                        "blank": not n and r["kind"] != "delivery" and not r["customer_id"] and store_of(dict(r)) != "hospital"})
         return out
 
     def _tab_value(self, ctx: Context, sid: str, line_id: str | None = None) -> dict:
@@ -2540,6 +2545,8 @@ class Sales:
 
     def return_receipt(self, ctx: Context, rid: str) -> dict:
         """One return with its items, for the printed return slip."""
+        from dataclasses import replace
+
         from .refunds import payments
 
         root = self.db.one("SELECT coalesce(part_of,id) id FROM sale_returns WHERE id=? AND org_id=?",
@@ -2549,7 +2556,9 @@ class Sales:
         rid = root["id"]
         r = dict(self.db.one("SELECT r.*, u.full_name by_name FROM sale_returns r LEFT JOIN users u ON u.id=r.created_by"
                              " WHERE r.id=? AND r.org_id=?", (rid, ctx.org_id)))
-        sale = self.get(ctx, r["sale_id"])
+        # whoever recorded the return gives the customer its paper, whoever sold the invoice
+        sale = self.get(replace(ctx, approver_permissions=ctx.approver_permissions | {"sales.return_others"})
+                        if r["created_by"] == ctx.user_id else ctx, r["sale_id"])
         parts = payments(self.db, ctx.org_id, rid)
         r["total"] = sum(p["amount"] for p in parts)
         r["channel"] = parts[0]["channel"]

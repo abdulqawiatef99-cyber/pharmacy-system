@@ -22,6 +22,7 @@ from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..inventory import service as inventory
+from ..purchasing.model import printed_month
 from . import cash
 from .service import return_window_days
 from ..core.clock import local_today
@@ -124,6 +125,14 @@ def _map(con, kind: str) -> dict[str, str]:
 RETURN_TABLES = ("Back_sales_header", "Back_Sales_details")
 QUARANTINE_TABLES = ("Sales_header", "Sales_details", "Branches_sales_details", *RETURN_TABLES)
 SAID = 20          # readable return documents, every one of them on its sold line too, before the lines are believed
+
+
+def program_packs(db: Database, org_id: str, items: dict[str, str]):
+    """For SoldUnits.cards_now: the pack today's card has for an E-Stock product (`items`: the move's map, product to item)."""
+    def pack(pid: str) -> int:
+        r = db.one("SELECT pack_size FROM items WHERE id=? AND org_id=?", (items[pid], org_id)) if pid in items else None
+        return max(1, int(r["pack_size"] or 1)) if r else 1
+    return pack
 
 
 def _number(v) -> str | None:
@@ -324,6 +333,7 @@ def _invoice(db: Database, ctx: Context, sales_id: str) -> dict:
         cid = customers.get(_ident(h.get("customer_id")))
         owner = _owner(db, con, ctx.org_id, cid, _ident(h.get("store_id")))
     # E-Stock's own returns are spread over the lines there, once, in boxes: a box and a strip are never added as they are
+    units.cards_now(program_packs(db, ctx.org_id, items))      # a strip of a card that knew only the box is a strip, not ten
     old = units.invoice(*([{c: r.get(c) for c in COLUMNS} for r in rows] for rows in (lines, back_lines)))
     out_lines = {}
     keys = [_ident(l.get("details_id")) or str(n) for n, l in enumerate(lines, start=1)]
@@ -401,8 +411,7 @@ def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> 
                     " WHERE a.org_id=? AND a.action=? AND a.at>=? AND a.at<? ORDER BY a.rowid", (org_id, ACTION, lo, hi)):
         rec = json.loads(r["after_json"])
         goods = _goods_of(db, org_id, r["entity_id"], rec["return_id"])
-        # a return written before its branch was kept: the goods say where they went back
-        if (rec.get("branch_id") or next((m["branch_id"] for m in goods), branch_id)) != branch_id:
+        if (rec.get("branch_id") or _branch_of(db, org_id, rec["return_id"], goods)) != branch_id:
             continue
         out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "at": r["at"], "user_id": r["user_id"],
                     "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"), "age_days": rec.get("age_days"),
@@ -410,6 +419,18 @@ def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> 
                     "goods": goods, "unknown": sum(m["unit_cost"] is None for m in goods),
                     "cost": sum((Decimal(m["unit_cost"]) * m["qty_delta"] for m in goods if m["unit_cost"] is not None), Decimal(0))})
     return out
+
+
+def _branch_of(db: Database, org_id: str, return_id: str, goods: list) -> str:
+    """The branch of a return written before its record kept it: where its goods went back; a service has none, so the drawer that
+    paid it, and with no cash either the branch the old program's data was moved into. Always one, so it counts once."""
+    if goods:
+        return goods[0]["branch_id"]
+    paid = db.one("SELECT h.branch_id FROM cash_movements m JOIN cash_shifts h ON h.id=m.shift_id AND h.org_id=m.org_id"
+                  " WHERE m.org_id=? AND m.kind='refund' AND m.ref_id=?", (org_id, return_id))
+    moved = paid or db.one("SELECT branch_id FROM import_runs WHERE org_id=? AND source_system='estock_db' AND status='applied'"
+                           " ORDER BY created_at DESC LIMIT 1", (org_id,))
+    return (moved or db.one("SELECT id branch_id FROM branches WHERE org_id=? ORDER BY created_at, id LIMIT 1", (org_id,)))["branch_id"]
 
 
 def _goods_of(db: Database, org_id: str, sales_id: str, return_id: str) -> list:
@@ -451,7 +472,7 @@ def invoice_lines(db: Database, ctx: Context, sales_id: str) -> list[dict]:
     out = []
     for k, l in inv["lines"].items():
         refunded = sum(int(hh.get("line_refunds", {}).get(k, 0)) for hh in hist)
-        out.append({**{x: l[x] for x in ("line_key", "item_id", "item", "sold_units", "net", "expiry")},
+        out.append({**{x: l[x] for x in ("line_key", "item_id", "item", "pack", "sold_units", "net", "expiry")},
                     "returned_units": (l["estock_returned_units"] or 0) + _returned_in_program(hist, k, l["per_box"]),
                     "refunded_in_program": refunded})
     return out
@@ -563,8 +584,8 @@ def return_items(db: Database, ctx: Context, sales_id: str, lines: dict, *, reas
             no = l["batch_no"]
             if inv["owner"] == "hospital" and not no and not l["expiry"]:
                 no = f"HK-{sales_id}-{k}"          # goods with neither would fall among our own untracked stock
-            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], no, l["expiry"],
-                                                "day" if l["expiry"] else None, owner=inv["owner"])
+            bid = inventory.get_or_create_batch(db, ctx, l["item_id"], no, *printed_month(l["expiry"], "day" if l["expiry"] else None),
+                                                owner=inv["owner"])
             inventory.post_movement(db, ctx, item_id=l["item_id"], qty_delta=q, movement_type="sale_return",
                                     batch_id=bid, unit_cost=l["unit_cost"], ref_type=REF, ref_id=sales_id,
                                     ref_line_id=str(k), note=f"مرتجع فاتورة إي ستوك {sales_id}: {reason.strip()}")

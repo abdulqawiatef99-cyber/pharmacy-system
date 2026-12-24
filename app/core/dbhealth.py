@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import sys
 from datetime import date
@@ -81,6 +82,19 @@ def checkpoint(db: Database, limit_bytes: int = WAL_LIMIT_BYTES) -> dict:
     return out
 
 
+def _outputs_to(f, end: int) -> None:
+    """This program's own outputs that write into `f` continue from `end`. The launcher opened the log to append and handed
+    the program the handle: on Linux «append» goes with a handle, on Windows it stays with who opened the file. The next
+    line then landed where the log used to end, and Windows filled the gap with empty bytes: the cut log was as big as
+    before, and the cut of the next day kept mostly emptiness."""
+    for fd in (1, 2):
+        try:
+            if os.path.sameopenfile(fd, f.fileno()):
+                os.lseek(fd, end, os.SEEK_SET)
+        except OSError:                       # no such output here, or it is no file
+            pass
+
+
 def trim_log(path: Path, max_bytes: int | None = None, keep_bytes: int | None = None) -> int:
     """Shorten a log file over `max_bytes` to its newest `keep_bytes` (from a line start). In place: the
     launcher keeps the file open for append, so it is never renamed or deleted. Returns the bytes removed."""
@@ -98,6 +112,8 @@ def trim_log(path: Path, max_bytes: int | None = None, keep_bytes: int | None = 
             head = f"--- log trimmed on {local_today().isoformat()}: {size - len(tail)} older bytes removed ---\n".encode()
             f.seek(0)
             f.write(head + tail)
+            f.flush()
+            _outputs_to(f, f.tell())          # before the cut: a line written meanwhile is lost, never a gap made
             f.truncate()
         return size - len(head) - len(tail)
     except OSError as e:
