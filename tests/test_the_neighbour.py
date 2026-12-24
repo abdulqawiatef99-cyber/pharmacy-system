@@ -8,7 +8,7 @@ A life: two receipts at two prices, a payment and a return to the supplier; a sa
 customer; a count that finds one missing, a damaged unit; the hospital's store. Synthetic data only."""
 import json
 from dataclasses import replace
-from decimal import Decimal
+from datetime import timedelta
 
 from app import config
 from app.catalog import card, service as cat
@@ -22,6 +22,7 @@ from app.sales.cash import CashDrawer
 from app.sales.service import Sales
 from tests.helpers import DBTestCase
 
+LATER = (local_today() + timedelta(days=700)).isoformat()
 # boxes bought and their net price, the public price before and after, strips sold and given back, what is paid, the contract's discount
 ONE = {"name": "Aurexin 20TAB", "boxes": 4, "net": 3000, "was": 4000, "now": 4400, "sold": 3, "back": 1, "paid": 5000, "off": 500, "hospital": 6}
 TWO = {"name": "Belvotram 40CAP", "boxes": 9, "net": 7100, "was": 9000, "now": 8600, "sold": 7, "back": 2, "paid": 21300, "off": 1200, "hospital": 11}
@@ -58,7 +59,7 @@ class Pharmacy(DBTestCase):
         x["contract"] = self.db.one("SELECT id FROM contracts WHERE org_id=? AND name=?", (self.ctx.org_id, f"تعاقد {w['name']}"))["id"]
         contracts.link_customer(self.db, self.ctx, x["cust"], x["contract"])
         x["first"] = self.receive(x, w, "1")                                             # with no lot and no date, as some papers are
-        x["second"] = self.receive(x, w, "2", public_price=w["now"], batch_no="L2", expiry_date="2031-05-31")
+        x["second"] = self.receive(x, w, "2", public_price=w["now"], batch_no="L2", expiry_date=LATER)
         lot = self.db.one("SELECT id FROM batches WHERE item_id=? AND batch_no='L2'", (x["item"],))["id"]
         suppliers.pay(self.db, self.ctx, x["sup"], w["paid"], "drawer")
         line = returns.from_invoice(self.db, self.ctx, x["sup"], "2")["lines"][0]
@@ -74,7 +75,7 @@ class Pharmacy(DBTestCase):
         self.cnt.record(self.ctx, c, item_id=x["item"], qty=have - 1, batch_id=lot)
         self.cnt.approve(self.ctx, c, shortage_reason="lost")
         adjust.adjust(self.db, self.ctx, x["item"], qty_delta=-1, batch_id=lot, reason="damaged")
-        hospital_store.post_opening(self.db, self.ctx, [{"item_id": x["item"], "units": w["hospital"], "expiry_date": "2031-05-31", "batch_no": "H1", "unit_cost": "9.25",
+        hospital_store.post_opening(self.db, self.ctx, [{"item_id": x["item"], "units": w["hospital"], "expiry_date": LATER, "batch_no": "H1", "unit_cost": "9.25",
                                                          "pack_price": None}], hospital_store.new_ref())
         return x
 
