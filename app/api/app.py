@@ -849,6 +849,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return None
         return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
 
+    def _shown(req: Request, ctx) -> tuple[str, int] | None:
+        """The sale or the purchase this write is about, and its version now. Read before the words of the box: the approval holds
+        for that one, and an invoice changed since is asked about again (`Context.still_as_shown`)."""
+        table = next((t for start, t in (("/api/sales/", "sales"), ("/api/purchases/", "purchase_invoices"))
+                      if req.url.path.startswith(start)), None)
+        ref = req.path_params.get("id")
+        r = db.one(f"SELECT version FROM {table} WHERE id=? AND org_id=?", (ref, ctx.org_id)) if table and ref else None
+        return (ref, r["version"]) if r else None
+
     async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
         """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
         summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
@@ -1053,7 +1062,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                         if before is not None:
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
-                            approvals.challenge, ctx, req.state.session_token, action, permission, intent)
+                            approvals.challenge, ctx, req.state.session_token, action, permission, intent,
+                            await run_in_threadpool(_shown, req, ctx))
                         details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message
@@ -2241,7 +2251,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = _shaped(await body(req), texts=("item_ids",))
         if b.get("sitting") is True:           # a press in the list of the doubtful: taken back with the sitting
             from ..catalog import suggest_sections
-            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None)})
+            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None, b.get("hand") is True)})
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -2268,13 +2278,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         source = b.get("source")
         if source is not None and not isinstance(source, str):
             raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "source"})
+        second = {k: b[k] for k in ("second_of", "second_why") if b.get(k)}        # his answer when the same sum was paid within a day
         disc = b.get("discount")
         disc_bp = b.get("discount_bp")
         if source in (None, "") and disc in (None, "", 0) and disc_bp in (None, ""):
             # an older screen: the drawer, or (owner only) outside the program's accounts
             if method not in ("drawer", ""):
                 money.check_source(db, ctx, money.OUTSIDE)
-            return J(sup.pay(db, ctx, sid, _int(b.get("amount"), "amount"), method, b.get("note"), b.get("ref")))
+            return J(sup.pay(db, ctx, sid, _int(b.get("amount"), "amount"), method, b.get("note"), b.get("ref"), **second))
         if disc_bp not in (None, ""):
             paid, discount = reconcile.split_payment(settle=_int(b.get("settle"), "settle"),
                                                      percent_bp=_int(disc_bp, "discount_bp"))
@@ -2282,7 +2293,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             paid, discount = reconcile.split_payment(paid=_int(b.get("amount"), "amount"),
                                                      discount=_int(disc or 0, "discount"))
         with db.transaction():
-            lid = sup.pay_from(db, ctx, sid, paid, source, method=method, note=b.get("note"), ref=b.get("ref"))
+            lid = sup.pay_from(db, ctx, sid, paid, source, method=method, note=b.get("note"), ref=b.get("ref"), **second)
             if discount:
                 reconcile.supplier_discount(db, ctx, sid, discount, payment_id=lid, note=b.get("discount_note"))
         out = sup.account(db, ctx, sid) if ctx.can("suppliers.read") else {"id": sid}
@@ -3434,7 +3445,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock, gone = 0, None
-        if stock_first:
+        if stock_first or query.get("meta") == "1":
             typed = Typed(query.get("q", ""), res["hint"])
             named = {r["id"]: 1 if query.get("scan") == "1" else typed.rank(r) for r in rows}      # a code off a barcode is that item, whatever its name
             for r in rows:
@@ -3454,6 +3465,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
+        # named too, and left out only because the list ends: the screen says how many, or a kind of the medicine that is there is denied
+        more = sum(bool(named[r["id"]] and (r.get("is_service") or r.get("stock_qty"))) for r in rows[limit:]) if stock_first else 0
         rows = rows[:limit]
         told = [*rows, gone] if gone else rows
         if query.get("sale"):
@@ -3465,7 +3478,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone, "more": more})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
@@ -4082,7 +4095,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
                                          reason=reason[:300] if isinstance(reason, str) else reason,
-                                         confirm_big_difference=b.get("confirm_big_difference") is True))
+                                         confirm_big_difference=b.get("confirm_big_difference") is True,
+                                         ask_before_replace=b.get("ask_before_replace") is True))
 
     @handler
     async def counts_line_batch(req):
