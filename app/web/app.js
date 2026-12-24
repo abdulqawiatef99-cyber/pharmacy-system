@@ -11166,20 +11166,23 @@ async function openDraft(id) {
 // He leaves this invoice: for another by its tab, Insert or Ctrl+Tab, or by closing it. The invoice a box is for is settled by the scan itself: from this press on
 // it is the one that comes, though the last one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
 function moveOn(work) {
-  const going = POS.opening = (async () => {
+  const mine = POS.opening = { here: onThisScreen() };
+  mine.done = (async () => {
     try {
       const done = work(), box = $("#posQ");       // what he was typing in a box of the invoice he leaves is saved first (openDraft)
       if (box) { box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true })); if (!MY_PHONE()) box.focus(); }
       return await done ? SALE?.id || null : null;
     } catch (er) { toast(er.message, true); return null; }
-    finally { if (POS.opening === going) POS.opening = null; }
+    finally { if (POS.opening === mine) POS.opening = null; }
   })();
-  return going;
+  return mine.done;
 }
+// the answer for a screen he has left never comes (api): back on the sale, nothing waits for it
+const movingOn = () => (POS.opening?.here() ? POS.opening.done : null);
 const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; });
 // a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
-const nextInvoice = async () => { let id; do id = await POS.opening; while (POS.opening); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
+const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
 
 async function viewPos(afterCheckout = false, doneId = null) {
   QUICK = null;      // stock may have changed since the last visit (a purchase approved): no stale "نفد" (11/01; «ناقص» = not in the market, update 1)
@@ -11287,7 +11290,7 @@ function drawPos(tabs) {
   // an empty invoice asked for on the way in is waited for, and he may have gone on by then: the sale screen is drawn only
   // while it is the screen he is on. The invoice waits in its tab
   if (TAB_BLOCKED || !routeHash().startsWith("#/pos")) return;
-  const typed = (POS.opening && $("#posQ")?.value) || "";      // written since he asked for this invoice (moveOn): a name, or half a code
+  const typed = (movingOn() && $("#posQ")?.value) || "";      // written since he asked for this invoice (moveOn): a name, or half a code
   app.innerHTML = `
   <div class="pos invoice-workspace">
     <section class="pos-main invoice-main">
@@ -11521,15 +11524,15 @@ function drawPos(tabs) {
     }
     if (/^\d{3,}$/.test(v) || /^01\d{14}/.test(v)) {                  // a scan: free the field at once for the next one
       q.value = ""; delete q.dataset.searched;
-      if (POS.opening) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
+      if (movingOn()) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
       return;
     }
-    if (POS.opening) return;                                            // the name waits in the box, and is asked for on the invoice that opens
+    if (movingOn()) return;                                             // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
     once(v, trackPosAdd(search(e.shiftKey)));
   });
   POS.scan = (code, unit = false) => {
-    if (POS.opening) return nextInvoice().then((id) => id && POS.scan(code, unit));
+    if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
     if (!q.isConnected || !SALE) return;
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
@@ -11561,7 +11564,7 @@ function drawPos(tabs) {
     }
     document.getElementById(action)?.click();
   });
-  if (POS.opening && !MY_PHONE()) q.focus();
+  if (movingOn() && !MY_PHONE()) q.focus();
   if (typed) { q.value = typed; q.dispatchEvent(new Event("input", { bubbles: true })); }
 }
 
@@ -11929,7 +11932,7 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  if (!sid && POS.opening) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
+  if (!sid && movingOn()) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
   const on = sid || SALE.id;
   return trackPosAdd(Object.assign(addPosLine({ ...item, box, sid: on }, packs, units, scanned, note), { sid: on }));
 }
