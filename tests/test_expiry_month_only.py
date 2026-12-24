@@ -134,6 +134,17 @@ class TestTheSwitch(Shelf):
         self.assertEqual([tuple(r) for r in self.db.all("SELECT before_json, after_json FROM audit_log WHERE action='settings.expiry_month_only' ORDER BY rowid")],
                          [('{"stops_first": false}', '{"stops_first": true}'), ('{"stops_first": true}', '{"stops_first": false}')])
 
+    def test_the_notice_of_the_last_thirty_days_counts_to_the_last_day_it_may_be_sold(self):
+        """By his switch next month's box stops with this month: the notice comes thirty days before that day, not before the printed one."""
+        day = self.end - timedelta(days=20)
+        for first, boxes in ((False, {self.month, self.day}), (True, {self.day, self.later})):
+            with self.subTest(stops_first=first):
+                self.switch(first)
+                with self.db.transaction():
+                    self.db.execute("DELETE FROM org_settings WHERE key='daily_state'")
+                daily.run(self.db, day)
+                self.assertEqual(set(daily._state(self.db, self.ctx.org_id)["soon_ids"]), {self.lot(i) for i in boxes})
+
     def test_the_day_before_its_month_it_is_sold_either_way(self):
         self.switch(True)
         self.assertEqual(sell(self, self.later, self.end), "sold")

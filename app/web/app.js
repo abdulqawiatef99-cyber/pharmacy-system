@@ -8423,7 +8423,8 @@ async function viewExchange() {
     const lines = {};
     document.querySelectorAll("[data-xr]").forEach((i) => {
       const v = typedWhole(i.value), had = lines[i.dataset.xr] ?? 0;
-      if (Number(v) > 0) lines[i.dataset.xr] = typeof v === "number" && typeof had === "number" ? had + v * i.dataset.size : v;      // «2.5» goes as it is: the server refuses it by name
+      // «2.5» goes as it is, whichever of the two boxes it stands in: the server refuses it by name
+      if (Number(v) > 0) lines[i.dataset.xr] = typeof had !== "number" ? had : typeof v !== "number" ? v : had + v * i.dataset.size;
     });
     return lines;
   };
@@ -8522,23 +8523,27 @@ async function viewExchange() {
     };
     const putSafe = (it, strip) => put(it, strip).catch((err) => toast(err.message, true));
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
+    let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     add.q.addEventListener("keydown", (e) => {
+      strip = e.key === "Enter" && e.shiftKey;
       if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); mark(e.key === "ArrowDown" ? 1 : -1); }
       else if (found.length && e.key === "Enter" && add.q.value.trim() === asked) {
         e.preventDefault();
         const on = $(".res.on [data-xadd]", res);
-        if (on && !e.repeat) putSafe(found[+on.dataset.xadd], e.shiftKey);
+        if (on && !e.repeat) putSafe(found[+on.dataset.xadd], strip);
+        strip = false;
       }
     });
     add.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const q = add.q.value.trim();
+      const q = add.q.value.trim(), asStrip = strip;
+      strip = false;
       if (!q) return;
       try {
         const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : r.items;      // gone: the item he named, with nothing left to sell
         if (add.q.value.trim() !== q) return;
         if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
-        if (items.length === 1 && !r.gone) { await put(items[0], false); return; }
+        if (items.length === 1 && !r.gone) { await put(items[0], asStrip); return; }
         [found, asked] = [items, q];
         res.innerHTML = items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
           ${it === r.gone ? `<span class="badge b-err">✕ نفد</span></div>` : `${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
@@ -10835,7 +10840,9 @@ function drawPos(tabs) {
   let res = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
-  let pick = -1, walked = false;
+  // shownFor: the text the answers on the screen belong to. While he types on, the older ones stay there until the new ones come:
+  // neither an arrow nor Enter ever takes one of them (a medicine of the search before this one was put on the invoice)
+  let pick = -1, walked = false, shownFor = null;
   const markPick = (reveal = false) => $("#posRes").querySelectorAll(".res").forEach((el, i) => {
     el.classList.toggle("on", i === pick);
     $(".enter", el)?.remove();
@@ -10846,6 +10853,7 @@ function drawPos(tabs) {
     if (!q.isConnected) return false;
     const can = [...$("#posRes").querySelectorAll(".res")].flatMap((el, i) => ($(`[data-add="${i}"]`, el) ? [i] : []));
     if (!can.length) return false;
+    if (q.value.trim() !== shownFor) return true;
     pick = can[Math.min(can.length - 1, Math.max(0, can.indexOf(pick) + step))];
     walked = true;
     markPick(true); q.focus();
@@ -10909,7 +10917,7 @@ function drawPos(tabs) {
       if (await withBusy(button, () => packFix(item.id, null, packAsk(item))) && q.isConnected) await search(false, true);
     }));
     $("#posRes").querySelectorAll("[data-alt]").forEach((b) => b.addEventListener("click", () => altPanel(res[+b.dataset.alt].id, $("#posRes"), addItem)));
-    pick = onEnter; walked = false; markPick();
+    pick = onEnter; walked = false; shownFor = v; markPick();
     if (live) q.dataset.searched = v;                                   // Enter now adds the first result shown
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
   };
@@ -10937,7 +10945,7 @@ function drawPos(tabs) {
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
-    if (first && (walked || (!/^\d{3,5}$/.test(q.value.trim()) && q.value.trim() === q.dataset.searched))) {
+    if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = res[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
       if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
