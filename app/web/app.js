@@ -6428,6 +6428,9 @@ async function viewCountSession(id, knownPage = null) {
   // from: the same screen is drawn again from that answer, never «حالة الجرد غير معروفة» with a list under it
   let firstPage = knownPage, readError = null;
   if (!firstPage) {
+    // what stands on the glass until this page answers is another screen's: a code scanned in the box of the count he left drew its item here, and the
+    // quantity was written in that count (QUALITY, 24/12/2026: a phone's late answers). It takes nothing more, and he sees it
+    for (const el of app.querySelectorAll("button, input, select, textarea")) el.disabled = true;
     try { firstPage = await api(`/api/counts/${id}/items?offset=0&limit=${COUNT_PAGE}`); }
     catch (err) { readError = err; }
     if (!current()) return;
@@ -6500,6 +6503,7 @@ async function viewCountSession(id, knownPage = null) {
     $("#cntFoundBox").hidden = false; $("#cntBatch").focus();
   };
   const chooseItem = (it) => {
+    if (!current()) return;                  // asked for on the count he left
     // review P2-3: no form on a closed count, and none while its state is unknown
     if (!entry) return toast(closed ? "الجرد مقفول: لا يوجد تسجيل فيه" : "حالة الجرد غير معروفة: اضغط «إعادة المحاولة»", true);
     foundMode = false;
@@ -6642,9 +6646,8 @@ async function viewCountSession(id, knownPage = null) {
   const save = async (recount, confirmRepeat = false, reason = "", confirmBig = false) => {
     const qty = typedCount();
     if (qty === null || Number.isNaN(Number(qty)) || Number(qty) < 0) return toast("اكتب كمية صحيحة", true);
-    if (saving && !recount && !confirmRepeat) return;      // QA-29: a double click sends one entry
-    saving = true;
-    const current = onThisScreen();       // the count in front of the cashier now: a POST answers after a move too
+    if (!current() || (saving && !recount && !confirmRepeat)) return;      // QA-29: a double click sends one entry
+    saving = true;                        // current(): this count is still the one in front of him, for a POST answers after a move too
     try {
       const r = await api(`/api/counts/${id}/entries`, { method: "POST", body: { item_id: COUNT_ITEM.id, qty,
         location: $("#cntLoc").value, mode: $("#cntAdd").checked ? "add" : "set", recount, confirm_repeat: confirmRepeat,
@@ -6677,6 +6680,7 @@ async function viewCountSession(id, knownPage = null) {
     // a barcode (from the scanner or the camera) answers only with the item it is; a name typed by hand searches
     const scanOnly = /^\d{8,}$/.test(v) || /\(\d{2}\)/.test(v);
     const found = await findItems(v, 8, "", false, scanOnly), res = found.items;
+    if (!current()) return;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
     if (!res.length) return toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
       : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
