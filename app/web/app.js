@@ -4505,15 +4505,41 @@ async function savePurchase(path, body, method, keepPicker) {
   } finally { PG_SAVING--; if (PG_FOCUS && !CUR) PG_FOCUS = null; }
 }
 
-// The PC answers again after a save whose answer was lost. The invoice's version tells whether the save had arrived. An
-// edit that had not is sent again as he made it; a new line waits in its boxes for his own press, so it is never twice.
+// Is what he sent in the invoice as it stands now? A newer version alone does not say so: another device may have made it
+// (the second reader, on 969). What the invoice itself does not show is never called saved.
+function purchaseArrived(now, path, body, method) {
+  const id = path.match(/\/lines\/([^/]+)$/)?.[1], had = new Set(CUR.lines.map((l) => l.id));
+  if (method === "DELETE") return !!id && had.has(id) && !now.lines.some((l) => l.id === id);
+  if (method === "POST") return /\/lines$/.test(path) && now.lines.some((l) => !had.has(l.id) && Object.entries(body.line).every(([k, v]) => purchaseKeeps(l, k, v)));
+  const row = id ? now.lines.find((l) => l.id === id) : now.invoice;
+  return !!row && Object.entries(body.changes).every(([k, v]) => purchaseKeeps(row, k, v));
+}
+// what was typed and what is kept of it: an expiry as a day (every way of model.py's parse_expiry, «MAY-30» too), a batch in
+// capitals, an emptied amount as nothing
+const MONTH_WORDS = "janfebmaraprmayjunjulaugsepoctnovdec";
+function purchaseKeeps(row, field, sent) {
+  if (field === "confirm_fields") return sent.every((f) => row.field_sources?.[f] === "user");
+  if (field === "expiry_date" && sent) {
+    const text = String(sent).toLowerCase().replace(/[a-z]{3,9}/, (w) => MONTH_WORDS.indexOf(w.slice(0, 3)) / 3 + 1);
+    const n = text.match(/\d+/g) || [], [y, m, d] = (n[0]?.length === 4 ? n : [...n].reverse()).map(Number);
+    const [ky, km, kd] = String(row.expiry_date || "").split("-").map(Number);
+    return ky === (y < 100 ? 2000 + y : y) && km === m && (d === undefined || kd === d);
+  }
+  const plain = (v) => String(v || "").trim().toUpperCase();
+  return plain(row[field]) === plain(sent);
+}
+
+// The PC answers again after a save whose answer was lost. An invoice of the same version never had it: an edit is then sent
+// again as he made it, and a new line waits in its boxes for his own press, so it is never twice.
 async function purchaseBack(path, body, method, keepPicker, current) {
   if (!current() || !CUR) return;
   const now = await api(`/api/purchases/${CUR.invoice.id}`);
   if (!current()) return;
   if (now.invoice.version !== CUR.invoice.version) {
-    CUR = now; renderInvoice(false);
-    toast("رجع الاتصال. آخر ما أدخلته محفوظ في الفاتورة.");
+    const mine = purchaseArrived(now, path, body, method);
+    CUR = now; renderInvoice(!mine);                       // a line that is not there waits in its boxes
+    if (mine) toast("رجع الاتصال. آخر ما أدخلته محفوظ في الفاتورة.");
+    else toast("رجع الاتصال. تغيّرت الفاتورة في هذه الأثناء: راجع آخر ما أدخلته قبل أن تكمل.", "warn", 12000);
   } else if (method === "PATCH") {
     if (await savePurchase(path, body, method, keepPicker)) toast("رجع الاتصال، وحُفظ آخر ما أدخلته.");
   } else toast(/\/lines$/.test(path) ? "رجع الاتصال. آخر سطر لم يُحفظ: راجعه واضغط «إضافة» مرة أخرى."

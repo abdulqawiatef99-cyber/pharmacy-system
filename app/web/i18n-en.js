@@ -1966,6 +1966,7 @@ window.I18N_EN = {
 "رجع الاتصال. اضغط «إتمام البيع» مرة أخرى: إن كانت الفاتورة قد سُجّلت فستظهر، ولن تُسجَّل مرتين.": "The connection is back. Press «Complete sale» again: if the invoice was already saved it will appear, and it is never saved twice.",
 "رجع الاتصال. آخر شيء حفظته لم يتأكد: راجعه قبل أن تعيده.": "The connection is back. The last thing you saved was not confirmed: check it before you repeat it.",
 "رجع الاتصال. آخر ما أدخلته محفوظ في الفاتورة.": "The connection is back. The last thing you entered is saved in the invoice.",
+"رجع الاتصال. تغيّرت الفاتورة في هذه الأثناء: راجع آخر ما أدخلته قبل أن تكمل.": "The connection is back. The invoice was changed meanwhile: check the last thing you entered before you go on.",
 "رجع الاتصال، وحُفظ آخر ما أدخلته.": "The connection is back, and the last thing you entered is saved.",
 "رجع الاتصال. آخر سطر لم يُحفظ: راجعه واضغط «إضافة» مرة أخرى.": "The connection is back. The last line was not saved: check it and press «Add» again.",
 "رجع الاتصال. آخر شيء لم يُحفظ: أعده الآن.": "The connection is back. The last thing was not saved: do it again now.",
