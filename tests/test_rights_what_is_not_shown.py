@@ -1,6 +1,6 @@
-"""What a person without a right does not see. The program asks «may he see this?» in 217 places; on 24/12/2026 a run of all the tests that
-need no browser found 56 of them answered «yes» every time: the cost, the drawer's figure, a hidden item's name or the shelf's balance could
-have reached anybody and nothing would have said so.
+"""What a person without a right does not see. The program asks «may he see this?» in 217 places; in 56 of them, on 24/12/2026, no test had
+ever asked for somebody who may not: the cost, the drawer's figure, a hidden item's name, the shelf's balance. An edit that lost the question
+would have passed every test.
 
 Each is asked twice here, by who has the right and by who has every right but that one. Synthetic data only."""
 import json
@@ -19,7 +19,8 @@ from app.reports import deadstock_program, distribution, invoices, owner as owne
 from app.sales import channels
 from app.sales.cash import CashDrawer
 from app.sales.service import local_today
-from tests.test_rights_every_door import DAY, LATER, Case
+from tests.helpers import today
+from tests.test_rights_every_door import LATER, Case
 
 HIDDEN = "Synthetic hidden 10TAB"
 
@@ -131,13 +132,14 @@ class TestTheFigures(Shown):
         self.assertTrue(rows and not any("account" in x for x in rows))
 
     def test_how_a_colleague_closed_and_how_long_he_stayed(self):
+        day = today()
         with self.db.transaction():
             self.db.execute("INSERT INTO attendance (id, org_id, user_id, day, check_in, check_out) VALUES ('a1',?,?,?,?,?)",
-                            (self.ctx.org_id, self.ctx.user_id, DAY, f"{DAY}T09:00:00", f"{DAY}T17:00:00"))
+                            (self.ctx.org_id, self.ctx.user_id, day, f"{day}T09:00:00", f"{day}T17:00:00"))
         figures = {"difference", "short_n", "small"}
         for off, cash, hours in (((), True, 8.0), (("cash.see_expected",), False, 8.0), (("payroll.manage",), True, 8.0), (("payroll.manage", "users.manage"), True, None)):
             with self.subTest(without=off):
-                got = owner_reports.staff_performance(self.db, self.without(*off), DAY, DAY)
+                got = owner_reports.staff_performance(self.db, self.without(*off), day, day)
                 self.assertEqual((figures & got["rows"][0].keys(), got["see_cash"], got["rows"][0]["hours"]), (figures if cash else set(), cash, hours))
 
 
@@ -158,7 +160,7 @@ class TestAHiddenItem(Shown):
                 ("the next to count", lambda c: [cnt.next_uncounted(c, s) for s in (full, place, some)]),
                 ("a scan on a purchase invoice", lambda c: self.p.scan_item(c, self.draft(), "6221000000017")),
                 ("the lots for an offer", lambda c: clearance._lots(self.db, c, local_today())),
-                ("the report of the invoices", lambda c: invoices.report(self.db, c, date_from=f"{DAY}T00:00", date_to=f"{DAY}T23:59", with_lines=True)),
+                ("the report of the invoices", lambda c: invoices.report(self.db, c, date_from=f"{today()}T00:00", date_to=f"{today()}T23:59", with_lines=True)),
                 ("the quick list of the counter", lambda c: alternatives.quick_items(self.db, c))):
             with self.subTest(what):
                 self.assertTrue(self.names(ask(self.ctx)), "who may see it does not")
