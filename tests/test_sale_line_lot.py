@@ -98,6 +98,18 @@ class TestTheChosenLot(LotCase):
         self.assertEqual(self.left(), {1: 0, 2: 0, 3: 0})
         self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action='sale.lot_chosen'"))
 
+    def test_two_chosen_boxes_the_later_one_first_leave_nothing_nearer(self):
+        self.finish(self.sale((1, 2), (1, 1))[0])                 # the nearest is on the next line, chosen too (Codex on 976)
+        self.assertEqual(self.left(), {1: 0, 2: 0, 3: 2})
+        self.assertIsNone(self.db.one("SELECT 1 FROM audit_log WHERE action='sale.lot_chosen'"))
+
+    def test_a_strip_of_the_nearest_that_stays_is_still_said(self):
+        sid, _ = self.sale((1, 2))
+        self.s.add_line(self.ctx, sid, self.item, units=1, lot=self.lot[1])
+        self.finish(sid)
+        self.assertEqual(self.left(), {1: 1, 2: 0, 3: 2})
+        self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='sale.lot_chosen' AND entity_id=?", (sid,))["n"], 1)
+
     def test_a_tied_line_and_an_automatic_one_of_the_same_item(self):
         # the automatic line was written first and would take 2027 and 2028: the tied one takes its box first
         sid, d = self.sale((2, None), (1, 2))
@@ -154,6 +166,17 @@ class TestTheChosenLot(LotCase):
         self.s.quote_items(self.ctx, sid, [it])
         self.assertEqual((it["next_pack_price"], it["available_qty"]), (11000, 4))       # 2027 is taken: the next box is 2028
         self.assertEqual(self.s.add_line(self.ctx, sid, self.item, packs=1)["total"], 21000)
+
+    def test_the_price_told_before_the_next_scan_keeps_a_price_typed_for_another_line(self):
+        sid, d = self.sale((1, None), (1, 2))                      # 2027 at 100, then a second line
+        other = max(d["lines"], key=lambda l: l["line_no"])["id"]
+        self.s.update_line(self.ctx, sid, other, price=11500, price_note="اتفاق")
+        d = self.s.update_line(self.ctx, sid, other, lot=None)     # its box is no longer chosen, its price stays
+        self.assertEqual((self.takes(d), d["total"]), ([[(1, 2)], [(2, 2)]], 21500))
+        it = dict(self.db.one("SELECT * FROM items WHERE id=?", (self.item,)))
+        self.s.quote_items(self.ctx, sid, [it])
+        # the first line takes 2028 now and the second one 2029, still at its 115: the invoice grows by 110 (Codex on 978)
+        self.assertEqual((it["next_pack_price"], self.s.add_line(self.ctx, sid, self.item, packs=1)["total"]), (11000, 32500))
 
     def test_the_return_goes_back_to_the_same_lot_and_gives_what_was_paid(self):
         sid, d = self.sale((1, 3))
