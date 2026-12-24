@@ -1960,7 +1960,8 @@ class Sales:
                 left = self._tab_value(ctx, sid, line_id)
                 self._audit_tab_loss(ctx, s, "sale.line_reduced", {"items": 1, "units": l["qty_base"] - qty_base,
                                                                    "value": max(0, cut["value"] - left["value"])})
-            self._check_fixed_discounts(ctx, sid, line_id if (discount_amount or qty_base is not None or price is not False) else None)
+            changed = discount_amount or qty_base is not None or price is not False or lot is not False
+            self._check_fixed_discounts(ctx, sid, line_id if changed else None, l["item_id"] if lot is not False else None)
             return self._check_below_cost(ctx, sid, losses)
 
     def _set_price(self, ctx: Context, s: dict, line_id: str, price: int | None, note: str | None) -> None:
@@ -2106,20 +2107,23 @@ class Sales:
             raise ValidationFailed(note, code="below_cost", details=details)
         return draft
 
-    def _check_fixed_discounts(self, ctx: Context, sid: str, line_id: str | None) -> None:
+    def _check_fixed_discounts(self, ctx: Context, sid: str, line_id: str | None, moved: str | None = None) -> None:
         """A fixed discount is held to the same limit as a percent: its share of the line's price (and the invoice
         discount with the lines' own discounts, of the invoice) may not pass the person's limit, or the approver's.
-        Checked after the change, inside the same transaction, so a refusal rolls it back."""
+        Checked after the change, inside the same transaction, so a refusal rolls it back. `moved`: the item whose box was
+        chosen on this line: its other lines may leave from a cheaper box now, and a discount bigger than a line is impossible."""
         if not self._discounted(ctx, sid):
             return
         draft = self.get(ctx, sid)
         for l in draft["lines"]:
-            if l["id"] != line_id or not l["discount_amount"]:
+            if not l["discount_amount"] or l["id"] != line_id and l["item_id"] != moved:
                 continue
             if l["discount_amount"] > l["gross"]:     # U2-0: a discount bigger than the line is impossible, not a warning
                 raise ValidationFailed(msg("sale.item_discount_exceeds",
                                            discount=egp(l['discount_amount']), gross=egp(l['gross'])),
                                        code="discount_exceeds_value")
+            if l["id"] != line_id:                    # its discount was allowed when it was typed
+                continue
             fixed = l["discount"] - l["invoice_share"] - discount_of(l["gross"], l["discount_bp"])
             bp = equivalent_bp(fixed, l["gross"])
             if bp > ctx.discount_limit_bp:
