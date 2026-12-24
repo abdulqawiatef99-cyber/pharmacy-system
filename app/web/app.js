@@ -11343,7 +11343,7 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
-  let res = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
+  let shown = [], liveSeq = 0, liveT = null, burst = "", burstAt = 0;
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
   // shownFor: the text the answers on the screen belong to. While he types on, the older ones stay there until the new ones come:
@@ -11381,27 +11381,27 @@ function drawPos(tabs) {
     const found = await findItems(v, 8, isScan || posShowAll() ? "first" : "only", true, scanOnly);
     if (!current()) return;
     if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
-    const got = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
+    const res = found.gone ? [found.gone, ...found.items] : found.items;       // gone: the item he named, with nothing left to sell
     const scanned = /^\d{6,}$/.test(v) || found.hint?.kind === "gs1";
     const sellable = (r) => r.is_service || r.stock_qty == null || r.stock_qty > 0;     // out of stock: show it, with its similar items
     const hasPack = (r) => !isSuspended(r) && (r.is_service || r.available_qty >= r.pack_size);
     const hasUnit = (r) => !isSuspended(r) && r.pack_size > 1 && !r.is_service && r.available_qty > 0;
     // the row the second Enter adds: one he named, never a guess (app/sales/named.py). «voltaren» sold another spray, and a 1 g that ran out its syrup (24/12/2026)
-    const onEnter = found.gone ? -1 : got.findIndex((r) => !r.guess && (hasPack(r) || hasUnit(r)));
-    const near = !found.gone && onEnter < 0 && got.some((r) => r.guess && (hasPack(r) || hasUnit(r)));
-    const exactShort = scanOnly || !short || got[0]?.code === v || got[0]?.code === `E${v}`;
+    const onEnter = found.gone ? -1 : res.findIndex((r) => !r.guess && (hasPack(r) || hasUnit(r)));
+    const near = !found.gone && onEnter < 0 && res.some((r) => r.guess && (hasPack(r) || hasUnit(r)));
+    const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
-    if (!live && got.length === 1 && refuseSuspended(got[0])) { if (given != null) scanMissed(v, got, "الصنف موقوف"); return false; }
-    if (!live && got.length === 1 && !got[0].guess && sellable(got[0]) && exactShort && (scanned || !found.hint)) {
-      const [packs, units, partial] = scanAddQty(got[0], unit);
-      const work = addItem(got[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(got[0])}` : "",
+    if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف"); return false; }
+    if (!live && res.length === 1 && !res[0].guess && sellable(res[0]) && exactShort && (scanned || !found.hint)) {
+      const [packs, units, partial] = scanAddQty(res[0], unit);
+      const work = addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null);
-      return given == null ? work : work.then((r) => { if (r === false && SALE?.id === saleId) scanMissed(v, got, POS.addFail); return r; });
+      return given == null ? work : work.then((r) => { if (r === false && SALE?.id === saleId) scanMissed(v, res, POS.addFail); return r; });
     }
-    if (given != null) scanMissed(v, got, got.length > 1 ? "الكود على أكثر من صنف: اختر الصنف من النتائج"
-      : !got.length ? "الكود غير مسجل على أي صنف" : got[0].expired_qty > 0 ? "منتهية الصلاحية لا تُباع" : "رصيده في البرنامج صفر");
-    res = got;                                              // the answers in hand are the ones on the screen, no others
+    if (given != null) scanMissed(v, res, res.length > 1 ? "الكود على أكثر من صنف: اختر الصنف من النتائج"
+      : !res.length ? "الكود غير مسجل على أي صنف" : res[0].expired_qty > 0 ? "منتهية الصلاحية لا تُباع" : "رصيده في البرنامج صفر");
+    shown = res;                                            // what Enter takes is on the screen: a refused scan has answers too, and draws none
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
       ? (found.hint.kind === "gs1"
@@ -11473,7 +11473,7 @@ function drawPos(tabs) {
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
-      const r = res[+first.dataset.add];
+      const r = shown[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
       if (r) once(shownFor, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
     }
