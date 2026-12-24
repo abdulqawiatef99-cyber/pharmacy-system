@@ -11190,8 +11190,8 @@ async function openDraft(id) {
 
 // He leaves this invoice: for another by its tab, Insert or Ctrl+Tab, or by closing it. The invoice a box is for is settled by the scan itself: from this press on
 // it is the one that comes, though the last one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
-function moveOn(work) {
-  const mine = POS.opening = { here: onThisScreen() };
+function moveOn(work, fresh = false) {
+  const mine = POS.opening = { here: onThisScreen(), fresh };
   mine.done = (async () => {
     try {
       const done = work(), box = $("#posQ");       // what he was typing in a box of the invoice he leaves is saved first (openDraft)
@@ -11204,7 +11204,7 @@ function moveOn(work) {
 }
 // the answer for a screen he has left never comes (api): back on the sale, nothing waits for it
 const movingOn = () => (POS.opening?.here() ? POS.opening.done : null);
-const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; });
+const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; }, !id);
 // a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
 const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
@@ -11375,7 +11375,7 @@ function drawPos(tabs) {
       if (open) SALE = null;
       await viewPos(open);                       // the open one closed: an empty one, as after a sale. The one that waits for another customer came by itself, and the next box went on it
       return true;
-    });
+    }, x.dataset.close === SALE?.id);
   }));
   $("#tabNew").addEventListener("click", newTab);
   $("#posBook")?.addEventListener("click", () => { openBookDialog(); });
@@ -11668,7 +11668,7 @@ async function renderQuick() {
   }));
 }
 
-const newTab = () => openTab(null);
+const newTab = () => (movingOn() && POS.opening.fresh ? movingOn() : openTab(null));      // an empty invoice is on its way already: the same press again, not two invoices
 // U4-22: a scan while the focus is in any other field of the sale screen (discount, customer, payment, a button)
 // adds the item and never types into that field. The search box reads scans itself; dialogs keep their keys
 // (the item card's barcode field is scanned on purpose).
@@ -11974,16 +11974,17 @@ async function addPosLine(item, packs, units, scanned, note = "") {
     if (!lot || SALE?.id !== sid) return;
     update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { ...body, box: undefined, lot: lot.key } });
   }
-  if (SALE?.id !== sid || !$("#posCart") || update.version < SALE.version) return;
+  // what he has to know of this box is said wherever its answer finds him, with the box's name when it is not the one under his eyes: scanned just before
+  // Insert, or answered after the box scanned behind it, «بوصفة طبية فقط» and the note of the item were never said (24/12/2026)
+  const it = update.lines.find((l) => l.item_id === item.id)?.item || {}, left = SALE?.id !== sid || !$("#posCart"), older = !left && update.version < SALE.version;
+  const care = [it.rx_required && "📋 بوصفة طبية فقط", it.misuse_risk && "⚠ يُساء استخدامه", it.sale_note && `📝 ${it.sale_note}`].filter(Boolean);
+  const say = (whose) => { if (care.length || note || update.said) toast([whose, ...care, note, update.said].filter(Boolean).join(" · "), care.length ? true : update.said ? "warn" : false); };
+  if (left || older) { say(`«${itemText(item)}»${left ? " أُضيف إلى الفاتورة السابقة" : ""}`); return; }
   const had = new Map(SALE.lines.map((l) => [l.id, l.qty_base]));
   SALE = update;
-  if (update.said) note = [note, update.said].filter(Boolean).join(" · ");
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
-  if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
-    toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
-  else if (note && update.said) toast(note, "warn");
-  else if (note) toast(note);          // Codex P2 on #478: never replaces a dispensing warning
+  say();                               // one line for all of it, so a note never replaces a dispensing warning (Codex P2 on #478)
   $("#posRes").innerHTML = "";
   if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
   $("#posQ").focus();

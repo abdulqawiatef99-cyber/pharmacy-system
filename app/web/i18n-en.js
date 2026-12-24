@@ -4818,6 +4818,7 @@ window.I18N_EN = {
   "لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى": "The invoice did not open, and what you scanned was not added to it. Open it and scan again",
   "«0» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه": "«0» was not added to the previous invoice: go back to it and look for it",
   "لم يُضف إلى الفاتورة السابقة: 0": "Not added to the previous invoice: 0",
+  "أُضيف إلى الفاتورة السابقة": "was added to the previous invoice",
   "تم البيع، لكن الشاشة لم تتحدث — افتح شاشة البيع من جديد": "The sale was saved, but the screen did not refresh — open the sale screen again",
   "· دفع 0 ج": " · Paid 0 EGP",
   "· الباقي 0 ج": " · Change 0 EGP",
