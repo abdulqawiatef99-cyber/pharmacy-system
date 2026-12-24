@@ -51,25 +51,35 @@ RETURN = HEAD + r"""
     await p.click('#rGo'); await p.waitForSelector('#rConfirm[open]'); await p.click('#rConfirm [value=ok]'); await p.waitForSelector('#approveDlg[open]', { timeout: 15000 }); };
   await go('#/sales'); await go('#/sales/' + sold); await back('reading', '#approveDlg', '#/sales');
   await confirm(); await back('return', '#approveDlg', '#/sales');
-  // the PIN is being checked when he leaves
-  await confirm(); let late = 700; await p.route('**/api/approvals/check', async (r) => { if (late) await new Promise((ok) => setTimeout(ok, late)); await r.continue(); });
-  await approve(); const n = writes.length; await back('checked', '#approveDlg', '#/sales'); await p.waitForTimeout(900); out.checked.sent = writes.slice(n); late = 0;
-  // nothing was approved from there: the invoice asks again. And where the box stands it does its work, once
-  await go('#/sales/' + sold); await p.waitForSelector('#approveDlg[open]', { timeout: 15000 }); out.again = await p.locator('#approveDlg[open]').count(); await p.click('#approveDlg [value=cancel]'); await p.waitForTimeout(300); out.cancelled = await p.locator('dialog[open]').count();
+  // the PIN is being checked when he leaves: nothing is written
+  let late = 0; await p.route('**/api/approvals/check', async (r) => { if (late) await new Promise((ok) => setTimeout(ok, late)); await r.continue(); });
+  const leaves = async (name) => { late = 700; await approve(); const n = writes.length; await back(name, '#approveDlg', '#/sales'); await p.waitForTimeout(900); out[name].sent = writes.slice(n); late = 0; };
+  await confirm(); await leaves('return, checked');
+  await go('#/sales/' + sold); await leaves('reading, checked');
+  // he is back before the check has answered: its answer was for the box that has gone, and the one before him waits for a PIN of its own
+  await go('#/sales/' + sold); late = 1600; await approve(); await p.goBack(); await go('#/sales/' + sold); await p.waitForSelector('#approveDlg[open]'); late = 0; await p.waitForTimeout(1600); out.again = await p.locator('#approveDlg[open]').count();
+  // «إلغاء», and then his work where the box stands: once
+  await p.click('#approveDlg [value=cancel]'); await p.waitForTimeout(300); out.cancelled = await p.locator('dialog[open]').count();
   await go('#/sales'); await confirm(); await approve(); await p.waitForFunction(() => !document.querySelector('dialog[open]')); await p.waitForTimeout(900); out.at = await p.evaluate(() => location.hash);
 """ + TAIL
 
 PIN_SESSION = HEAD + r"""
   await go('#/pos'); await go('#/suppliers'); await back('pin', '#pinLimitedDlg', '#/pos');
   await go('#/suppliers'); await p.click('#pinLimitedDlg [value=approve]'); await back('then', '#approveDlg', '#/pos');
+  // a write that the PIN sign-in holds back (the server's answer is given here: at the sale it holds back nothing of his)
+  await p.route(/\/api\/sales\/[^/]+$/, async (r) => (r.request().method() === 'PATCH' ? r.fulfill({ status: 403, json: { error: { code: 'pin_session_limited', message: 'كلمة المرور', details: { permission: 'x', label: 'x', challenge: 'c' } } } }) : r.continue()));
+  await go('#/sales'); await go('#/pos'); if (!await p.isVisible('#posSide [data-kind=delivery]')) await p.click('#posDetailsToggle'); await p.click('#posSide [data-kind=delivery]'); await back('write', '#pinLimitedDlg', '#/sales');
 """ + TAIL
 
 SHIFT = HEAD + r"""
-  const say = async (box) => { await p.fill(box + ' [name=why]', 'المندوب لسه في الطريق'); await p.fill(box + ' [name=pin]', pin); };
-  await go('#/shift'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {}); await p.click('#shClose button.btn.big');
-  await p.waitForSelector('#floatWhy[open], #delivWhy[open]', { timeout: 15000 });
-  if (await p.locator('#floatWhy[open]').count()) { await p.fill('#floatWhy [name=why]', 'فكة ناقصة'); await p.click('#floatWhy button[value=ok]'); }
-  await p.waitForSelector('#delivWhy[open]', { timeout: 15000 }); await say('#delivWhy'); await back('close', '#delivWhy', '#/home');
+  const count = async () => { await go('#/shift'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {}); await p.click('#shClose button.btn.big');
+    await p.waitForSelector('#floatWhy[open]', { timeout: 15000 }); await p.fill('#floatWhy [name=why]', 'فكة ناقصة'); };
+  await count(); await back('float', '#floatWhy', '#/home');
+  const reason = async (pin) => { await count(); await p.click('#floatWhy button[value=ok]'); await p.waitForSelector('#delivWhy[open]', { timeout: 15000 }); await p.fill('#delivWhy [name=why]', 'المندوب لسه في الطريق'); await p.fill('#delivWhy [name=pin]', pin); };
+  await reason(pin); await back('close', '#delivWhy', '#/home');
+  // a wrong PIN, and he leaves while it is being checked: the refusal has no box to stand in, so it is said
+  await p.route('**/api/approvals/check', async (r) => { await new Promise((ok) => setTimeout(ok, 700)); await r.continue(); });
+  await reason('1111'); await p.click('#delivWhy button[value=ok]'); await p.waitForTimeout(300); await p.goBack(); await p.waitForTimeout(1200); out.wrong = { boxes: await p.locator('dialog[open]').count(), said: await said() };
 """ + TAIL
 
 OPEN = HEAD + r"""
@@ -108,21 +118,26 @@ class TestAnApprovalLeavesWithItsScreen(APICase):
     def test_a_return_of_a_colleagues_invoice(self):
         sold = self.sell(self.login("hany", PW))
         out = self.run_it(RETURN, {"username": "asst", "password": PW}, sold)
-        self.assertEqual(out["reading"], {"boxes": 0, "said": None, "sent": []})                          # he only looked: nothing to say
-        self.assertEqual(out["return"], {"boxes": 0, "said": ["warn", NOTE], "sent": []})
-        self.assertEqual(out["checked"], {"boxes": 0, "said": ["warn", NOTE], "sent": []})
+        for how in ("", ", checked"):
+            with self.subTest(how=how):
+                self.assertEqual(out["reading" + how], {"boxes": 0, "said": None, "sent": []})            # he only looked: nothing to say
+                self.assertEqual(out["return" + how], {"boxes": 0, "said": ["warn", NOTE], "sent": []})
         self.assertEqual((out["again"], out["cancelled"], out["at"]), (1, 0, f"#/sales/{sold}"))
         self.assertEqual([r["total"] for r in self.db.all("SELECT total FROM sale_returns WHERE sale_id=?", (sold,))], [2500])     # one strip, once
 
     def test_the_box_of_a_pin_session(self):
         out = self.run_it(PIN_SESSION, {"user_id": self.ph, "pin": OWN_PIN})
+        self.assertEqual(out.pop("write"), {"boxes": 0, "said": ["warn", NOTE], "sent": []})
         self.assertEqual(out, {name: {"boxes": 0, "said": None, "sent": []} for name in ("pin", "then")})
 
     def test_the_boxes_of_the_shift(self):
         self.sell(self.ctx, kind="delivery", delivery={"address": "عنوان", "fee": 0})
         shift = lambda: self.db.one("SELECT status FROM cash_shifts ORDER BY rowid DESC LIMIT 1")["status"]      # noqa: E731
         out = self.run_it(SHIFT, {"username": "asst", "password": PW})
-        self.assertEqual((out["close"], shift()), ({"boxes": 0, "said": None, "sent": []}, "open"))
+        wrong = out.pop("wrong")
+        self.assertEqual((wrong["boxes"], wrong["said"][0]), (0, "error"))
+        self.assertIn("الرقم السري غير صحيح", wrong["said"][1])
+        self.assertEqual((out, shift()), ({name: {"boxes": 0, "said": None, "sent": []} for name in ("float", "close")}, "open"))
         CashDrawer(self.db).close(accounts.with_approval(self.db, self.login("asst", PW), self.ctx.user_id, PIN), 0, note="المندوب لسه في الطريق", float_ack=True)
         out = self.run_it(OPEN, {"username": "asst", "password": PW})
         self.assertEqual((out["open"], shift()), ({"boxes": 0, "said": None, "sent": []}, "closed"))
