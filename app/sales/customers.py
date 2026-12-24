@@ -292,6 +292,9 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
         "SELECT s.id, s.sale_no, s.total, s.completed_at, s.status FROM sales s WHERE s.org_id=? AND s.customer_id=?"
         f" AND s.status<>'draft'{mine} ORDER BY s.completed_at DESC LIMIT 30",
         (ctx.org_id, cid) + (() if not mine else (ctx.user_id,)))]
+    # what a colleague sold him is not shown to this person, and is never said to be nothing: how many, and no more
+    out["sales_not_shown"] = db.one("SELECT count(*) n FROM sales s WHERE s.org_id=? AND s.customer_id=? AND s.status<>'draft' AND s.created_by<>?",
+                                    (ctx.org_id, cid, ctx.user_id))["n"] if mine else 0
     today = today or local_today()
     refills = []
     for r in db.all("SELECT r.*, i.name_en, i.name_ar, i.pack_size, i.base_unit_name,"

@@ -202,8 +202,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Line not found on the invoice: refresh the screen and pick the item again",
     },
     "sale.lines_unavailable": {
-        "ar": "توجد أصناف غير متاحة أو بدون سعر: افتح السطر وحدّد الكمية أو السعر ثم أتمم البيع",
-        "en": "Some items are unavailable or have no price: open the line, set the quantity or the price, then complete the sale",
+        "ar": "{names}: الكمية غير متاحة أو بدون سعر. عدّل السطر ثم أتمم البيع",
+        "en": "{names}: the quantity is not available, or there is no price. Correct the line, then complete the sale",
     },
     "sale.lines_no_price": {
         "ar": "الفاتورة فيها صنف بدون سعر جمهور: اطلب من المالك أو المدير أن يكتب سعره في بطاقة الصنف (أو في سطر فاتورة الشراء)، ثم أتمم البيع. الصنف الذي يُباع مجانًا يُكتب سعره صفرًا",
@@ -1730,8 +1730,8 @@ MESSAGES.update({
         "en": "An item is not saved without a public price: write the pack's public price, or choose 'Item has no price' if it has none (a sample or a gift), or choose 'Service' for it",
     },
     "catalog.price_permission_required": {
-        "ar": "لا يُحفظ الصنف بدون سعر جمهور: محتاج صلاحية تعديل السعر لكتابته، أو اجعله خدمة إن كان بلا سعر",
-        "en": "An item is not saved without a public price: you need the price-editing permission to write it, or make it a service if it has no price",
+        "ar": "لا يُحفظ الصنف بدون سعر جمهور، وكتابته محتاجة صلاحية تعديل السعر: اطلب من المالك أو المدير إضافته",
+        "en": "An item is not saved without a public price, and writing it needs the price-editing permission: ask the owner or a manager to add it",
     },
     "catalog.no_price_with_price": {
         "ar": "«الصنف بدون سعر» لا يُجمع مع سعر: امسح السعر أو أزل العلامة، ثم احفظ",
