@@ -2646,10 +2646,16 @@ function gsScreens(q, again = false) {
     return gsNorm(ar).includes(n) || (!!en && en.toLowerCase().includes(n)); }).map((k) => row(k, SCREENS[k][0]));
   const places = SCREEN_PLACES().filter(([, , , right]) => ME.permissions.includes(right)).flatMap(([k, href, label]) => { const w = gsSaid(k, bare); return w != null ? [row(href, label, w)] : []; });
   const called = mine.filter((k) => !named.some((x) => x.href === `#/${k}`)).flatMap((k) => { const w = gsSaid(k, bare); return w != null ? [row(k, SCREENS[k][0], w)] : []; });
-  const found = [...named, ...places, ...called].slice(0, 6);
+  const found = Object.assign([...named, ...places, ...called].slice(0, 6), { unsure: again || !named.length });      // no screen has it in its own title
   // the keyboard left on the other language: the same keys are asked once more, and once only (a number is the same on both)
   return found.length || again || n.length < 3 ? found : gsScreens(spOtherLayout(q), true);
 }
+// Enter opens the first answer, so what he named stands before what only resembles it: a screen by its own title, a medicine, a customer or a supplier of
+// whom he typed the beginning of a word, on either keyboard. «gli» is a medicine's beginning and the keys of «لمه», inside «الرسائل والمهام»: that screen
+// opened; and «أمل عبد» opened a medicine that sounds like it, with three customers of that very name under it (24/12/2026).
+const gsNamed = (q, g, rows) => { if (g === "screens") return !rows.unsure;
+  const typed = [gsNorm(q), gsNorm(spOtherLayout(q))].filter(Boolean);
+  return ["items", "customers", "suppliers"].includes(g) && rows.some((r) => { const name = ` ${gsNorm(`${r.label || ""} ${r.sub || ""}`)}`; return typed.some((t) => name.includes(` ${t}`)); }); };
 function gsRows(g, rows) {
   const st = (x) => (x === "voided" || x === "cancelled" ? "ملغاة" : x === "draft" ? "مسودة" : "");
   return (rows || []).map((r) => ({
@@ -2670,6 +2676,8 @@ function gsDraw(q, loading) {
   if (!q.trim()) { gsClose(); return; }
   const groups = GS_GROUPS.map(([g, title]) => [g, title, g === "screens" ? gsScreens(q) : gsRows(g, GS.data[g])])
     .filter(([, , rows]) => rows.length);
+  GS.wait = loading && !groups.some(([g, , rows]) => gsNamed(q, g, rows));       // the names are not here yet: Enter asks for them before it opens such a screen
+  groups.sort(([a, , x], [b, , y]) => gsNamed(q, b, y) - gsNamed(q, a, x));
   box.innerHTML = groups.map(([g, title, rows]) => `<div class="gs-g" data-g="${g}"><div class="gs-h">${esc(title)}</div>
     ${rows.map((r) => `<a href="${esc(r.href)}" role="option"><b>${esc(r.label)}</b>${r.sub ? ` <span class="muted small">${esc(r.sub)}</span>` : ""}</a>`).join("")}</div>`).join("")
     || `<p class="muted small gs-none">${loading ? "بدوّر…" : "مفيش نتايج"}</p>`;
@@ -2730,7 +2738,7 @@ function gsMount() {
       e.preventDefault(); e.stopPropagation();
       const pick = () => { const a = document.querySelectorAll("#gsBox a")[GS.at]; if (a && !$("#gsBox").hidden) gsGo(a.getAttribute("href")); };
       // Enter before the answer came: ask now and open the first result
-      if (!document.querySelector("#gsBox a") && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
+      if ((!document.querySelector("#gsBox a") || (GS.wait && !GS.at)) && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
       else pick();
     }
   });
