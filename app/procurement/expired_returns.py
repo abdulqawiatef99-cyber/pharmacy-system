@@ -249,12 +249,12 @@ def board(db: Database, ctx: Context) -> dict:
 def to_ask(db: Database, org_id: str, today: date) -> tuple[int, str | None]:
     """For the bell: how many expired lots can still be asked for in time and are not in the register, and the last day of the nearest."""
     from ..core.expiry_rules import LAST_DAY
-    n = RULES["request_days"]
-    r = db.one("SELECT count(*) n, min(b.expiry_date) first FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.qty>0"
-               f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND {LAST_DAY}<? AND b.expiry_date>=? AND b.expiry_date>=?"
+    last = f"date(b.expiry_date,'+{RULES['request_days']} days')"
+    r = db.one(f"SELECT count(*) n, min({last}) first FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.qty>0"
+               f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND {LAST_DAY}<? AND {last}>=?"
                " AND NOT EXISTS (SELECT 1 FROM expired_register r WHERE r.org_id=sb.org_id AND r.branch_id=sb.branch_id AND r.batch_id=sb.batch_key AND r.undone_at IS NULL)",
-               (org_id, today.isoformat(), (today - timedelta(days=n)).isoformat(), (date.fromisoformat(RULES["starts"]) - timedelta(days=n)).isoformat()))
-    return r["n"], (date.fromisoformat(r["first"]) + timedelta(days=n)).isoformat() if r["first"] else None
+               (org_id, today.isoformat(), max(today.isoformat(), RULES["starts"])))
+    return r["n"], r["first"]
 
 
 def _requests(db: Database, ctx: Context, today: date, request_id: str | None = None, *, on_paper: bool = False) -> list[dict]:
