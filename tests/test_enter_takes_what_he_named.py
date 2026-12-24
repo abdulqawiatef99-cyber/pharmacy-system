@@ -222,14 +222,15 @@ class TestAtTheCounter(Shelf):
     def test_a_guess_waits_for_his_choice(self):
         out = run_node(self, GUESS, "owner", OWNER_PW)
         self.assertEqual(out["errors"], [])
-        for typed, chosen in (("voltaren", "VOLEXAN 120MG/5ML"), ("هدى", None), ("corvanol 1", "CORVANOL 10MG"), ("paramolin 1", "PARAMOLIN 120"), ("cetrizan", "LEVOCETRIZAN 5MG"), ("valsamin", "CO-VALSAMIN 80/12.5")):
+        for typed, chosen in (("voltaren", "VOLEXAN 120MG/5ML"), ("corvanol 1", "CORVANOL 10MG"), ("paramolin 1", "PARAMOLIN 120"), ("cetrizan", "LEVOCETRIZAN 5MG"), ("valsamin", "CO-VALSAMIN 80/12.5")):
             with self.subTest(typed=typed):
                 got = out[typed]
                 self.assertEqual((got["marked"], got["bill"], len(got["walked"])), ([], [], 1), got)
                 self.assertIn("اختره بالسهم ↓ أو بالماوس", got["said"])
                 self.assertEqual(len(got["chosen"]), 1, got)                    # the arrow, then Enter: his own choice
-                if chosen:
-                    self.assertEqual(got["chosen"], [chosen + " × 1"])
+                self.assertEqual(got["chosen"], [chosen + " × 1"])
+        got = out["هدى"]                                            # her name is "i]n" on the other keyboard: an i and an n are no name, so no medicine at all
+        self.assertEqual((got["marked"], got["bill"], got["walked"], got["chosen"]), ([], [], [], []), got)
         self.assertIn("ليس منه ما يُباع الآن", out["paramolin 1"]["said"])
         self.assertEqual((out["corvanol 5"]["marked"], out["corvanol 5"]["bill"]), (["CORVANOL 5MG"], ["CORVANOL 5MG × 1"]))
         self.assertEqual(out["corvanol 5"]["said"].count("اختره بالسهم"), 0)
