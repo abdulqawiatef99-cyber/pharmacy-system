@@ -16138,11 +16138,12 @@ async function viewHome() {
     try { await api("/api/backup/restore-result", { method: "POST", body: { dismiss: "result" } }); viewHome(); }
     catch (err) { e.target.disabled = false; toast(err.message, true); }
   }), 0);
-  const doors = `<section class="panel ${h.first ? "mt" : ""}"><h1>السلام عليكم يا ${esc(ME.user.full_name)}</h1>
-    <div class="quick">
+  const quick = `<div class="quick ${h.first ? "mt" : ""}">
       ${(ME.ui?.home || []).filter(canScreen).map((k, i) => `<a class="btn ${i === 0 ? "big" : "secondary"}" href="#/${k}">${esc(SCREENS[k][0])}</a>`).join("")}
       ${ME.role !== "owner" ? `<button class="btn ${att.open ? "danger" : ""}" id="attBtn">${att.open ? "سجّل انصراف" : "سجّل حضور"}</button>
-        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>${homeTasksHtml()}</section>`;
+        <span class="muted">${att.open ? `حاضر من ${esc(hhmm(att.open.check_in))}` : ""} · <a href="#/attendance">حضوري هذا الشهر (${att.days_this_month} يوم)</a></span>` : ""}</div>`;
+  const near = h.first && !PHONE.matches;           // at the counter the sale and its sisters stand right under the figures; a phone has them in its bar
+  const doors = `<section class="panel ${h.first ? "mt" : ""}"><h1>السلام عليكم يا ${esc(ME.user.full_name)}</h1>${near ? "" : quick}${homeTasksHtml()}</section>`;
   // what waits for a decision, the money first; what is only good to know stands in one line under it (whoever has no figures here reads all in one list)
   const waits = h.first ? h.alerts.filter((a) => !a.know) : h.alerts, know = h.first ? h.alerts.filter((a) => a.know) : [], told = h.first?.money || [];
   const line = (level, html) => `<li><span class="badge ${lvl[level][0]}">${lvl[level][1]}</span><div>${html}</div></li>`;
@@ -16154,7 +16155,7 @@ async function viewHome() {
     ${know.length || h.first?.prices ? `<p class="mt know"><b>للعلم:</b> ${[h.first.prices ? `<a href="#/owner-reports/prices">${h.first.prices} صنف تغيّر سعره اليوم</a>` : "",
       ...know.map((a) => (a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>${esc(a.text)}</a>` : esc(a.text)))].filter(Boolean).join(" · ")}</p>` : ""}
     ${h.notifications_unread ? `<p class="mt"><a href="#/notifications">🔔 ${h.notifications_unread} إشعار جديد</a></p>` : ""}</section>`;
-  app.innerHTML = `${h.first ? firstCards(h, h.sales?.n ? diff : null) : `${doors}
+  app.innerHTML = `${h.first ? firstCards(h, h.sales?.n ? diff : null) + (near ? quick : "") : `${doors}
   <div class="totals">
     ${h.sales ? `<div>مبيعات اليوم<b>${money(h.sales.taken ?? h.sales.total)}</b><span>${h.sales.n} فاتورة${h.sales.rounding ? ` · قبل التقريب ${money(h.sales.total)}` : ""}${diff != null ? ` · ${diff >= 0 ? "▲" : "▼"} ${Math.abs(diff)}% عن نفس الوقت من الأسبوع الماضي` : ""}</span></div>` : ""}
     <div>فواتيرك اليوم<b>${h.mine.n}</b><span>${money(h.mine.t)} ج</span></div>

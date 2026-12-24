@@ -166,6 +166,7 @@ const { chromium } = require('playwright');
     o.boxes = [await box(0), await box(1), await box(2)];
     o.seen = await p.evaluate(() => [...document.querySelectorAll('.glance > div')].slice(0, 3).every((d) => d.getBoundingClientRect().bottom < innerHeight - 40)
       && document.documentElement.scrollWidth <= innerWidth);
+    o.sale = await p.evaluate(() => { const r = document.querySelector('#app .quick a[href="#/pos"]').getBoundingClientRect(); return r.bottom < innerHeight - 40; });
     if (name === 'pc') { await p.click('.glance > div:nth-child(1) .peek'); await p.click('.glance > div:nth-child(2) .peek'); o.pressed = [await box(0), await box(1), await p.evaluate(() => location.hash)]; }
     o.waits = await p.evaluate(() => [...document.querySelectorAll('#app .notes li')].map((l) => l.innerText.replace(/\s+/g, ' ').trim()));
     o.know = await p.evaluate(() => document.querySelector('#app .know').innerText.replace(/\s+/g, ' ').trim());
@@ -203,6 +204,7 @@ class TestHisScreen(APICase, First):
         self.assertIn("20.00", pc["pressed"][0])
         self.assertIn(held, pc["pressed"][1])
         self.assertEqual(pc["pressed"][2], "#/home")                          # the press shows the figure and opens nothing
+        self.assertTrue(pc["sale"], "at the counter the door to the sale is in sight")
         self.assertRegex(phone["boxes"][0], r"100\.00 1 فاتورة مجمل الربح 20\.00$")
         self.assertIn(held, phone["boxes"][1])
         for s in (pc, phone):
