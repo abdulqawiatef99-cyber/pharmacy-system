@@ -916,6 +916,8 @@ class Sales:
                 lot, said = self._box_lot(ctx, s, item, box, qty)
             elif lot is not None:
                 ctx.require("sales.pick_lot")
+                if not isinstance(lot, str):          # never the nearest in silence, as when a line is changed (`_tie`)
+                    raise ValidationFailed(msg("sale.lot_unknown"))
                 self._lot_open(s, item)
             sellable, expired, recalled = (10 ** 9, 0, 0) if item["is_service"] else self._held(ctx, s["branch_id"], item_id, store_of(s))
             if already + qty > sellable:

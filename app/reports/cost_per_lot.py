@@ -7,6 +7,7 @@ way is that figure and the exact difference: what the boxes that left cost on th
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -91,6 +92,7 @@ def _refused(db: Database, org_id: str, lines: dict[str, list[Decimal]]) -> int:
 
 def report(db: Database, ctx: Context) -> dict:
     ctx.require("costs.read")
+    ctx = replace(ctx, permissions=ctx.permissions | {"costs.read"})      # opened by the owner's PIN: every figure of this page, the stock report's too
     from ..finance import expenses
     from . import service as reports
     today = clock.local_today()

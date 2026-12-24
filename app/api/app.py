@@ -4454,7 +4454,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                        packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
                                        discount_bp=_int(b.get("discount_bp"), "discount"),
                                        client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None),
-                                       lot=b.get("lot") if isinstance(b.get("lot"), str) else None, box=b.get("box"))
+                                       lot=b.get("lot"), box=b.get("box"))
         works_on(req, sale["id"])                    # after the answer: only an invoice this person may work on is remembered
         return J(sale)
 
