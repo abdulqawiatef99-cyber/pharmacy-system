@@ -943,7 +943,7 @@ class Sales:
                 if s["customer_id"]:
                     from . import contracts
                     contracts.apply(self.db, sid)
-                self.db.execute("UPDATE sales SET version=version+1 WHERE id=?", (sid,))
+                self._grown(ctx, sid)
                 out = self._check_below_cost(ctx, sid, losses)       # a cheaper batch can take the line under cost
                 return {**out, "said": said} if said else out
             n = self.db.one("SELECT coalesce(max(line_no),0)+1 n FROM sale_lines WHERE sale_id=?", (sid,))["n"]
@@ -960,9 +960,18 @@ class Sales:
             if s["customer_id"]:
                 from . import contracts
                 contracts.apply(self.db, sid)
-            self.db.execute("UPDATE sales SET version=version+1 WHERE id=?", (sid,))
+            self._grown(ctx, sid)
             out = self._check_below_cost(ctx, sid, losses)
             return {**out, "said": said} if said else out
+
+    def _grown(self, ctx: Context, sid: str) -> None:
+        """Goods were added to the invoice. A percent somebody approved on it as it stood would now give away more than he approved, so
+        his approval no longer counts and the payment asks once more, as after a line is removed (`remove_line`). A sum in pounds
+        gives away what it gave, and keeps it."""
+        self.db.execute("UPDATE sales SET version=version+1,"
+                        " invoice_discount_approved_by=CASE WHEN invoice_discount_bp=0 THEN invoice_discount_approved_by END,"
+                        " invoice_discount_approved_bp=CASE WHEN invoice_discount_bp=0 THEN invoice_discount_approved_bp END"
+                        " WHERE id=? AND org_id=?", (sid, ctx.org_id))
 
     def remove_line(self, ctx: Context, sid: str, line_id: str) -> dict:
         ctx.require("sales.create")
