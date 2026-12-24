@@ -3444,18 +3444,20 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             typed = normalize_text(query.get("q", ""))
             named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
             if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
-                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
+                # alone too, where the finished ones are left out: its last price and «ناقص» without another press
+                gone = next((r for r in rows if named(r) and (only_stock or r["expired_qty"] or any(map(has, rows)))), None)
                 rows = [r for r in rows if r is not gone]
             rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
         rows = rows[:limit]
+        told = [*rows, gone] if gone else rows
         if query.get("sale"):
-            Sales(db).quote_items(ctx, query["sale"], rows)
+            Sales(db).quote_items(ctx, query["sale"], told)
         # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
         if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
-            add_last_prices(db, ctx.org_id, rows, store)
+            add_last_prices(db, ctx.org_id, told, store)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
