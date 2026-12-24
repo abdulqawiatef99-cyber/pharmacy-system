@@ -17237,6 +17237,7 @@ async function viewNotifications() {
         ${n.entity_type === "item" ? ` · <a href="#/items/${esc(n.entity_id)}">بطاقة الصنف</a>` : ""}
         ${n.entity_type === "cash_shift" ? ` · <a href="#/shift/${esc(n.entity_id)}">الشيفت</a>` : ""}
         ${n.entity_type === "money_account" && canScreen("money") ? ` · <a href="#/money/${esc(n.entity_id)}">كشف الحساب</a>` : ""}
+        ${n.entity_type === "supplier" && canScreen("suppliers") ? ` · <a href="#/suppliers/${esc(n.entity_id)}">المورد</a>` : ""}
         ${n.entity_type === "report" ? ` · <a href="#/reports" ${n.entity_id === "expiry" ? "data-to-expiry" : ""}>التقارير</a>` : ""}
         ${n.entity_type === "screen" && canScreen(n.entity_id) ? ` · <a href="#/${esc(n.entity_id)}">${esc(SCREENS[n.entity_id][0])}</a>` : ""}
         ${n.entity_type === "expense_schedule" || n.entity_type === "expense" ? ` · <a href="#/expenses">المصروفات</a>` : ""}</div></div></li>`;
