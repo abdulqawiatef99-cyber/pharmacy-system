@@ -258,7 +258,7 @@ class TestTheScreen(Sitting):
         doubt = [self.item("زانفيت 15 مل نقط", 9), self.item("زان محلول 60 مل", 8), self.item("ZAN", 2)]
         out = run_node(self, SCREEN, "owner", OWNER_PW, os.environ.get("PHARM_SHOTS", ""))
         self.assertEqual(out["errors"], [])
-        self.assertIn("0 من 12 صنف اتباعوا في آخر 6 شهور ليهم قسم (0%). بعد زرار المؤكد: 9 (75%).", out["sold"])
+        self.assertIn("0 من 12 صنف اتباعوا في آخر 6 شهور ليهم قسم (0%). بعد زر المؤكد: 9 (75%).", out["sold"])
         self.assertEqual(out["all"], "طبّق المؤكد كله (9 صنف في 2 قسم)")
         self.assertIn("ZANTAB7 20 TAB", out["sample"])
         self.assertIn("9 من 12 صنف اتباعوا في آخر 6 شهور ليهم قسم (75%).", out["after"])
