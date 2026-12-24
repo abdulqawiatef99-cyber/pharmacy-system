@@ -12,7 +12,6 @@ import unittest
 from datetime import date, timedelta
 from decimal import Decimal
 
-from app.catalog import service as cat
 from app.inventory import adjust, service as inv
 from app.reports import service as reports
 from tests.helpers import today
@@ -123,15 +122,14 @@ class TestWhatIsLeftHasNoCost(NoCost):
         self.cancel(self.buy(self.x, 6, 2010))
         self.assertIsNone(self.shelf_cost(self.x))
 
-    def test_another_pharmacy_with_the_same_item_is_not_asked(self):
-        _, other = self.second_tenant()
-        y = cat.create_item(self.db, other, {"name_en": "Nocostin Tab", "pack_size": 1, "public_price": 10000})
+    def test_another_branch_has_its_own_cost(self):
         with self.db.transaction():
-            inv.post_movement(self.db, other, item_id=y, qty_delta=3, movement_type="opening", unit_cost=D(7))
+            self.db.execute("INSERT INTO branches (id, org_id, name) VALUES ('br2',?,'فرع آخر')", (self.ctx.org_id,))
+            inv.post_movement(self.db, self.ctx, item_id=self.x, qty_delta=3, movement_type="opening", unit_cost=D(7), branch_id="br2")
         self.opening(3, None)
         self.cancel(self.buy(self.x, 6, 2010))
-        self.assertIsNone(self.shelf_cost(self.x))
-        self.assertEqual(self.shelf_cost(y), "7.000000")
+        self.assertEqual([(r["branch_id"], r["avg_cost"]) for r in self.db.all("SELECT branch_id, avg_cost FROM item_costs WHERE item_id=?", (self.x,))],
+                         [("br2", "7.000000")])
 
     def test_the_same_with_the_cost_of_each_box_open(self):
         self.open_now()

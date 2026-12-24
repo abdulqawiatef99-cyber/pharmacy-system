@@ -272,9 +272,10 @@ def _came_at(db: Database, org_id: str, branch_id: str, item_id: str) -> tuple[s
         " LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
         " LEFT JOIN stock_balances sb ON sb.org_id=m.org_id AND sb.branch_id=m.branch_id AND sb.item_id=m.item_id"
         " AND sb.batch_key=coalesce(m.batch_id,'')"
-        " WHERE m.org_id=? AND m.branch_id=? AND m.item_id=? AND m.unit_cost IS NOT NULL" + PHARMACY_OWNED +
-        " AND (m.movement_type IN ('purchase','opening','transfer_in') OR m.ref_type='estock_sale_return')"
-        # +: its own invoice's movements (ix_moves_ref), not every purchase the pharmacy ever cancelled
+        # +: by the item's arrivals (ix_moves_item_type) and not by years of its sales; below, by the invoice's own movements (ix_moves_ref)
+        " WHERE m.org_id=? AND +m.branch_id=? AND m.item_id=? AND m.unit_cost IS NOT NULL" + PHARMACY_OWNED +
+        " AND m.movement_type IN ('purchase','opening','transfer_in','sale_return')"
+        " AND (m.movement_type<>'sale_return' OR m.ref_type='estock_sale_return')"
         " AND NOT EXISTS (SELECT 1 FROM stock_movements r WHERE r.ref_type=m.ref_type AND r.ref_id=m.ref_id AND r.ref_line_id=m.ref_line_id"
         " AND +r.movement_type='purchase_reversal' AND +r.org_id=m.org_id)", (org_id, branch_id, item_id))
     return {Decimal(r["unit_cost"]) for r in rows}, {Decimal(r["unit_cost"]) for r in rows if r["here"]}
