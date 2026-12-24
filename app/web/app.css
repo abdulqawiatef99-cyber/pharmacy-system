@@ -567,6 +567,29 @@ table.inv tr.inv-disc td { background: var(--info-bg); }
 table.inv tr.inv-void td { background: var(--err-bg); text-decoration: line-through; text-decoration-color: var(--err); }
 table.inv tr.inv-draft td { background: var(--zebra); font-style: italic; }
 table.inv tr.open td { outline: 2px solid var(--brand); outline-offset: -2px; }
+#sBody tr.open td { background: var(--brand-soft); box-shadow: inset 0 2px var(--brand), inset 0 -2px var(--brand); }
+/* the period's figures take one or two short rows, so the list itself is met sooner */
+#iBox .totals { gap: 6px; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+#iBox .totals > div { padding: 4px 8px; font-size: .8125rem; }
+#iBox .totals b { font-size: 1rem; }
+table.inv { font-size: .9375rem; }
+table.inv :is(th, td) { padding: 5px 4px; }
+table.inv td.when { white-space: nowrap; }
+/* the chosen invoice stands over the far columns of its list, between the bars: nothing of the list moves for it */
+.beside { position: fixed; z-index: 4; inset-inline-end: 0; top: calc(var(--beside-top, 0px) + 8px); bottom: calc(var(--beside-bottom, 0px) + 8px);
+  width: min(42vw, 680px); overflow: auto; overscroll-behavior: contain; padding: 12px 14px; background: var(--panel);
+  border: 1px solid var(--line); border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); box-shadow: 0 6px 28px rgba(0, 0, 0, .22); }
+[dir="rtl"] body[data-topbar="left"] .beside, [dir="ltr"] body[data-topbar="right"] .beside { inset-inline-end: var(--topbar-size, 0px); }
+.beside :is(.btn, td.nowrap) { white-space: nowrap; }
+.beside p { margin-block: 0 6px; }
+.beside :is(th, td) { padding: 5px 4px; }
+@media (max-width: 700px) {
+  .beside { inset: 0; width: auto; border: 0; border-radius: 0; z-index: 19; }
+  body[data-topbar="bottom"] .beside { bottom: var(--topbar-size, 0px); }
+  .beside td .btn { white-space: normal; padding-inline: 6px; }
+  .beside :is(th, td) { font-size: .875rem; }
+  body:has(.beside:not([hidden])) { overflow: hidden; }
+}
 table.inv tfoot td { font-weight: 700; border-top: 2px solid var(--ink); background: var(--panel); }
 .legend .lg { display: inline-flex; align-items: center; gap: 4px; }
 .legend .lg::before { content: ""; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); }
