@@ -778,11 +778,11 @@ function takeCameraCode(code, format, onCode) {
 // middle was read as another one (24/12/2026: a day's cash of 55,151.59 read as 51.59). A table that fits stays a table, and
 // the printed paper is never touched (app.css .cards).
 const PHONE = matchMedia("(max-width: 700px)");
-const OWN_PHONE_SHAPE = ".cart, .phone-rows, .perms, .prSoldT, .lines, .lines table, .cnt-list table, table table";
-const CARD_NAME = ["الصنف", "الاسم"];                       // the name of the thing the card is about: a line of its own
+const OWN_PHONE_SHAPE = ".cart, .phone-rows, .perms, .prSoldT, .lines, .lines table, .cnt-list table, table table, table:has(thead select)";
+const CARD_NAME = ["الصنف", "الاسم", "المورد", "العميل", "الموظف"];      // what the card is about: its name has a line of its own
 function tableCards() {
   if (!PHONE.matches) return;
-  const say = (words) => { const t = (words || "").trim(); return (I18N.on && trString(t)) || t; };
+  const say = (words) => { const t = (words || "").trim(); return (I18N.on && trString(t)) || t; }, names = CARD_NAME.flatMap((w) => [w, say(w)]);
   for (const t of app.querySelectorAll("table")) {
     if (!t.classList.contains("cards")) {
       const out = () => [...t.querySelectorAll("tbody :is(button, .btn, input, select, .badge)")].some((el) => {
@@ -797,15 +797,16 @@ function tableCards() {
       const all = th.querySelector(":scope > input[type=checkbox][aria-label]");
       if (all) th.dataset.label = say(all.getAttribute("aria-label"));       // «اختر الكل» stays over the cards, with its words
     }
+    const about = heads.findIndex((th, i) => i < 3 && names.includes(th.textContent.trim()));       // after a tick or a day at most
     for (const row of t.querySelectorAll(":scope > :is(tbody, tfoot) > tr")) {
       let at = 0;
       for (const cell of row.cells) {
-        const words = (heads[at]?.textContent || "").trim(), span = +(cell.dataset.span || cell.colSpan);
+        const here = at, span = +(cell.dataset.span || cell.colSpan);
         at += span;
         if (cell.dataset.label !== undefined) continue;
-        const name = cell.scope === "row" || CARD_NAME.includes(words) || (cell.cellIndex === 0 && row.parentElement === t.tFoot);
-        if (name) cell.classList.add("card-name");
-        cell.dataset.label = name || span > 1 ? "" : say(words);
+        const name = cell.scope === "row" || (row.parentElement === t.tFoot ? here === 0 : here === about && span === 1);
+        if (name) cell.classList.add("card-name"); else if (cell.textContent.trim().length > 40) cell.classList.add("card-wide");
+        cell.dataset.label = name || span > 1 ? "" : say(heads[here]?.textContent.replace(/[▲▼]/g, ""));
       }
     }
   }

@@ -1333,27 +1333,30 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #app table.cards :is(tbody, tfoot) tr > :is(td, th) { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; background: none; outline: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
   #app table.cards :is(tbody, tfoot) tr > [data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; font-weight: 400; }
   /* a figure is read from the left whatever stands before it: the name of its column on its right, «−» on its left */
-  #app table.cards tr > .num { display: flex; flex-flow: row-reverse wrap; align-items: baseline; gap: 0 4px; }
+  #app table.cards tr > .num { direction: ltr; display: flex; flex-flow: row-reverse wrap; align-items: baseline; gap: 0 4px; }
   #app table.cards tr > .num::before { direction: rtl; }
   [dir="ltr"] #app table.cards tr > .num { flex-direction: row; }
   [dir="ltr"] #app table.cards tr > .num::before { direction: ltr; }
+  #app table.cards tr > .card-wide { grid-column: 1 / -1; }
   #app table.cards tr > .card-name { order: -2; grid-column: 1 / -1; color: var(--ink); font-size: 1rem; font-weight: 600; }
   #app table.cards td:has(.badge):not(.card-name) { order: -1; }
   #app table.cards tbody td:is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   #app table.cards tfoot [colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
+  #app table.cards tfoot th { color: var(--ink); font-size: 1rem; }
   #app table.cards tr:has(> td:first-child > input[type=checkbox]:only-child) { position: relative; padding-inline-start: 44px; }
   #app table.cards td:first-child:has(> input[type=checkbox]:only-child) { position: absolute; grid-column: auto; inset-block-start: 4px; inset-inline-start: 0; display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0; }
-  #app table.cards tr:is(.has-err, .inv-void) { background: var(--err-bg); }
-  #app table.cards tr.inv-ret { background: var(--warn-bg); }
-  #app table.cards tr.inv-disc { background: var(--info-bg); }
+  #app table.cards tbody tr:is(.has-err, .inv-void) { background: var(--err-bg); }
+  #app table.cards tbody tr.inv-ret { background: var(--warn-bg); }
+  #app table.cards tbody tr.inv-disc { background: var(--info-bg); }
   #app table.cards tr.open { outline: 2px solid var(--brand); outline-offset: -2px; }
   #app table.cards :is(tr, td, th)[hidden], #app table.cards :is(td, th):empty, #app table.cards:not(.all) tr.same, #app table.cards.all tr.allsame { display: none; }
   #app table.cards :is(button, .btn, input:not([type=checkbox], [type=radio]), select) { min-block-size: 44px; }
   #app table.perms :is(th, td):nth-child(n + 2):nth-child(-n + 5):not([colspan]) { display: none; }
   /* the list of invoices: the number and what was paid first, when and by whom under them. What it was before a discount and
      what is left after a return are said where there was one; anywhere else they are the same figure again */
+  #app #iTable.cards tr[data-i] { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); }
   #app #iTable.cards tr[data-i] > :is(:nth-child(2), :nth-child(10)) { order: -3; font-size: 1.0625rem; }
-  #app #iTable.cards tr[data-i] > :is(:nth-child(3), :nth-child(5)) { order: -2; }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(3), :nth-child(5)) { order: -2; font-size: .875rem; }
   #app #iTable.cards tr[data-i] > :is(:nth-child(2), :nth-child(3), :nth-child(5), :nth-child(10))::before { content: none; }
   #app #iTable.cards tr[data-i]:not(.inv-disc, .inv-ret) > :nth-child(7), #app #iTable.cards tr[data-i]:not(.inv-ret) > :nth-child(12) { display: none; }
 }
@@ -1412,6 +1415,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #qa > .row > label.grow { flex: 1 1 calc(100% - 60px); min-inline-size: 0; }
   #qa > :is(#qaRes, #qaPicked, #qaErr) { order: -1; flex: 1 1 100%; margin: 0; }
   #qa .narrow { inline-size: 100%; }
+  #app .purchase-fields > label { flex: 1 1 calc(50% - 5px); }      /* two across the glass: a third of it stood empty, and an hour was cut to «:00» */
+  .purchase-fields > label > input[readonly] { padding-inline: 6px; font-size: .8125rem; }
   #qa > .row > .row > label.f { flex: 1 1 28%; }
   #qaAdd { flex: 1 1 100%; }
   .purchase-summary .totals { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
