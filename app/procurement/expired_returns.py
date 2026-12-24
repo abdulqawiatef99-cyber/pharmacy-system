@@ -428,7 +428,7 @@ def received(db: Database, ctx: Context, request_id: str, received_on, receipt_n
                 raise ValidationFailed(f"«{r['name_en'] or r['name_ar']}»: الكمية المستلمة غير صحيحة")
             db.execute("UPDATE expired_register SET taken_base=? WHERE id=? AND org_id=?", (taken, i, ctx.org_id))
             if taken:
-                back.append({"item_id": r["item_id"], "batch_id": r["batch_id"], "qty_base": taken, "reason": "expired",
+                back.append({"item_id": r["item_id"], "batch_id": r["batch_id"], "qty_base": taken, "reason": "expired", "purchase_line_id": r["purchase_line_id"],
                              # a zero is what his receipt says of a box he took and did not pay for: that is the reason of it
                              **({"box_value": value, "zero_reason": f"لم يحسبها المورد في إيصاله رقم {no}"} if value is not None else {})})
         if back and not no:

@@ -226,7 +226,8 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             if not isinstance(box_value, int) or isinstance(box_value, bool) or box_value < 0:
                 raise ValidationFailed("قيمة العلبة غير صحيحة")
             line_total = (qty // ps) * box_value
-        clean.append((item_id, batch_id, qty, value, line_total, reason, packs is not None or ps > 1, (zero_why or "").strip()[:200]))
+        clean.append((item_id, batch_id, qty, value, line_total, reason, packs is not None or ps > 1, (zero_why or "").strip()[:200],
+                      str(ln.get("purchase_line_id") or "") or None))
     rid, over_cost, for_nothing = new_id(), [], []
     with db.transaction():
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
@@ -239,7 +240,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                    " VALUES (?,?,?,?,?,0,?,?)", (rid, ctx.org_id, ctx.branch_id, supplier_id, no,
                                                  (note or "").strip()[:200] or None, ctx.user_id))
         total = tax_total = 0
-        for at, (item_id, batch_id, qty, value, line_total, reason, by_box, zero_why) in enumerate(clean):
+        for at, (item_id, batch_id, qty, value, line_total, reason, by_box, zero_why, bought_on) in enumerate(clean):
             if by_box:
                 # owner 05/12/2026 7:53 PM: the box must be one this supplier delivered, and never more boxes
                 # than were bought from them — said before the shelf, because it is the rule the screen shows.
@@ -258,7 +259,7 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
             try:
                 rows = _lot_return_rows(db, ctx, supplier_id, item_id, batch_id, qty, value, line_total=line_total,
                                         explicit_unit_values=explicit_unit_values, note=note, over_cost=over_cost,
-                                        zero_why=zero_why, for_nothing=for_nothing, leftovers=leftovers)
+                                        zero_why=zero_why, for_nothing=for_nothing, leftovers=leftovers, bought_on=bought_on)
             except ValidationFailed as e:
                 e.details = {**(e.details or {}), "line": at}      # which line of the screen: one item may stand on two
                 raise
@@ -332,9 +333,10 @@ def _zero_needs_a_reason(db: Database, ctx: Context, item_id: str, batch_id: str
 def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
                      batch_id: str | None, qty: int, value: int | None, *, line_total: int | None = None,
                      explicit_unit_values: bool, note: str | None = None, over_cost: list | None = None,
-                     zero_why: str = "", for_nothing: list | None = None, leftovers: bool = False) -> list[tuple]:
+                     zero_why: str = "", for_nothing: list | None = None, leftovers: bool = False, bought_on: str | None = None) -> list[tuple]:
     """`value` is a typed figure per unit; `line_total` a typed figure for the whole line (boxes x the box value the
-    screen shows, owner 15/12/2026). Neither: the line is credited at this supplier's own cost."""
+    screen shows, owner 15/12/2026). Neither: the line is credited at this supplier's own cost. `bought_on`: the purchase
+    line the boxes came on, when the paper names it; its units go first, and at its price."""
     cost = _unit_cost(db, ctx, item_id, batch_id, supplier_id)
     # Some clients echo an unchanged unit suggestion. An explicit zero is a zero-credit return.
     proposed = {_half_up(cost) if cost is not None else 0, _unit_value(db, ctx, item_id, batch_id)}
@@ -342,6 +344,8 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
         value is not None and not explicit_unit_values and cost is not None and value > 0 and value in proposed)
     want = qty * value if value is not None else line_total       # the typed credit for the line, whole piasters
     receipts, lines, traced, credit_remaining = _lot_invoice_lines(db, ctx, supplier_id, item_id, batch_id)
+    if bought_on:
+        receipts = sorted(receipts, key=lambda r: r["line_id"] != bought_on)        # stable: the others stay the oldest first
     # what this supplier may take back now: the units of his receipts still ON THE SHELF (Codex audit 10/12/2026
     # P1). A receipt whose units were all sold still had «left» and the return took another supplier's units.
     available = sum(r["on_shelf"] for r in receipts)

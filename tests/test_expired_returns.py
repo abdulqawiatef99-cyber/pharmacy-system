@@ -319,6 +319,19 @@ class TestTheRequest(Expired):
         done = er.received(self.db, self.ctx, q["id"], TODAY.isoformat(), "R-2", [{"id": r["id"], "taken": r["qty_base"]} for r in rows])
         self.assertEqual((self.balance(lot), self.owed(self.sup) - before, done["return_no"]), (0, -24000, 1))
 
+    def test_the_boxes_of_a_row_go_back_on_their_own_invoice(self):
+        """One lot of one supplier on two invoices, and only the second was asked for: its price, and its units off the shelf."""
+        lot = self.item("Zan Two Invoices")
+        first, second = self.buy(lot, 2, 8000), self.buy(lot, 3, 6000)
+        self.expire(lot)
+        mine = [w for w in self.board()["waiting"] if w["item_id"] == lot]
+        self.assertEqual([(w["invoice_id"], w["qty"]) for w in mine], [(first, 2), (second, 3)])
+        [r] = er.set_aside(self.db, self.ctx, [self.line(mine[1])])["rows"]
+        self.rows[lot], before = r, self.owed(self.sup)
+        self.take(self.ask(r), {lot: 3})
+        self.assertEqual(self.owed(self.sup) - before, -18000)
+        self.assertEqual([(w["invoice_id"], w["qty"]) for w in self.board()["waiting"] if w["item_id"] == lot], [(first, 2)])
+
     def test_a_request_is_never_longer_than_one_return(self):
         self.refused("request_too_long", er.ask, self.db, self.ctx, self.sup, [str(n) for n in range(201)])
 
