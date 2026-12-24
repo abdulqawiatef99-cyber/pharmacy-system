@@ -156,10 +156,11 @@ class TestTheBell(Owner):
             self.assertEqual(er.to_ask(self.db, self.ctx.org_id, day + timedelta(days=16)), (0, None))
             self.assertEqual(er.to_ask(self.db, "other", TODAY), (0, None))
             daily.run(self.db, TODAY)
-            self.assertEqual((self.told("expired_stock")[0]["entity_type"], self.told("expired_stock")[0]["entity_id"]), ("report", "expiry"), "closed: as it was")
+            [closed] = self.told("expired_stock")
+            self.assertEqual((closed["entity_type"], closed["entity_id"]), ("report", "expiry"), "closed: as it was")
             er.set_enabled(self.db, self.ctx, True)
             daily.run(self.db, TODAY + timedelta(days=7))
-            n = max(self.told("expired_stock"), key=lambda n: n["id"])
+            [n] = [n for n in self.told("expired_stock") if n["id"] != closed["id"]]      # not the greatest id: two of one millisecond stand in any order
             self.assertEqual((n["entity_type"], n["entity_id"]), ("screen", "expired-returns"))
             due = day + timedelta(days=15)
             self.assertIn(f"1 منها لم تُطلب من المورد بعد، وآخر يوم لأقربها {due:%d/%m/%Y}", n["body"])
