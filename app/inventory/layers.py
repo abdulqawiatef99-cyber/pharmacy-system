@@ -123,7 +123,8 @@ def begin(db: Database, org_id: str, set_average) -> None:
         moved["layers"] += value
         moved["average"] += old.get((branch, item), Decimal(0)) * units
         set_average(branch, item, value / units)
-    day, last = clock.local_today().isoformat(), db.one("SELECT id FROM stock_movements ORDER BY rowid DESC LIMIT 1")
+    day, last = clock.local_today().isoformat(), db.one(
+        "SELECT id FROM stock_movements WHERE org_id=? ORDER BY rowid DESC LIMIT 1", (org_id,))
     _save(db, org_id, {**setting(db, org_id), "begun": day})
     audit.record(db, Context(user_id="system", org_id=org_id, branch_id=None), _BEGUN, "organization", org_id,
                  after={"day": day, "items": items, "last_movement": last and last["id"], **{k: str(v) for k, v in moved.items()}})
