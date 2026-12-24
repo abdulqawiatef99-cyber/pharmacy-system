@@ -2243,7 +2243,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = _shaped(await body(req), texts=("item_ids",))
         if b.get("sitting") is True:           # a press in the list of the doubtful: taken back with the sitting
             from ..catalog import suggest_sections
-            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None)})
+            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None, b.get("hand") is True)})
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 

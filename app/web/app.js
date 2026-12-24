@@ -6024,7 +6024,7 @@ function drawSitting(box, r, cats) {
   $("#sugBack")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
     try {
       const back = await api("/api/categories/suggest/undo", { method: "POST", body: { run: r.last.run } });
-      toast(`✓ رجع ${back.back} صنف مكانه${back.kept ? `، و${back.kept} اتنقلوا بعدها فاتسابوا` : ""}`); await again();
+      toast(`✓ رجع ${back.back} صنف مكانه${back.his ? `، و${back.his} اخترت قسمهم بإيدك فضلوا فيه` : ""}${back.kept ? `، و${back.kept} اتنقلوا بعدها فاتسابوا` : ""}`); await again();
     } catch (err) { toast(err.message, true); }
   }));
   box.querySelectorAll("[data-apply]").forEach((b) => b.addEventListener("click", async () => {
@@ -6043,12 +6043,12 @@ function drawSitting(box, r, cats) {
     const cell = tr.lastElementChild, was = cell.innerHTML, step = (n) => { if (tr.dataset.sold !== "0" && !tr.dataset.was) { filed += n; $("#sugSold").outerHTML = how(); } };
     tr.querySelectorAll("button, select").forEach((x) => { x.disabled = true; });
     try {
-      await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: to, sitting: true } });
+      await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: to, sitting: true, hand: true } });
       cell.innerHTML = `<span class="ok">✓ ${esc(name)}</span> <button type="button" class="btn small secondary" data-undo>رجّع</button>`;
       step(1);
       cell.querySelector("[data-undo]").addEventListener("click", async () => {
         try {
-          await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: tr.dataset.was || null, sitting: true } });
+          await api("/api/categories/assign", { method: "POST", body: { item_ids: [tr.dataset.d], category_id: tr.dataset.was || null, sitting: true, hand: true } });
           cell.innerHTML = was; step(-1); wire(tr);
         } catch (err) { toast(err.message, true); }
       });
