@@ -160,13 +160,14 @@ class Context:
     approver_id: str | None = None
     approver_permissions: frozenset[str] = field(default_factory=frozenset)
     approver_discount_bp: int = 0
-    approved_on: tuple[str, int] | None = None  # the open invoice the approval box told of, and its version then
     auth_method: str = "password"
     register_id: int | None = 1                 # internal calls use the main register unless scoped explicitly
     register_device_hash: str | None = field(default=None, repr=False)
     register_legacy_local: bool = False
     # rights the person has but a PIN sign-in does not carry (accounts.resolve_session); empty for a password session
     pin_cut: frozenset[str] = field(default_factory=frozenset)
+    # the open invoice the approval box told of, and its version then (`still_as_shown`)
+    approved_on: tuple[str, int] | None = None
 
     @property
     def is_owner(self) -> bool:
