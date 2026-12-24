@@ -905,10 +905,10 @@ async function pinLimitedChoice(details, message) {
       <button class="btn secondary" value="approve">اطلب موافقة المالك أو المدير</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   return await new Promise((resolve) => {
     dlg.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = e.submitter?.value || "cancel"; dlg.close(); resolve(v); }, { once: true });
-    dlg.addEventListener("cancel", () => resolve("cancel"), { once: true });
+    dlg.addEventListener("close", () => resolve("cancel"), { once: true });      // Esc, or its screen is gone; after a choice the answer is given already
   });
 }
 // The way back to his own password. The page is reloaded on purpose (review of item 7, P1): a box that was open
@@ -975,19 +975,22 @@ async function askApproval(details, message, method, path, operation) {
     <p class="badge b-err" data-err hidden></p>
     <div class="row mt"><button class="btn" value="ok">موافقة</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  // the owner's PIN typed in a box left standing over the list wrote a return nobody was looking at (24/12/2026)
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=pin]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
+    dlg.addEventListener("close", () => resolve(false), { once: true });      // «إلغاء», Esc, or its screen is gone; an approval has answered already
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
+      if (e.submitter?.value === "cancel") { dlg.close(); return; }
       const who = form.who.value, pin = form.pin.value.trim(), err = dlg.querySelector("[data-err]");
       const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
         headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
         body: JSON.stringify({ permission: details?.permission || "", method, path, challenge: details?.challenge,
           previous: APPROVAL && APPROVAL.id === who && APPROVAL.action === `${method} ${path}` && APPROVAL.operation === operation && APPROVAL.until > Date.now() ? APPROVAL.token : null }) });
       const d = await r.json().catch(() => ({}));
+      if (!dlg.open || !form.isConnected) return;            // he left while the number was being checked: nothing is approved from another screen
       const enough = r.ok && d.ok && d.token && (details?.permission !== "discount" || d.discount_limit_bp >= (details.requested_bp || 0));
       if (!enough) {
         err.hidden = false;
@@ -998,7 +1001,6 @@ async function askApproval(details, message, method, path, operation) {
       if (/^GET \/api\/sales\/[^/]+$/.test(APPROVAL.action)) OPENED = APPROVAL;
       dlg.close(); resolve(true);
     });
-    dlg.addEventListener("cancel", () => resolve(false), { once: true });
   });
 }
 
@@ -1260,17 +1262,21 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const perm = data?.error?.details?.permission;
   if (!quiet403 && !r.ok && r.status === 403 && ["approval_required", "pin_session_limited"].includes(data?.error?.code)
       && _approvals < API_MAX_APPROVALS && !_asked.includes(perm) && data.error.details?.challenge) {
-    // the person left that screen: no box here, and the write is not sent again from this one
-    if (sentFrom && (sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH)) throw approvalLeftScreen();
+    // the person left that screen, before the box or with the box open: no box here, and the write is not sent again from this one
+    const left = () => (sentFrom ? sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH : !current());
+    const leave = () => { if (sentFrom) throw approvalLeftScreen(); return new Promise(() => {}); };
+    if (left()) return leave();
     // UI P1-3: his own right, cut only by the PIN sign-in — his password first, the approval second
     if (data.error.code === "pin_session_limited") {
       const choice = await pinLimitedChoice(data.error.details, data.error.message);
       if (choice === "password" && await signInWithPassword()) return new Promise(() => {});   // the page reloads
+      if (left()) return leave();
       if (choice !== "approve") {
         const err = new Error(data.error.message); err.code = data.error.code; err.details = data.error.details; throw err;
       }
     }
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
+    if (left()) return leave();
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
     APPROVAL = OPENED = null;
@@ -13838,14 +13844,15 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
     <p class="badge b-err" data-err hidden></p>
     <div class="row mt"><button class="btn" value="ok">اعتماد وتقفيل الشيفت</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
+    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
-      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (!dlg.open) toast(text, true); };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       let why = form.why.value.trim();
       const who = form.who.value, pin = form.pin.value.trim();
@@ -13891,7 +13898,6 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
       }
       say("مقدرناش نكمل: الفكة الناقصة وفواتير المندوب محتاجين إقرارين — راجع الفكة في الشاشة وأعد المحاولة");
     });
-    dlg.addEventListener("cancel", () => resolve(false), { once: true });
   });
 }
 
@@ -13919,14 +13925,15 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
     <p class="badge b-err" data-err hidden></p>
     <div class="row mt"><button class="btn" value="ok">اعتماد وفتح الشيفت</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
+    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
-      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (!dlg.open) toast(text, true); };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value.trim();
       if (why.length < 3) { say("اكتب سبب الفتح (٣ حروف على الأقل)"); form.why.focus(); return; }
@@ -13953,7 +13960,6 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
         APPROVAL = null; dlg.close(); opened(out); resolve(true);
       } catch (e3) { APPROVAL = null; say(e3.message); }
     });
-    dlg.addEventListener("cancel", () => resolve(false), { once: true });
   });
 }
 
@@ -13974,7 +13980,7 @@ function askFloatReason(details, given) {
     <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
   if (kept) dlg.querySelector("[name=why]").value = kept;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return new Promise((done) => {
     dlg.addEventListener("close", function once() {

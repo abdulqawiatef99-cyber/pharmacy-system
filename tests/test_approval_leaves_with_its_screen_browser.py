@@ -1,0 +1,128 @@
+"""The box that asks for an approval leaves with the screen it was asked on (the independent review of the boxes, 24/12/2026).
+
+An assistant confirmed the return of a colleague's invoice on a phone, «يحتاج إلى موافقة» opened, and he pressed «back». The box stayed over the list of
+invoices, and the owner's PIN typed there wrote the return. The same for the box of a PIN session, and for the shift's boxes that take a reason and a PIN."""
+import json
+from datetime import timedelta
+from decimal import Decimal
+
+from app.catalog import service as cat
+from app.core import accounts, people
+from app.core.clock import local_today
+from app.inventory import service as inv
+from app.sales.cash import CashDrawer
+from app.sales.service import Sales
+from tests.helpers import needs_browser
+from tests.pos_browser import run_node
+from tests.test_api import APICase
+
+PW, PIN, OWN_PIN = "Staff-Pass-2026", "9753", "8642"
+NOTE = "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني"
+
+HEAD = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, login, sold, pin] = process.argv.slice(1), b = await chromium.launch(), out = { errors: [] };
+  const p = await (await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage();
+  p.on('pageerror', (e) => out.errors.push(e.message)); p.on('dialog', (d) => d.accept());
+  await p.goto(base + '/'); await p.waitForSelector('#loginForm');
+  await p.evaluate(async (who) => { await fetch('/api/auth/' + (who.pin ? 'pin' : 'login'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify(who) });
+    const { organization, user } = await (await fetch('/api/me')).json(); localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); }, JSON.parse(login));
+  await p.goto(base + '/#/home'); await p.waitForSelector('#app h1, #app h2');
+  const writes = []; p.on('request', (r) => { if (r.method() !== 'GET' && /\/api\/(sales|cash)\//.test(r.url())) writes.push(new URL(r.url()).pathname.split('/').at(-1)); });
+  const go = async (hash) => { await p.evaluate((h) => { location.hash = h; }, hash); await p.waitForTimeout(400); };
+  const said = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t && !t.hidden ? [t.className, t.innerText] : null; });
+  const quiet = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  // the phone's «back» with the box open: what is left of it, what is said, and what is sent from there on
+  const back = async (name, box, to) => {
+    await p.waitForSelector(box + '[open]', { timeout: 15000 }); await quiet(); const n = writes.length;
+    await p.goBack(); await p.waitForFunction((h) => location.hash === h, to); await p.waitForTimeout(500);
+    out[name] = { boxes: await p.locator('dialog[open]').count(), said: await said(), sent: writes.slice(n) };
+  };
+"""
+TAIL = r"""
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+RETURN = HEAD + r"""
+  const approve = async () => { await p.waitForSelector('#approveDlg[open]', { timeout: 15000 }); await p.fill('#approveDlg [name=pin]', pin); await p.click('#approveDlg button[value=ok]'); };
+  const confirm = async () => { await go('#/sales/' + sold); await approve(); await p.waitForSelector('[data-ret]'); await p.fill('[data-ret]', '1'); await p.fill('#rReason', 'العميل غيّر رأيه');
+    await p.click('#rGo'); await p.waitForSelector('#rConfirm[open]'); await p.click('#rConfirm [value=ok]'); await p.waitForSelector('#approveDlg[open]', { timeout: 15000 }); };
+  await go('#/sales'); await go('#/sales/' + sold); await back('reading', '#approveDlg', '#/sales');
+  await confirm(); await back('return', '#approveDlg', '#/sales');
+  // the PIN is being checked when he leaves
+  await confirm(); let late = 700; await p.route('**/api/approvals/check', async (r) => { if (late) await new Promise((ok) => setTimeout(ok, late)); await r.continue(); });
+  await approve(); const n = writes.length; await back('checked', '#approveDlg', '#/sales'); await p.waitForTimeout(900); out.checked.sent = writes.slice(n); late = 0;
+  // nothing was approved from there: the invoice asks again. And where the box stands it does its work, once
+  await go('#/sales/' + sold); await p.waitForSelector('#approveDlg[open]', { timeout: 15000 }); out.again = await p.locator('#approveDlg[open]').count(); await p.click('#approveDlg [value=cancel]'); await p.waitForTimeout(300); out.cancelled = await p.locator('dialog[open]').count();
+  await go('#/sales'); await confirm(); await approve(); await p.waitForFunction(() => !document.querySelector('dialog[open]')); await p.waitForTimeout(900); out.at = await p.evaluate(() => location.hash);
+""" + TAIL
+
+PIN_SESSION = HEAD + r"""
+  await go('#/pos'); await go('#/suppliers'); await back('pin', '#pinLimitedDlg', '#/pos');
+  await go('#/suppliers'); await p.click('#pinLimitedDlg [value=approve]'); await back('then', '#approveDlg', '#/pos');
+""" + TAIL
+
+SHIFT = HEAD + r"""
+  const say = async (box) => { await p.fill(box + ' [name=why]', 'المندوب لسه في الطريق'); await p.fill(box + ' [name=pin]', pin); };
+  await go('#/shift'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {}); await p.click('#shClose button.btn.big');
+  await p.waitForSelector('#floatWhy[open], #delivWhy[open]', { timeout: 15000 });
+  if (await p.locator('#floatWhy[open]').count()) { await p.fill('#floatWhy [name=why]', 'فكة ناقصة'); await p.click('#floatWhy button[value=ok]'); }
+  await p.waitForSelector('#delivWhy[open]', { timeout: 15000 }); await say('#delivWhy'); await back('close', '#delivWhy', '#/home');
+""" + TAIL
+
+OPEN = HEAD + r"""
+  await go('#/shift'); await p.click('#shOpen button'); await p.waitForSelector('#openWhy[open]', { timeout: 15000 }); await p.fill('#openWhy [name=why]', 'المندوب لسه في الطريق'); await p.fill('#openWhy [name=pin]', pin);
+  await back('open', '#openWhy', '#/home');
+""" + TAIL
+
+
+@needs_browser
+class TestAnApprovalLeavesWithItsScreen(APICase):
+    def setUp(self):
+        super().setUp()
+        people.set_pin(self.db, self.ctx, self.ctx.user_id, PIN)
+        people.add_user(self.db, self.ctx, username="asst", full_name="كريم سامي", password=PW, role_code="assistant")
+        self.ph = people.add_user(self.db, self.ctx, username="hany", full_name="هاني سامي", password=PW, role_code="pharmacist", pin=OWN_PIN)
+        self.item = cat.create_item(self.db, self.ctx, {"name_en": "Zentrovex 20mg 20 tab", "pack_size": 2, "base_unit_name": "شريط", "public_price": 5000}, force=True)
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, self.item, "A", (local_today() + timedelta(days=400)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=self.item, qty_delta=40, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+        CashDrawer(self.db).open(self.ctx, 0)
+
+    def run_it(self, script, who, sold=""):
+        out = run_node(self, script, json.dumps(who), sold, PIN)
+        self.assertEqual(out.pop("errors"), [])
+        return out
+
+    def sell(self, ctx, **more):
+        s = Sales(self.db)
+        sid = s.create(ctx)
+        s.add_line(ctx, sid, self.item, packs=2)
+        if more:
+            s.set_details(ctx, sid, more)
+        s.complete(ctx, sid, paid_cash=10000)
+        return sid
+
+    def test_a_return_of_a_colleagues_invoice(self):
+        sold = self.sell(self.login("hany", PW))
+        out = self.run_it(RETURN, {"username": "asst", "password": PW}, sold)
+        self.assertEqual(out["reading"], {"boxes": 0, "said": None, "sent": []})                          # he only looked: nothing to say
+        self.assertEqual(out["return"], {"boxes": 0, "said": ["warn", NOTE], "sent": []})
+        self.assertEqual(out["checked"], {"boxes": 0, "said": ["warn", NOTE], "sent": []})
+        self.assertEqual((out["again"], out["cancelled"], out["at"]), (1, 0, f"#/sales/{sold}"))
+        self.assertEqual([r["total"] for r in self.db.all("SELECT total FROM sale_returns WHERE sale_id=?", (sold,))], [2500])     # one strip, once
+
+    def test_the_box_of_a_pin_session(self):
+        out = self.run_it(PIN_SESSION, {"user_id": self.ph, "pin": OWN_PIN})
+        self.assertEqual(out, {name: {"boxes": 0, "said": None, "sent": []} for name in ("pin", "then")})
+
+    def test_the_boxes_of_the_shift(self):
+        self.sell(self.ctx, kind="delivery", delivery={"address": "عنوان", "fee": 0})
+        shift = lambda: self.db.one("SELECT status FROM cash_shifts ORDER BY rowid DESC LIMIT 1")["status"]      # noqa: E731
+        out = self.run_it(SHIFT, {"username": "asst", "password": PW})
+        self.assertEqual((out["close"], shift()), ({"boxes": 0, "said": None, "sent": []}, "open"))
+        CashDrawer(self.db).close(accounts.with_approval(self.db, self.login("asst", PW), self.ctx.user_id, PIN), 0, note="المندوب لسه في الطريق", float_ack=True)
+        out = self.run_it(OPEN, {"username": "asst", "password": PW})
+        self.assertEqual((out["open"], shift()), ({"boxes": 0, "said": None, "sent": []}, "closed"))
