@@ -1087,6 +1087,7 @@ function onceKey(method, apiPath, bodyText) {
 }
 onceKey.applies = (method, apiPath, bodyText) => method === "POST" && bodyText !== undefined && ONCE_PATHS.some((re) => re.test(apiPath));
 let navigation = 0;
+const LEAVING = new Set();                      // whileHere
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
   const id = navigation, hash = routeHash();
@@ -1865,6 +1866,7 @@ async function route() {
   const stood = !navigation && !location.hash ? STAND.last(2) : null;
   if (stood) history.replaceState(null, "", stood.hash);
   navigation++;
+  LEAVING.forEach((tell) => tell());           // the reads of the screen before this one are given up here (onThisScreen): who waits for one hears it
   openAtPlace();
   LINK.page = "";
   routeRan();
@@ -13338,8 +13340,8 @@ const saveTyped = (el = document.activeElement) => { if (el?.dataset?.dl || el?.
 // looked as always, but every box he scanned was on no invoice, with no word, and the button did nothing, until the page was loaded again (25/12/2026). What it reads ends here with the screen
 function whileHere(read) {
   let go;
-  const left = new Promise((ok) => { go = () => ok(null); window.addEventListener("hashchange", go, { once: true }); });
-  return Promise.race([read, left]).finally(() => window.removeEventListener("hashchange", go));
+  const left = new Promise((ok) => LEAVING.add(go = () => ok(null)));
+  return Promise.race([read, left]).finally(() => LEAVING.delete(go));
 }
 // He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
 // and nothing said so (25/12/2026). He is told where he stands

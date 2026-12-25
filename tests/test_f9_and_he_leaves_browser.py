@@ -58,8 +58,10 @@ ALIVE = HEAD + r"""
   await gate('drafts', '**/api/sales/drafts', 'GET'); await gate('open', /\/api\/sales\/[0-9a-f-]{12,}$/, 'GET'); await gate('approvers', '**/api/approvers?**', 'GET');
   let refuse = null; await p.route(/\/api\/sales\/[^/]+\/complete$/, async (r) => { if (!refuse) return r.fallback(); const error = refuse; refuse = null; await r.fulfill({ status: 409 - 6 * (error.code === 'approval_required'), json: { error } }); });
   const rows = (n) => p.waitForFunction((k) => document.querySelectorAll('#posCart [data-rm]').length === k, n, { timeout: 5000 }).then(() => true, () => false), f9 = () => p.keyboard.press('F9'), code = async (c) => { await p.keyboard.type(c, { delay: 4 }); await p.keyboard.press('Enter'); };
-  const way = async (name, press) => {
-    await box(); const h = await press(); await go('#/home'); h.go(); await quiet(); const there = await said(), boxes = await p.locator('dialog[open]').count();
+  // away: to another screen; or the sale screen itself, asked for once more in the search of the bar (drawn anew, with no change of its address)
+  const again = async () => { await p.fill('#gsQ', 'شاشة البيع'); await p.click('#gsBox a[href="#/pos"]'); await p.waitForFunction(() => !document.querySelector('#gsQ').value); };
+  const way = async (name, press, away = () => go('#/home')) => {
+    await box(); const h = await press(); await away(); h.go(); await quiet(); const there = await said(), boxes = await p.locator('dialog[open]').count();
     await go('#/pos'); await quiet(); const had = await p.locator('#posCart [data-rm]').count(), was = await on(); await p.focus('#posQ'); await code('6220000000068'); const one = await rows(had + 1);
     await p.evaluate(() => document.activeElement?.blur()); await code('6220000000013'); const two = await rows(had + 2); await quiet();
     await p.focus('#posQ'); await f9(); const sells = await p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was, { timeout: 5000 }).then(() => true, () => false); await quiet();
@@ -67,6 +69,7 @@ ALIVE = HEAD + r"""
     if (!sells) { await p.reload(); await p.waitForSelector('#posQ'); await quiet(); }
   };
   await way('sold', async () => { const h = hold('drafts'); await f9(); await h.came; return h; });
+  await way('again', async () => { const h = hold('drafts'); await f9(); await h.came; return h; }, again);
   await way('quantity', async () => { await p.fill('#posCart [data-qty]', '2'); const h = hold('open'); await f9(); await h.came; return h; });
   await way('refused', async () => { refuse = { code: 'stale_version', message: 'الفاتورة اتغيرت' }; const h = hold('open'); await f9(); await h.came; return h; });
   await way('approval', async () => { refuse = { code: 'approval_required', message: 'يحتاج إلى موافقة', details: { permission: 'sales.totals', label: 'إجمالي', challenge: 'c' } }; const h = hold('approvers'); await f9(); await h.came; return h; });
@@ -88,12 +91,12 @@ class TestF9AndHeLeaves(APICase):
     def test_the_sale_screen_works_when_he_is_back(self):
         out = run_node(self, ALIVE, "owner", OWNER_PW)
         self.assertEqual(out["errors"], [])
-        for way, had in (("sold", 0), ("quantity", 1), ("refused", 1), ("approval", 1)):
+        for way, had in (("sold", 0), ("again", 0), ("quantity", 1), ("refused", 1), ("approval", 1)):
             with self.subTest(way):
                 self.assertEqual((out[way]["had"], out[way]["works"], out[way]["boxes"]), (had, [True] * 3, 0), "a box, a box with the cursor nowhere, and the sale; and no box of the program over the other screen")
         self.assertRegex(out["sold"]["there"], "^✓ (تم|اتحفظ) البيع — فاتورة")
         self.assertEqual((out["quantity"]["there"], out["refused"]["there"], out["approval"]["there"]), (TOLD, "الفاتورة اتغيرت", "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني"))
-        self.assertEqual([r["n"] for r in self.db.all("SELECT count(*) n FROM sales s JOIN sale_lines l ON l.sale_id=s.id WHERE s.status='completed' GROUP BY s.id ORDER BY s.completed_at")], [1, 2, 3, 3, 3])
+        self.assertEqual([r["n"] for r in self.db.all("SELECT count(*) n FROM sales s JOIN sale_lines l ON l.sale_id=s.id WHERE s.status='completed' GROUP BY s.id ORDER BY s.completed_at")], [1, 2, 1, 2, 3, 3, 3])
 
     def test_it_is_sold_or_he_is_told(self):
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
