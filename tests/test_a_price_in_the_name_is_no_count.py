@@ -43,10 +43,12 @@ class TestALineFindsItsCard(Cards):
     def test_two_cards_that_carry_their_prices(self):
         """One item that the old program had twice for its two prices: the line's own price first, by itself; at a third one a person says."""
         old = self.card("زانبين 5 مجم 20 قرص 610ج")
-        with self.assertRaises(Conflict):                                                          # a second card of it is refused now: its price is corrected on the first
-            self.card("زانبين 5 مجم 20 قرص 640ج")
-        new = self.card("زانبين 5 مجم 20 قرص 640ج", twin="2")
+        with self.assertRaises(Conflict):                                                          # a new card of it is a near one: a person is asked
+            cat.create_item(self.db, self.ctx, {"name_ar": "زانبين 5 مجم 20 قرص 640ج", "public_price": 1000})
+        new = self.card("زانبين 5 مجم 20 قرص 640ج")                                                 # and he may have it: «400ج» and «800ج» of a milk are grams
         self.assertEqual([self.match("زانبين 5مجم 20 قرص " + p) for p in ("610ج", "640ج")], [(old, "auto"), (new, "auto")])
+        near = lambda name, but=None: {d["item_id"] for d in cat.find_duplicates(self.db, self.ctx, name, exclude_id=but)}      # noqa: E731
+        self.assertEqual([near("زانبين 5 مجم 20 قرص 610ج"), near("زانبين 5 مجم 20 قرص 610ج", old), near("زانبين 5 مجم 20 قرص", old)], [{old, new}, {new}, {new}])
         self.assertEqual(self.match("زانبين 5مجم 20 قرص 660ج")[1], "suggested")
         self.assertEqual(self.match("زانبين 5مجم 20 قرص")[1], "suggested")
 
