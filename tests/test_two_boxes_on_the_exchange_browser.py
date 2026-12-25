@@ -18,7 +18,7 @@ SOLD, ONE, TWO, OWN = "6220000000013", "6220000000037", "6220000000044", "70044"
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
-  const [base, user, pw, SOLD, ONE, TWO, OWN] = process.argv.slice(1);
+  const [base, user, pw, SOLD, ONE, TWO, OWN, LABEL] = process.argv.slice(1);
 """ + LOGIN + r"""
   await p.setViewportSize({ width: 1366, height: 768 });
   await p.evaluate(async () => { const { organization, user } = await (await fetch('/api/me')).json(); localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); });
@@ -27,7 +27,7 @@ const { chromium } = require('playwright');
   const cdp = await p.context().newCDPSession(p); let clock = 0;
   const press = async (key, gap) => {
     clock = Math.max(clock, gap ? 0 : Date.now() / 1000) + (gap || 0) / 1000;
-    const e = key === 'Enter' ? { key, code: key, windowsVirtualKeyCode: 13, text: '\r' } : { key, code: 'Digit' + key, windowsVirtualKeyCode: key.charCodeAt(0), text: key };
+    const e = key === 'Enter' ? { key, code: key, windowsVirtualKeyCode: 13, text: '\r' } : { key, code: (/\d/.test(key) ? 'Digit' : 'Key') + key.toUpperCase(), windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), text: key };
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', timestamp: clock, ...e });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', timestamp: clock + 0.001, ...e, text: undefined });
   };
@@ -60,7 +60,7 @@ const { chromium } = require('playwright');
   await hold('line'); await send([...ONE, 'Enter']); await held(); await p.keyboard.type('corv', { delay: 60 }); await free(); await many(1); await wait(150); out.typed = [await rows(), await box()]; await empty();
   // the answer of the first box comes after this many keys of the second one's code
   out.cut = [];
-  for (const [step, code, cut] of [['line', OWN, 1], ['line', OWN, 2], ['line', OWN, 5], ['line', OWN, 6], ['line', TWO, 1], ['line', TWO, 9], ['line', TWO, 14], ['search', OWN, 1], ['search', TWO, 9], ['search', TWO, 14]]) {
+  for (const [step, code, cut] of [['line', OWN, 1], ['line', OWN, 2], ['line', OWN, 5], ['line', OWN, 6], ['line', TWO, 1], ['line', TWO, 9], ['line', TWO, 14], ['search', OWN, 1], ['search', TWO, 9], ['search', TWO, 14], ['line', LABEL, 3], ['search', LABEL, 12]]) {
     await p.focus('#exAdd [name=q]'); await hold(step, cut); await send([...ONE, 'Enter']); await held(); await send([...code, 'Enter'], 200);
     await many(2); await wait(150); out.cut.push([step, code, cut, await rows(), await box()]); await empty();
   }
@@ -69,6 +69,8 @@ const { chromium } = require('playwright');
   await p.fill('#exWhy', 'غيّر الصنف'); await p.focus('#exWhy'); await send([...TWO, 'Enter']); await many(1); await wait(150); out.why = [await rows(), await p.inputValue('#exWhy')]; await empty();
   // a code of no item: he is told, the code is in sight, and the next box is right
   await send([...'6229999999999', 'Enter']); await wait(400); out.none = [await rows(), await box(), await said()]; await send([...ONE, 'Enter'], 300); await many(1); await wait(150); out.after = [await rows(), await box()]; await empty();
+  // a name he was typing, and then a box: the box alone is asked for
+  await p.keyboard.type('alph', { delay: 60 }); await send([...TWO, 'Enter']); await many(1); await wait(150); out.over = [await rows(), await box()]; await empty();
   // the box that finds the invoice reads its own scan
   await p.focus('#exF [name=q]'); await p.fill('#exF [name=q]', ''); await send([...SOLD, 'Enter']); await wait(400); out.find = [await rows(), await p.inputValue('#exF [name=q]')];
   await p.click('[data-xs]'); await p.waitForFunction(() => document.querySelector('#exWhy')?.value === ''); await wait(200); await p.fill('#exSale [data-xr]', '1'); await p.fill('#exWhy', 'غيّر الصنف'); await p.focus('#exAdd [name=q]');
@@ -84,23 +86,25 @@ const { chromium } = require('playwright');
 class TwoBoxesOnTheExchange(APICase):
     def test_each_box_is_on_the_exchange_by_its_own_code(self):
         for name, code, own in (("Zentrovex 20mg 20 tab", SOLD, None), ("Alphazeta 10mg 20 tab", ONE, None), ("Corvanol 5mg 30 tab", TWO, OWN),
-                                ("Wrongadol 1g 10 tab", None, "0044"), ("Wrongalin 2g 10 tab", None, "044")):
+                                ("Wrongadol 1g 10 tab", None, "0044"), ("Wrongalin 2g 10 tab", None, "044"), ("Labelodin 5mg 10 tab", None, None)):
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 5000, **({"code": own} if own else {})}, barcodes=[code] if code else [], force=True)
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=100, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+            label = item[-12:]                       # an item with no barcode and no code: what the bars of the shop's own label hold, letters and figures
         CashDrawer(self.db).open(self.ctx, 0)
-        out = run_node(self, SCRIPT, "owner", OWNER_PW, SOLD, ONE, TWO, OWN)
+        out = run_node(self, SCRIPT, "owner", OWNER_PW, SOLD, ONE, TWO, OWN, label)
         self.assertEqual(out["first"], ["ALPHAZETA", "CORVANOL"])
         self.assertEqual(out["typed"], [["ALPHAZETA"], "corv"])
         for step, code, cut, rows, box in out["cut"]:
             with self.subTest(step, code=code, cut=cut):
-                self.assertEqual((rows, box), (["ALPHAZETA", "CORVANOL"], ""))
+                self.assertEqual((rows, box), (["ALPHAZETA", "LABELODIN" if code == label else "CORVANOL"], ""))
         self.assertEqual(out["opened"], 1)
         self.assertEqual(out["why"], [["CORVANOL"], "غيّر الصنف"])
         self.assertEqual(out["none"][:2], [[], "6229999999999"])
         self.assertIn("الصنف غير موجود", out["none"][2])
         self.assertEqual(out["after"], [["ALPHAZETA"], ""])
+        self.assertEqual(out["over"], [["CORVANOL"], ""])
         self.assertEqual(out["find"][1], SOLD)
         sold = self.db.all("SELECT i.name_en n, l.qty_base q, s.status FROM sales s JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id WHERE s.id=?", (out["done"],))
         self.assertEqual([(r["n"].split()[0], r["q"], r["status"]) for r in sold], [("Corvanol", 1, "completed")])
