@@ -4,6 +4,7 @@ if nobody had said anything, or said that the item is not there. The card he sai
 import unittest
 
 from app.catalog import matching, service as cat
+from app.catalog.normalize import parse_name
 from app.procurement import supplier_lists as sl
 from app.purchasing.service import Purchasing
 from tests.fixtures.make_invoices import excel_invoice
@@ -55,6 +56,12 @@ class TestTheOffer(Said):
             self.assertEqual((m.item_id, m.status, [c.item_id for c in m.candidates]), (first, "suggested", [first, second]), price)
         self.assertEqual(self.match("زانكور 20 قرص -100ج").method, "fuzzy")                                            # far from both: another box, and nothing is said of it
         self.assertEqual(self.match("زانكور 20 قرص -20ج").method, "fuzzy")
+
+    def test_the_bound_is_counted_in_piasters(self):
+        """15.30 is one and a half times 10.20 to the piaster; asked of numbers with a point in them, it was more."""
+        self.say(self.card("Zanpin 5 mg 20 tab"), "KORLIX 20 TAB 10.20 LE")
+        self.assertEqual([self.match(f"KORLIX 20 TAB {price} LE").status for price in ("15.30", "15.31", "6.80", "6.79")], ["suggested", "unmatched"] * 2)
+        self.assertEqual([parse_name(f"KORLIX 20 TAB {price} LE").around_price()[2] for price in ("15.30", "640", "6.8")], [1530, 64000, 680])
 
     def test_whose_word_it_is(self):
         item, other = self.card("Zanpin 5 mg 20 tab"), cat.create_supplier(self.db, self.ctx, name="Synthetic Supplier Two")

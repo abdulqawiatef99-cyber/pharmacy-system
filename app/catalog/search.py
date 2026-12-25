@@ -417,8 +417,9 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
 
 # Which reading of the names (`normalize_text`, `parse_name`) the kept keys are of, for each pharmacy in org_settings. Raise it with every change that reads
 # a name otherwise: they are read again once, at the next start. 1 was release 43, the points alone; it wrote «names_read_with_their_point». 2: the thousands
-# and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»; 5: «40-12.5 مجم», «24 قرص #2شريط», «30قراص», «#وحدة», «ثلاجة», «1 ج»
-READING, READING_KEY = 5, "names_reading"
+# and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»; 5: no name reads otherwise, and what was tied by itself
+# before `matching.still_linked` is asked by its rules, once; 6: «40-12.5 مجم», «24 قرص #2شريط», «30قراص», «#وحدة», «ثلاجة», «1 ج»
+READING, READING_KEY = 6, "names_reading"
 _READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s*e|egp|ق(?!\w)|م(?!\w)|ملل|مل[يى]|مكجم|ميكروجم)|جيل|امبول[ةه]"
                              r"|[0-9٠-٩]\s*[-\u2013÷]\s*[0-9٠-٩]|شر+ا?يط|strip|قرا[صس]|[تث]لاج|يرتجع|وحد", re.I)            # what a name must hold for a new reading to touch it
 
