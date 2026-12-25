@@ -15,9 +15,9 @@ class TestHowItIsRead(unittest.TestCase):
                 ("Zanpin 5 mg 20 tab 640ج", "640", 20, None, "zanpin"), ("زانبين 5مجم 20قرص-640ج", "640", 20, None, "زانبين"), ("زانبين 5 مجم 20 قرص 45.5 ج", "45.5", 20, None, "زانبين"),
                 ("زانبين 5 مجم 20 قرص ٦٤٠ج", "640", 20, None, "زانبين"), ("زانبين 5 مجم 20 قرص 1,250 ج.م", "1250", 20, None, "زانبين"), ("زانبين 5 مجم 20 قرص 60 جنيه", "60", 20, None, "زانبين"),
                 ("ZANPIN 5MG 20TAB 45.5 L.E", "45.5", 20, None, "zanpin"), ("ZANPIN 5MG 20 TAB 45LE", "45", 20, None, "zanpin"), ("ZANPIN 5MG 20 TAB 45 EGP", "45", 20, None, "zanpin"),
-                ("زانبين 5 مجم 20 قرص -640ج لا يرتجع", "640", 20, None, "زانبين لا يرتجع"), ("زانفوس كريم 30 جم 85ج", "85", None, "30g", "زانفوس"), ("زانفوس كريم -85ج", "85", None, None, "زانفوس"),
+                ("زانبين 5 مجم 20 قرص -640ج لا يرتجع", "640", 20, None, "زانبين لا يرتجع"), ("زانفوس كريم 30 جم 85ج", "85", None, "30g", "زانفوس"), ("زانفوس كريم -85ج", "85", None, None, "زانفوس"), ("زانفوس كريم - ٨٥ ج", "85", None, None, "زانفوس"),
                 # as before: grams or pounds, nobody can tell; a letter that ends or begins a word is no pound
-                ("زانفوس كريم 30ج", None, 30, None, "زانفوس"), ("زانكلاف 1ج 14 قرص", None, 14, None, "1 ج زانكلاف"), ("Zanle 20 tab", None, 20, None, "zanle"), ("Zan 20 lexa tab", None, 20, None, "lexa zan"),
+                ("زانفوس كريم 30ج", None, 30, None, "زانفوس"), ("زان-فوس كريم 30ج", None, 30, None, "زان فوس"), ("زانكلاف 1ج 14 قرص", None, 14, None, "1 ج زانكلاف"), ("Zanle 20 tab", None, 20, None, "zanle"), ("Zan 20 lexa tab", None, 20, None, "lexa zan"),
                 ("زانبين 5 مجم 20 قرص", None, 20, None, "زانبين"), ("زانبين 20 جديد", None, None, None, "20 زانبين")):
             p = parse_name(text)
             self.assertEqual((p.price, p.pack_count, p.content, p.core), (price, pack, content, core), text)

@@ -212,6 +212,7 @@ _P_SR = re.compile(r"(?<![a-z])([sxemc]) r(?![a-z])")
 _P_FC = re.compile(r"(?<![a-z])f c(?![a-z])")
 # «Zanpin 5 mg 20 tab 640ج», «... -640 ج», «... 45.5 L.E»: the price, which many a supplier writes inside the name. Under 5 it may be a gram («1ج»)
 _P_PRICE = re.compile(r"(?<= )([5-9]|\d{2,6})(\.\d+)? (?:ج(?: م)?|جنيه|le|l e|egp)(?= )")
+_DASH_PRICE = re.compile(r"[-\u2013]\s*[\d.,٫٬]+\s*(?:ج|l\.?\s*e|egp)", re.I)
 
 
 def parse_name(raw: str) -> ParsedName:
@@ -248,7 +249,7 @@ def parse_name(raw: str) -> ParsedName:
         else:
             strengths.append(value)
     work = _STRENGTH_RE.sub(" ", work)
-    if paid and form in _CONTENT_FORMS and not contents and "-" not in raw:
+    if paid and form in _CONTENT_FORMS and not contents and not _DASH_PRICE.search(raw):
         work, paid = f"{work} {paid[1]} ", None          # «... cream 30ج» may be thirty grams: it stays a number that nobody explains, and is asked about
 
     pack = None
