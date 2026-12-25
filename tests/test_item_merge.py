@@ -10,6 +10,7 @@ from unittest import mock
 from app.catalog import matching, merge_items as mg, repack, service as cat
 from app.catalog.card import card
 from app.catalog.search import search
+from app.core import people
 from app.core.clock import local_today
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.db import new_id
@@ -767,6 +768,10 @@ class TestTheScreen(Two):
             self.assertEqual(self.c.post(f"/api/items/{self.kept}/merge", json=body, headers=H).status_code, code, body)
         for way in ("undo", "bring"):
             self.assertEqual(self.c.post(f"/api/item-merges/x/{way}", json={}, headers=H).status_code, 404)
+        people.add_user(self.db, self.ctx, username="asst", full_name="كريم سامي", password="Assist-Pass-2026", role_code="assistant")
+        self.http_login("asst", "Assist-Pass-2026")
+        for body in ([], "x", {"gone": self.gone, "units": 9}):                      # who may not is told so before a word of what he sent is read
+            self.assertEqual(self.c.post(f"/api/items/{self.kept}/merge", json=body, headers=H).status_code, 403, body)
 
 
 if __name__ == "__main__":

@@ -1787,6 +1787,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """Two cards of one item: GET names the likely ones, or puts two beside each other (?with=); POST makes them one, .../undo takes it back."""
         from ..catalog import merge_items
         ctx = await run_in_threadpool(ctx_of, req)
+        merge_items.allowed(ctx)                           # before a word of what he sent is read
         if run := req.path_params.get("run"):
             return J(await run_in_threadpool(merge_items.bring if req.url.path.endswith("/bring") else merge_items.undo, db, ctx, run))
         if req.method == "GET":

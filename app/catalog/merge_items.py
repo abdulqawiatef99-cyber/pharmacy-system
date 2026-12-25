@@ -29,6 +29,11 @@ POINTERS = (("item_barcodes", ("barcode",)), ("supplier_item_codes", ("supplier_
             ("supplier_list_lines", ("id",)), ("customer_refills", ("id",)))
 
 
+def allowed(ctx: Context) -> None:
+    for right in RIGHTS:
+        ctx.require(right)
+
+
 def on(db: Database, org_id: str) -> bool:
     row = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org_id, KEY))
     return bool(row) and row["value"] == "1"
@@ -194,8 +199,7 @@ def _mind(kept, gone, bought: dict) -> list[str]:
 
 def likely(db: Database, ctx: Context, item_id) -> dict:
     """The cards that look like this one: the same name in either writing, and nothing in it that says another box."""
-    for right in RIGHTS:
-        ctx.require(right)
+    allowed(ctx)
     it, best = _item(db, ctx, item_id), {}
     for n in (it["name_en"], it["name_ar"]):
         for c in matching.fuzzy_candidates(db, ctx.org_id, n, limit=6) if n else ():
@@ -207,8 +211,7 @@ def likely(db: Database, ctx: Context, item_id) -> dict:
 
 def look(db: Database, ctx: Context, kept_id, gone_id) -> dict:
     """The two cards beside each other, what would move, and what stops it. Changes nothing."""
-    for right in RIGHTS:
-        ctx.require(right)
+    allowed(ctx)
     if not on(db, ctx.org_id):
         raise Conflict("دمج الأصناف مقفول. صاحب الصيدلية بيفتحه من الإعدادات", code="merge_off")
     kept, gone = _item(db, ctx, kept_id), _item(db, ctx, gone_id)
@@ -356,8 +359,7 @@ def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str)
 def undo(db: Database, ctx: Context, run) -> dict:
     """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed, and what was bought since stays on its shelf: the
     units of a lot leave it in the order they came. The switch does not hold it back: a merge that was done can always be undone."""
-    for right in RIGHTS:
-        ctx.require(right)
+    allowed(ctx)
     from ..inventory import service as inv
     with db.transaction():
         m = _live(db, ctx, run)
@@ -393,8 +395,7 @@ def undo(db: Database, ctx: Context, run) -> dict:
 
 def bring(db: Database, ctx: Context, run) -> dict:
     """An old sale returned after the merge puts its units on the card it was made on. This brings them to the card that stayed."""
-    for right in RIGHTS:
-        ctx.require(right)
+    allowed(ctx)
     with db.transaction():
         m = _live(db, ctx, run)
         kept, gone, moved = _item(db, ctx, m["kept_id"]), _item(db, ctx, m["gone_id"]), json.loads(m["moved"])

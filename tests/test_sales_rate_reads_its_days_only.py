@@ -1,10 +1,11 @@
 """The daily rate of an item reads the days it asks for, not all the item's years (23/12/2026): after three years an open purchase
 invoice of 100 lines read 124,000 movements again at every change, 0.28 s on a quick machine, a second and a half on the counter's."""
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 
 from app.catalog import service as catalog
+from app.core.clock import local_today, pharmacy_tz
 from app.db import new_id
 from app.inventory import service as inventory
 from app.inventory.counting import Counting
@@ -15,11 +16,13 @@ from tests.test_perf_queries import QueryRecorder
 
 class TestSalesRateReadsItsDaysOnly(APICase):
     def moves(self, items, rows):
+        """Each row at noon of its own day by the pharmacy's clock: «91 days ago» of the universal one, summer time then, was the 90th day here from 23:00 to 24:00."""
+        noon = lambda days: datetime.combine(local_today() - timedelta(days=days), time(12), tzinfo=pharmacy_tz()).astimezone(timezone.utc)      # noqa: E731
         with self.db.transaction():
             for item, lot, days, qty, kind in rows:
                 self.db.execute("INSERT INTO stock_movements (id, org_id, branch_id, item_id, batch_id, qty_delta, movement_type, created_at)"
                                 " VALUES (?,?,?,?,?,?,?,?)", (new_id(), self.ctx.org_id, self.ctx.branch_id, items[item], lot, qty, kind,
-                                (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")))
+                                noon(days).strftime("%Y-%m-%dT%H:%M:%S.000Z")))
 
     def setUp(self):
         super().setUp()
