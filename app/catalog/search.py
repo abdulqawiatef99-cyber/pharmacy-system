@@ -412,7 +412,8 @@ _READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s
 def _read_again(db: Database) -> None:
     """«.5 mg» was kept as 5 and «1,000 mg» as 1 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
     suppliers' lists that hold such a number are read again, once in each pharmacy, and only what reads otherwise is written: its keys,
-    never a name. A line of a list that the program had linked by itself is looked at again; what a person linked stays."""
+    never a name. A line of a list that the program had linked by itself, and that reads otherwise or that today's rules deny, is looked at again; what a person said stays."""
+    from . import matching
     from .service import read_from_names
     for org in [r["id"] for r in db.all("SELECT id FROM organizations")]:
         done = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org, READING_KEY))
@@ -439,6 +440,14 @@ def _read_again(db: Database) -> None:
                 if normalize_text(l["raw_name"]) == l["name_norm"]:
                     continue
                 db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, lid))
+                db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (org, lid))
+        # what an earlier release linked by itself in a list that is still compared, asked by the rules of today: these alone are looked at again
+        doubted = [r["id"] for r in db.all("SELECT x.id, x.raw_name, x.item_id, x.match_method, l.supplier_id FROM supplier_list_lines x JOIN supplier_lists l ON l.id=x.list_id"
+                                           " WHERE x.org_id=? AND l.org_id=x.org_id AND l.status='current' AND x.match_status='auto'", (org,))
+                   if not matching.still_linked(db, org, raw_name=r["raw_name"], item_id=r["item_id"], method=r["match_method"], supplier_id=r["supplier_id"])]
+        with db.transaction():
+            for lid in doubted:
                 db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
                            " AND match_status='auto'", (org, lid))
             db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT (org_id, key) DO UPDATE SET value=excluded.value", (org, READING_KEY, str(READING)))

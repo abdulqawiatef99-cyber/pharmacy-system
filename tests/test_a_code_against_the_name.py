@@ -3,6 +3,9 @@
 import unittest
 
 from app.catalog import matching, service as cat
+from app.catalog.normalize import normalize_text
+from app.catalog.search import READING_KEY, backfill_search_keys
+from app.db import new_id
 from app.procurement import supplier_lists
 from app.purchasing.service import Purchasing
 from tests.fixtures.make_invoices import excel_invoice
@@ -86,6 +89,150 @@ class TestWhatDeniesACard(Lines):
         men, women = self.card("Zanmega man 30 cap"), self.card("Zanmega woman 30 cap", BARCODE)
         m = self.match("ZANMEGA MAN 30CAP", raw_barcode=BARCODE)
         self.assertEqual((m.item_id, m.status, m.candidates[1].item_id), (men, "suggested", women))
+
+
+class TestTheLetters(Lines):
+    """A box that is new to the pharmacy has no card of its own that could deny the one its barcode names: the letters have to."""
+
+    def test_another_brand_is_asked_about(self):
+        for n, (card, raw) in enumerate((("Zanivetel 1000 mg drops 60 ml", "TUVEVE 1000MG DROPS 60ML"), ("زانكسوزيم 20 كبسولة", "زانكويست 20 كبسولة"), ("زيت لوز زان 60 مل", "زيت جرجير زان 60 مل"),
+                                         ("زان سيلوفين 30 قرص", "ZAN KORVADEX 30 TAB"), ("زانكور 5 مجم 30 قرص", "زانكور 5 مجم بلاس 30 قرص"), ("Zanlac 60 cap", "ZANLAC ADVANCE 60 CAP"))):
+            code = f"62210250123{n:02}"
+            item = self.card(card, code)
+            cat.set_supplier_code(self.db, self.ctx, self.sup, f"C{n}", item)
+            for more, method in (({"raw_barcode": code}, "barcode"), ({"raw_code": f"C{n}"}, "supplier_code")):
+                m = self.match(raw, **more)
+                self.assertEqual((m.item_id, m.status, m.warnings), (item, "suggested", [f"{method}_name_conflict"]), raw)
+
+    def test_its_own_name_written_otherwise_is_linked(self):
+        for n, (card, *lines) in enumerate((("زان فريش 10 مل قطرة", "زانفريش قطرة 10مل", "قطرة زان فريش 10 مللي"), ("زانبريل 20 مجم 30 قرص", "زانبيرل 20مجم 30قرص", "زانبريل 20 مجم 30 قرص الشركة العربية", "ZANBRIL 20 MG 30 TAB"),
+                                            ("اي زانموكس 500 مجم 16 كبسولة", "E-ZANMOX 500MG 16CAP"), ("زانكور بلس 30 قرص", "زانكور بلاس 30 قرص", "ZANKOR PLUS 30TAB"), ("Zerozan 50 mg 28 cap", "ZEROZEN 50MG 28CAP"),
+                                            ("زانسيبرو 500 مجم 10 قرص", "ZANCIPRO 500MG 10TAB"))):
+            code = f"62210250124{n:02}"
+            item = self.card(card, code)
+            for raw in lines:
+                m = self.match(raw, raw_barcode=code)
+                self.assertEqual((m.item_id, m.status, m.method), (item, "auto", "barcode"), raw)
+
+    def test_what_a_person_said_of_the_card_counts_as_its_name(self):
+        """A supplier's odd name for the item, a little otherwise than last time: asked once, by a barcode as by his code."""
+        item = self.card("Zanpin 5 mg 20 tab", BARCODE)
+        self.assertEqual(self.match("KORLIX FIVE 20S", raw_barcode=BARCODE).status, "suggested")
+        cat.add_alias(self.db, self.ctx, item, "KORLIX FIVE 20S", supplier_id=self.sup, source="learned")
+        self.assertEqual((self.match("KORLIX FIVE 20 TAB", raw_barcode=BARCODE).item_id, self.match("KORLIX FIVE 20 TAB", raw_barcode=BARCODE).status), (item, "auto"))
+        other = cat.create_supplier(self.db, self.ctx, name="Synthetic Supplier Two")
+        self.assertEqual(matching.match_line(self.db, self.ctx.org_id, raw_name="KORLIX FIVE 20 TAB", raw_barcode=BARCODE, supplier_id=other).status, "suggested")     # his name, not another's
+
+
+class TestATabletAndACapsule(Lines):
+    def test_the_shape_on_the_paper_is_first_and_the_code_of_its_twin_is_asked_about(self):
+        tab, cap = self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanpin 5 mg 20 cap", "6221025012352")
+        for raw, own, twin, code in (("ZANPIN 5MG 20CAP", cap, tab, BARCODE), ("ZANPIN 5MG 20TAB", tab, cap, "6221025012352")):
+            m = self.match(raw)
+            self.assertEqual((m.item_id, m.status, m.warnings), (own, "suggested", ["ambiguous"]), raw)                  # by the name alone: the shape he wrote is first
+            m = self.match(raw, raw_barcode="6221025012352" if code == BARCODE else BARCODE)
+            self.assertEqual((m.item_id, m.status, m.method), (own, "auto", "barcode"), raw)                             # its own code and its own shape: nothing to ask
+            m = self.match(raw, raw_barcode=code)
+            self.assertEqual((m.item_id, m.status, [c.item_id for c in m.candidates]), (own, "suggested", [own, twin]), raw)
+            cat.add_alias(self.db, self.ctx, own, raw, supplier_id=self.sup)
+            self.assertEqual([(m.item_id, m.status) for m in (self.match(raw, raw_barcode=code), self.match(raw))], [(own, "auto")] * 2, raw)      # what a person said, and not the twin's code
+
+    def test_with_no_twin_the_one_word_stands_for_the_other(self):
+        tab = self.card("Zanpin 5 mg 20 tab", BARCODE)
+        self.assertEqual([(m.item_id, m.status) for m in (self.match("ZANPIN 5MG 20CAP", raw_barcode=BARCODE), self.match("ZANPIN 5MG 20CAP"))], [(tab, "auto")] * 2)
+
+
+class TestTheNumbers(Lines):
+    def test_a_number_that_no_word_explains_is_compared(self):
+        """«كريم 15 ج» was read as a count and «شراب 100 م» as milligrams, and the size on the card was never asked."""
+        for n, (card, wrong, right) in enumerate((("زانفوس كريم 60 جم", ("زانفوس كريم 15 ج", "زانفوس كريم 15"), ("زانفوس كريم 60 ج", "زانفوس كريم 60", "زانفوس كريم")),
+                                                  ("زانلزو شراب 60 مل", ("زانلزو شراب 100 م", "زانلزو شراب 100"), ("زانلزو شراب 60 م", "زانلزو شراب")), ("Zanpin 5 mg 20 tab", ("ZANPIN 10", "ZANPIN 48"), ("ZANPIN 5", "ZANPIN 5 20", "ZANPIN 20")),
+                                                  ("زانكوتك 300 مجم 20 كبسولة", ("زانكوتك 600 20 كبسولة",), ("زانكوتك 300مجم 2شريط", "زانكوتك 2 شريط")), ("بانزان 5% كريم 20 جم", ("بانزان كريم 50",), ("بانزان 5 كريم",)),
+                                                  ("زانسوفت كريم", (), ("زانسوفت كريم 15",)), ("Zanmox 1 gm 14 tab", ("ZANMOX 500 14 TAB",), ("ZANMOX 1000 14 TAB",)), ("Zanrel 5 mg tab", ("ZANREL 10",), ("ZANREL 20 TAB",)),
+                                                  ("زانلاك بودرة 800 جم", ("زانلاك بودرة 400ج",), ("زانلاك بودرة 800ج", "زانلاك بودرة -395 ج", "زانلاك بودرة 800 جم 395ج")), ("زانميلك 1 لبن 400 جم", ("زانميلك 1 لبن 800ج",), ("زانميلك 1 لبن 400ج",)),
+                                                  ("زانادول 500 مجم 24 قرص", (), ("زانادول 45ج",)), ("زانيول 500 مجم", ("زانيول 45",), ("زانيول 45ج",)))):
+            code = f"62210250125{n:02}"
+            item = self.card(card, code)
+            for raws, status in ((wrong, "suggested"), (right, "auto")):
+                for raw in raws:
+                    self.assertEqual((self.match(raw, raw_barcode=code).item_id, self.match(raw, raw_barcode=code).status), (item, status), raw)
+
+    def test_one_amount_in_two_units_is_one_strength(self):
+        for n, (card, raw, other) in enumerate((("Zanpin 5 mg 20 tab", "ZANPIN 5000 MCG 20 TAB", "ZANPIN 500 MCG 20 TAB"), ("Zanmet 1000 mg 20 tab", "ZANMET 1 G 20 TAB", "ZANMET 2 G 20 TAB"), ("Zanrox 0.05 mg 30 tab", "ZANROX 50MCG 30TAB", "ZANROX 5 MCG 30 TAB"),
+                                                ("Zanfort 0.5/1 mg 30 tab", "ZANFORT 500/1000 MCG 30 TAB", "ZANFORT 500/100 MCG 30 TAB"))):
+            code = f"62210250126{n:02}"
+            item = self.card(card, code)
+            self.assertEqual([(m.item_id, m.status) for m in (self.match(raw), self.match(raw, raw_barcode=code))], [(item, "auto")] * 2, raw)
+            self.assertEqual(self.match(other, raw_barcode=code).status, "suggested", other)
+
+
+class TestAPointThatMayBeAHalf(Lines):
+    def test_a_code_does_not_decide_it_either(self):
+        """«Zanopril.5mg» may be five or a half. By its name alone it was asked about, and with the barcode of five it was five with no question."""
+        five = self.card("Zanopril 5 mg 20 tab", BARCODE)
+        cat.set_supplier_code(self.db, self.ctx, self.sup, "77", five)
+        for more in ({"raw_barcode": BARCODE}, {"raw_code": "77"}):
+            self.assertEqual([(m.item_id, m.status) for m in (self.match("Zanopril.5mg", **more), self.match("Zanopril.5 mg 20 tab", **more))], [(five, "suggested")] * 2, more)
+            self.assertEqual([self.match(raw, **more).status for raw in ("Zanopril 5mg", "Zanopril 5 mg 20 tab.", "Zanopril tab.5 mg")], ["auto"] * 3, more)                             # the point of a word cut short is no doubt
+        cat.add_alias(self.db, self.ctx, five, "Zanopril.5mg", supplier_id=self.sup)
+        self.assertEqual((self.match("Zanopril.5mg", raw_barcode=BARCODE).item_id, self.match("Zanopril.5mg", raw_barcode=BARCODE).status), (five, "auto"))
+        same = self.card("Zanotril.5mg", "6221025012369")                                                          # a card written the same way is its own
+        self.assertEqual((self.match("Zanotril.5mg", raw_barcode="6221025012369").item_id, self.match("Zanotril.5mg", raw_barcode="6221025012369").status), (same, "auto"))
+
+
+class TestWhatWasLinkedBefore(Lines):
+    """A list that was matched by the release before: a line that the program itself linked against today's rules is asked about once more, and nothing else moves."""
+
+    def kept(self, status, *lines):
+        with self.db.transaction():
+            lst = new_id()
+            self.db.execute("INSERT INTO supplier_lists (id, org_id, supplier_id, list_date, file_sha256, status) VALUES (?,?,?,'2026-12-20',?,?)", (lst, self.ctx.org_id, self.sup, lst, status))
+            for n, (raw, state, method, item) in enumerate(lines):
+                self.db.execute("INSERT INTO supplier_list_lines (id, org_id, list_id, line_no, raw_name, name_norm, match_status, match_method, match_score, item_id) VALUES (?,?,?,?,?,?,?,?,1.0,?)",
+                                (new_id(), self.ctx.org_id, lst, n, raw, normalize_text(raw), state, method, item))
+        return lst
+
+    def states(self, lst):
+        return [(r["match_status"], r["item_id"]) for r in self.db.all("SELECT match_status, item_id FROM supplier_list_lines WHERE list_id=? ORDER BY line_no", (lst,))]
+
+    def start(self):
+        with self.db.transaction():
+            self.db.execute("DELETE FROM org_settings WHERE key=?", (READING_KEY,))                                # the release before wrote no such number
+        matching.forget(self.ctx.org_id)
+        backfill_search_keys(self.db)
+
+    def test_what_today_s_rules_deny_is_asked_again(self):
+        cream, five, drops = self.card("Zanfuc 2% cream 15 gm"), self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanivetel 1000 mg drops 60 ml")
+        wrong = [("ZANFUC 2% OINT 15 GM", "auto", "fuzzy", cream), ("TUVEVE 1000MG DROPS 60ML", "auto", "barcode", drops), ("ZANPIN 10 MG 20 TAB", "auto", "supplier_code", five), ("ZANPIN.5MG", "auto", "barcode", five)]
+        right = [("ZANFUC 2% CREAM 15GM", "auto", "fuzzy", cream), ("ZANPIN 5000 MCG 20TAB", "auto", "barcode", five), ("KORLIX 20S", "auto", "alias", five), ("ZANPIN 10 MG 30 TAB", "confirmed", "manual", five), ("ZANFUC 2% OINT 30 GM", "none", None, None),
+                 ("ZANPIN 5 MG 20 TAB", "suggested", "fuzzy", five)]
+        cat.add_alias(self.db, self.ctx, five, "KORLIX 20S", supplier_id=self.sup)
+        lst, old = self.kept("current", *wrong, *right), self.kept("replaced", *wrong)
+        stay = [(state, item) for _raw, state, _method, item in right]
+        self.start()
+        self.assertEqual(self.states(lst), [("new", None)] * 4 + stay)
+        self.assertEqual(self.states(old), [(state, item) for _raw, state, _method, item in wrong])                 # a list he replaced is nobody's any more
+        supplier_lists.set_enabled(self.db, self.ctx, True)
+        supplier_lists.match_next(self.db, self.ctx, lst)
+        self.assertEqual({state for state, _item in self.states(lst)[:4]} & {"auto", "new"}, set())                 # a person says
+        after = self.states(lst)
+        backfill_search_keys(self.db)
+        self.assertEqual(self.states(lst), after)                                                                   # once
+
+    def test_a_writing_that_a_person_has_said_since_is_another(self):
+        five, ten = self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanpin 10 mg 20 tab")
+        lst = self.kept("current", ("ZANPIN 20 TAB X", "auto", "barcode", five), ("ZANPIN 20 TAB", "auto", "barcode", five))
+        cat.add_alias(self.db, self.ctx, ten, "ZANPIN 20 TAB", supplier_id=self.sup), cat.add_alias(self.db, self.ctx, five, "ZANPIN 20 TAB X", supplier_id=self.sup)
+        self.start()
+        self.assertEqual(self.states(lst), [("auto", five), ("new", None)])
+
+    def test_a_card_that_was_stopped_since(self):
+        five = self.card("Zanpin 5 mg 20 tab")
+        lst = self.kept("current", ("ZANPIN 5 MG 20 TAB", "auto", "fuzzy", five))
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET status='inactive' WHERE id=?", (five,))
+        self.start()
+        self.assertEqual(self.states(lst), [("new", None)])
 
 
 class TestInASupplierList(Lines):
