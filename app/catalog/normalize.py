@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import lru_cache
 
 from ..core.numbers import DIGIT_TABLE as _AR_DIGITS          # the same table as the parse point
@@ -121,10 +122,10 @@ class ParsedName:
     skeleton: str = ""
     price: str | None = None          # written inside the name by a supplier («... 20 قرص 640ج»)
 
-    def around_price(self) -> tuple[str, str, float] | None:
-        """What is written before the price inside the name, what is after it, and the price: next month only the last one is new."""
+    def around_price(self) -> tuple[str, str, int] | None:
+        """What is written before the price inside the name, what is after it, and the price in piasters: next month only the last one is new."""
         m = _P_PRICE.search(f" {self.norm} ") if self.price else None
-        return (m.string[:m.start()].strip(), m.string[m.end():].strip(), float(self.price)) if m else None
+        return (m.string[:m.start()].strip(), m.string[m.end():].strip(), int(Decimal(self.price) * 100)) if m else None
 
 
 _N_THOUSAND = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")       # «1,000» is a thousand, as the sale reads it (app/sales/named.py)

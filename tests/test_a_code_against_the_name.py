@@ -202,9 +202,11 @@ class TestWhatWasLinkedBefore(Lines):
     def states(self, lst):
         return [(r["match_status"], r["item_id"]) for r in self.db.all("SELECT match_status, item_id FROM supplier_list_lines WHERE list_id=? ORDER BY line_no", (lst,))]
 
-    def start(self):
-        with self.db.transaction():
-            self.db.execute("DELETE FROM org_settings WHERE key=?", (READING_KEY,))                                # the release before wrote no such number
+    def start(self, before=None):
+        with self.db.transaction():                                                                                 # release 43 wrote no such number; the program between it and this one wrote 4
+            self.db.execute("DELETE FROM org_settings WHERE key=?", (READING_KEY,))
+            if before:
+                self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?)", (self.ctx.org_id, READING_KEY, before))
         matching.forget(self.ctx.org_id)
         backfill_search_keys(self.db)
 
@@ -225,6 +227,21 @@ class TestWhatWasLinkedBefore(Lines):
         after = self.states(lst)
         backfill_search_keys(self.db)
         self.assertEqual(self.states(lst), after)                                                                   # once
+
+    def test_another_card_that_is_the_very_name_is_asked_about_too(self):
+        """A wrong barcode whose card says nothing against the paper, while the paper's own card stands beside it: the capsule of the tablet, «gold» of the plain one."""
+        code = "6221025054321"
+        tab, cap = self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanpin 5 mg 20 cap")
+        plain, gold = self.card("Zanvit 30 tab", code), self.card("Zanvit gold 30 tab")
+        right = [("ZANPIN 5MG 20TAB", "auto", "barcode", tab), ("ZANVIT 30TAB", "auto", "barcode", plain), ("ZANVIT GOLD 30TAB", "auto", "supplier_code", gold), ("زانفيت 30 قرص", "auto", "barcode", plain)]
+        for before in (None, "4"):
+            lst = self.kept("current", ("ZANPIN 5MG 20CAP", "auto", "barcode", tab), ("ZANVIT GOLD 30TAB", "auto", "barcode", plain), *right)
+            self.assertEqual([self.match(raw, raw_barcode=c).status for raw, c in (("ZANPIN 5MG 20CAP", BARCODE), ("ZANVIT GOLD 30TAB", code))], ["suggested"] * 2)      # as a line read today
+            self.start(before)
+            self.assertEqual(self.states(lst), [("new", None)] * 2 + [(state, item) for _raw, state, _method, item in right], before)
+            with self.db.transaction():
+                self.db.execute("UPDATE supplier_lists SET status='replaced'")
+        self.assertTrue(cap)
 
     def test_an_invoice_that_is_not_approved_yet_waits_for_his_word(self):
         """The boxes would have gone on the card of the wrong barcode with one press on «اعتمد», though the program knows better since the update."""
