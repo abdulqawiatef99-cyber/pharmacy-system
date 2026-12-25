@@ -121,7 +121,8 @@ class TestEachPageAtItsOwnAddress(unittest.TestCase):
         table = self.JS[self.JS.index("\nconst routes = ["):]
         table = table[:table.index("\n];")]
         at = dict(re.findall(r"^async function (view\w+)\([^\n]*\n(?:  if \(id === \"new\"\)[^\n]*\n)?  if \(!isAt\(([^\n]+)\)\) return;$", self.JS, re.M))
-        self.assertGreaterEqual(len(at), 21)
+        self.assertGreaterEqual(len(at), 27)
+        del at["viewItemEdit"]                    # two addresses, an item's and a new one's: asked in the browser, with the rest of these pages, by the next file
         for page, address in at.items():
             said = address.strip('"`').replace("${id}", "a1-b2").replace("${kind}", "sale")
             here = [r for r, does in re.findall(r"^  \[/(.+?)/, (.+)\],$", table, re.M) if re.search(rf"\b{page}\b", does)]
