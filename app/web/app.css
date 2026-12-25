@@ -113,6 +113,8 @@ input.ai { border-color: var(--ai); }
 /* a figure with an Arabic word goes from the right: «29 علبة + 2 وحدة», an item's balance on its card, was read «علبة + 2 وحدة 29», and on a phone
    «29 2 + علبة» over «وحدة» (25/12/2026). A figure alone stays from the left, its minus before it */
 :is(.totals, td.num) b { unicode-bidi: plaintext; }
+/* and what stands beside a name is not a part of it: after a name in Latin letters an hour stood before its date, and its «ص» behind the name */
+b + .muted { unicode-bidi: isolate; }
 .list a { color: var(--brand); }
 #toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }

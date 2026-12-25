@@ -4,6 +4,7 @@ with the name of its column; one that fits, and every table at the counter, stay
 pharmacy at the two widths, and the list of screens is the program's own, so a new one is opened too."""
 import json
 
+from app.finance import money
 from tests.helpers import DBTestCase, needs_browser
 from tests.pos_browser import LOGIN, run_node
 from tests.test_days_on_every_screen_browser import PW
@@ -50,13 +51,21 @@ EVERY = ENTER + r"""
     }
     return bad;
   };
-  const out = { cut: {}, turned: {}, figures: 0, errors };
-  for (const width of [390, 360]) {
+  // the sign of a figure stands at the left of its digits, with a word behind the figure too: «-1,234.56 ج», «− 2 وحدة»
+  const signs = () => {
+    const first = (b) => document.createTreeWalker(b, NodeFilter.SHOW_TEXT).nextNode(), left = (t, i) => { const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); return r.getBoundingClientRect().left; };
+    const all = [...document.querySelectorAll('#app :is(.totals, td.num) b')].filter((b) => b.getClientRects().length && /^[-\u2212+]/.test(b.textContent.trim()));
+    return [all.filter((b) => /[\u0621-\u064a]/.test(b.textContent)).length, all.filter((b) => { const t = first(b), digit = t.data.search(/\d/); return digit < 0 || left(t, t.data.search(/\S/)) >= left(t, digit); }).map((b) => b.textContent.trim().slice(0, 40))];
+  };
+  const out = { cut: {}, turned: {}, signs: {}, signed: 0, figures: 0, errors };
+  for (const width of [1366, 390, 360]) {                   // at the counter only the order is asked: a line that a phone breaks in two stands whole there
     await p.setViewportSize({ width, height: 844 }); await p.goto(base + '/#/home'); await p.reload(); await p.waitForSelector('#app h1, #app h2');
     for (const screen of JSON.parse(list)) {
       await p.evaluate((h) => { location.hash = h; }, '#/' + screen); await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {}); await p.waitForTimeout(150);
-      const [n, cut, some] = await p.evaluate(look); out.figures += n; if (cut) out.cut[`${width} ${screen}`] = [cut, ...some];
       const wrong = await p.evaluate(turned); if (wrong.length) out.turned[`${width} ${screen}`] = wrong.slice(0, 4);
+      const [signed, behind] = await p.evaluate(signs); out.signed += signed; if (behind.length) out.signs[`${width} ${screen}`] = behind.slice(0, 4);
+      if (width > 700) continue;
+      const [n, cut, some] = await p.evaluate(look); out.figures += n; if (cut) out.cut[`${width} ${screen}`] = [cut, ...some];
     }
   }
 """ + LEAVE
@@ -100,12 +109,17 @@ SHAPES = ENTER + r"""
 @needs_browser
 class TestNoFigureIsCutOnAPhone(DBTestCase):
     def test_every_figure_of_every_screen_is_whole(self):
-        out = run_node(self, EVERY, "owner", PW, json.dumps(days.TestEveryScreen.every_screen(self)))
+        screens = days.TestEveryScreen.every_screen(self)
+        bank = money.create_account(self.db, self.ctx, "حساب تجربة", "bank", allow_negative=True)          # all the money of the program is below zero
+        money.owner_movement(self.db, self.ctx, bank["id"], 999999999, "owner_withdrawal", "تجربة")
+        out = run_node(self, EVERY, "owner", PW, json.dumps(screens))
         self.assertEqual(out["errors"], [])
         self.assertGreater(out["figures"], 2000, "the screens were empty")
         self.maxDiff = None
         self.assertEqual(out["cut"], {})
         self.assertEqual(out["turned"], {}, "a figure and its words are read in another order")
+        self.assertEqual(out["signs"], {}, "a sign stands behind its figure")
+        self.assertGreaterEqual(out["signed"], 6, "no figure below zero with a word was in sight, at the counter and at the two widths")
 
     def test_what_a_table_did_the_cards_do(self):
         days.TestEveryScreen.every_screen(self)
