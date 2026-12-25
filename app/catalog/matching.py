@@ -708,7 +708,7 @@ def _said_at_another_price(db: Database, org_id: str, raw_name: str, supplier_id
     name = parse_name(raw_name).around_price() if raw_name else None
     if not name or not name[0]:
         return []
-    near: dict[str, float] = {}
+    near: dict[str, int] = {}
     for a in db.all("SELECT item_id, alias_raw FROM item_aliases WHERE org_id=? AND supplier_key IN (?, '') AND alias_norm>=? AND alias_norm<?",
                     (org_id, supplier_id or "", name[0], name[0] + "\U0010ffff")):
         was = parse_name(a["alias_raw"]).around_price()
@@ -799,19 +799,30 @@ def _said(db: Database, org_id: str, raw_name: str, supplier_id: str | None):
                   " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1", (org_id, norm, supplier_id or "")) if norm else None
 
 
+def _named(c: Candidate, form: str | None, *, paper: float, shape: str | None, own: str | None) -> bool:
+    """This card, and not the one that a code leads to, is the very name on the paper, or it is that one's twin in the shape on the paper. `paper` and `own`:
+    how near the code's card is to the name, and its shape."""
+    return not c.reasons and c.score >= max(AUTO_FUZZY_MIN, paper) and (c.score >= paper + 0.02 or own != shape == form)
+
+
 def still_linked(db: Database, org_id: str, *, raw_name: str, item_id: str, method: str | None, supplier_id: str | None) -> bool:
-    """Would the program link this line to this card by itself today? Asked of what an earlier release linked: the ointment that went to the cream, a box that
-    went to the card of its wrong barcode. It looks at the two alone, and not for another card that fits better."""
+    """Would the program link this line to this card by itself today? Asked of what an earlier release linked, thousands of lines at one start: the ointment
+    that went to the cream, a box that went to the card of its wrong barcode. Of the other cards it weighs those alone that say the same strength, shape and
+    count as the paper and begin like it: only such a one can be the very name (`_named`)."""
     said = _said(db, org_id, raw_name, supplier_id)
     if said:
         return said["item_id"] == item_id
-    if method in ("barcode", "supplier_code"):
-        return not _denied(db, org_id, raw_name, item_id, supplier_id)
-    it = _index(db, org_id).items.get(item_id)
-    if it is None:
-        return False
-    card = score_item(parse_name(raw_name), it)
-    return card.score >= AUTO_FUZZY_MIN and not card.reasons and _point_agrees(raw_name, it)
+    idx = _index(db, org_id)
+    it, code = idx.items.get(item_id), method in ("barcode", "supplier_code")
+    if it is None or not raw_name:
+        return code
+    q = parse_name(raw_name)
+    card = score_item(q, it)
+    if not code:
+        return card.score >= AUTO_FUZZY_MIN and not card.reasons and _point_agrees(raw_name, it)
+    others = (idx.items[i] for i in idx.by_attr.get(_attrs(q), set()) & idx.candidates(q) if i != item_id)
+    return not _denied(db, org_id, raw_name, item_id, supplier_id) and not any(
+        _named(score_item(q, o), o.form, paper=card.score, shape=q.form, own=it.form) for o in others)
 
 
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
@@ -839,8 +850,7 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
         paper = paper_score(db, org_id, item_id, raw_name)
         cards = _index(db, org_id).items
         shape, own = parse_name(raw_name or "").form, getattr(cards.get(item_id), "form", None)
-        named = next((c for c in cands if c.item_id != item_id and not c.reasons and c.score >= max(AUTO_FUZZY_MIN, paper)          # another card is the very name
-                      and (c.score >= paper + 0.02 or own != shape == getattr(cards.get(c.item_id), "form", None))), None)          # or its twin, in the shape on the paper
+        named = next((c for c in cands if c.item_id != item_id and _named(c, getattr(cards.get(c.item_id), "form", None), paper=paper, shape=shape, own=own)), None)
         if said and said["item_id"] == item_id or not (named or _denied(db, org_id, raw_name, item_id, supplier_id)):
             return result(item_id, method, score, "auto")
         warnings.append(f"{method}_name_conflict")
