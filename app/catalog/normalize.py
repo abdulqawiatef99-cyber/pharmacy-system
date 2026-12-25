@@ -243,7 +243,7 @@ _TIMES_STRIPS = re.compile(r"[*×xX]\s*\d+\s*(?:شر|strip)")                   
 def parse_name(raw: str) -> ParsedName:
     norm = normalize_text(raw)
     work = f" {norm} "
-    if raw and _COMBINED.search(raw):
+    if raw and ("-" in raw or "÷" in raw or "\u2013" in raw) and _COMBINED.search(raw):
         work = f" {normalize_text(_COMBINED.sub(r'\1/', raw))} "
     if "يرتجع" in work or "لاجه" in work or " وحده" in work:
         work = _P_NOTE.sub("", work)
