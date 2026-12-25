@@ -111,7 +111,7 @@ input.ai { border-color: var(--ai); }
 .totals div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .totals b { display: block; font-size: 1.125rem; direction: ltr; text-align: right; }
 .list a { color: var(--brand); }
-#toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
+#toast { cursor: pointer; position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
 #toast.error { background: var(--err); color: #fff; }
 #toast.warn { background: var(--warn-bg); color: var(--ink); border: 2px solid var(--warn); white-space: pre-line; }
@@ -124,6 +124,8 @@ input.ai { border-color: var(--ai); }
 .link-bar[hidden] { display: none; }
 /* the bar stands elsewhere: the words take a line of their own above the screen instead of covering its first one */
 body:is([data-topbar="bottom"], [data-topbar="left"], [data-topbar="right"]) .link-bar { position: sticky; }
+/* on a phone a message stands at the top too: what is said of the last press is read whole under the strip, and not behind it */
+@media screen and (max-width: 600px) { body:has(.invoice-workspace):has(#linkBar:not([hidden])) #toast { inset-block: calc(var(--dhikr-h, 0px) + 106px) auto; } }
 #farPc .steps, #phoneApp .steps { padding-inline-start: 1.4em; }
 #farPc .steps li, #phoneApp .steps li { margin-block: 8px; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
@@ -1228,6 +1230,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-entry .res > :is(.btn, .badge) { order: 2; }
   .pos-entry .res > .btn { flex: 1 1 4.25rem; padding: 2px 4px; line-height: 1.2; white-space: normal; }
   .pos-book.pos-book-tab { order: 1; }                                 /* the invoices first */
+  .pos-work .tabs .tab.on { order: -1; }                               /* and his own before one that is open at the counter: it was out of sight */
   /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
      whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
      thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on

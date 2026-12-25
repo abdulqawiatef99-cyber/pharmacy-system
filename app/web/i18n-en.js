@@ -4863,6 +4863,7 @@ window.I18N_EN = {
   "مفيش إيصال مطلوب لهذه الفاتورة — تقدر تطبعه من هنا": "No receipt was requested for this sale — you can print it here",
   "· الدرج اتفتح": " · Drawer opened",
   "· افتح الدرج بـ F8 أو بالمفتاح": " · Open the drawer with F8 or the key",
+  "· افتح الدرج يدويًا": " · Open the drawer by hand",
   "مفيش معلومات عن الطباعة — اضغط «اطبع الإيصال» لو العميل عايزه": "No printing information — press «Print the receipt» if the customer wants it",
   "العميل دفع كاش": "Customer paid in cash",
   "الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني": "The invoice changed — check the total and press Finish sale again",
