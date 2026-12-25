@@ -9185,10 +9185,10 @@ async function viewExchange() {
       if (doing === q) doing = null;
     });
     EX_SCAN = (code) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, false, true)); };      // the box is free for the next one at once
-    const gone = () => !add.isConnected && (toast(EX_LEFT, true), true);
-    const record = async (btn) => {
+    $("#exGo").addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
       await turn;                                                // the box he has just scanned is part of it
-      if (gone()) return;
+      if (!add.isConnected) return;                              // he has left it, and was told (exchangeLeft)
       const lines = typedBack();
       if (Object.keys(lines).length && !draft?.lines.length) {              // nothing instead of it: the invoice's own page returns it, with what he typed
         RETURN_TYPED = { id: sale.id, lines, why: $("#exWhy").value };
@@ -9196,7 +9196,7 @@ async function viewExchange() {
         return;
       }
       const got = await totals();
-      if (gone()) return;
+      if (!add.isConnected) return;
       if (!got) { toast("اكتب كمية المرتجع، وأضف صنف الاستبدال", true); return; }
       await withBusy(btn, async () => {
         const id = draft.id;
@@ -9209,7 +9209,7 @@ async function viewExchange() {
           if (add.isConnected) location.hash = `#/sales/${r.sale_id}`;      // he may be selling to the next one by now
         } catch (err) {
           if (!add.isConnected) { exchangeLeft(id); toast(FAR.includes(err.code) ? err.message : `لم يُسجَّل المرتجع والاستبدال: ${err.message}`, true); return; }
-          exKeep(id); EX_HIDDEN.delete(id);
+          exKeep(id);
           if (err.code === "at_cost_reason") {              // U2-33: down to cost only, with a written reason
             const why = (prompt(`${err.message}\n${(err.details?.lines || []).map((l) => l.name).join("، ")}`, "") || "").trim();
             if (why.length >= 3) { draft.cost_reason = why; setTimeout(() => btn.click(), 0); }
@@ -9226,12 +9226,6 @@ async function viewExchange() {
           }
         }
       });
-    };
-    let pressed = false;                                         // a second press while the first is on its way is the same one
-    $("#exGo").addEventListener("click", async (e) => {
-      if (pressed) return;
-      pressed = true;
-      try { await record(e.currentTarget); } finally { pressed = false; }
     });
   };
   let listed = "";
