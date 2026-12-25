@@ -25,14 +25,14 @@ const use = (answer, extra = {}) => {
   frames = 0;
   class Fake {
     static getSupportedFormats() { return PharmBarcode.FORMATS; }
-    async detect() { frames += 1; return answer(frames); }
+    async detect(frame) { frames += 1; return answer(frames, frame); }
   }
   globalThis.PharmBarcodeConfig = { baseUrl: "file:///nowhere/", BarcodeDetector: Fake, ...extra };
   PharmBarcode.reset();
 };
-const run = async (opts, wait, act) => {
+const run = async (opts, wait, act, sight = video) => {
   const calls = [];
-  const w = await PharmBarcode.watch(video, { everyMs: 5,
+  const w = await PharmBarcode.watch(sight, { everyMs: 5,
     onCode: (code, format) => calls.push(["code", code, format]),
     onUnreadable: () => calls.push(["unreadable"]),
     onError: () => calls.push(["error"]), ...opts });
@@ -95,7 +95,35 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   out.whose = {};
   for (const [name, codes] of Object.entries({ beside: [lines(0), square(180)], far: [lines(0), square(400)], twoSquares: [lines(0), square(180), square(-190)],
     twoLines: [lines(0), square(180), lines(260)], middle: [square(0), lines(400)] })) { use(() => codes); out.whose[name] = (await run({ timeoutMs: 200 }, 60)).calls.map((c) => c[2]); }
+  // a code printed white on a dark box, before a detector that, like the one inside an Android phone, reads dark on light only
+  const sight = (colour) => ({ width: 8, height: 8, data: new Uint8ClampedArray(256).fill(colour) }), light = (f) => f.data[0] > 128;
+  use((n, f) => (light(f) ? CODE : []));
+  out.onDark = await run({ timeoutMs: 400 }, 200, null, sight(0));
+  use((n, f) => (n <= 30 && light(f) ? [A] : []));                    // held for 27 frames: one box, read the same way all along
+  out.onDarkHeld = await byFrames(() => run(slow, 0, closedAfter(500), sight(0)));
+  const ways = [];                                                    // a box just sold, and the camera loses it for a moment
+  use((n, f) => { ways.push([n, light(f)]); return n <= 5 ? [A] : []; });
+  await byFrames(() => run(slow, 0, closedAfter(500), sight(255)));    // 60 ms are 12 frames here
+  out.lost = { while: ways.filter(([n]) => n <= 16).every(([, l]) => l), after: ways.filter(([n]) => n > 20).some(([, l]) => !l) };
+  use((n, f) => (light(f) ? [] : [at("12345670", "itf"), at("6223001", "codabar")]));      // a cut piece of a print, in the picture turned over
+  out.notBelieved = await run({ timeoutMs: 100 }, 150, null, sight(255));
+  // the lines of a box, then its square code as a phone hands it over, with the mark before the first field and the separator inside
+  const MARKED = at("\x1d010622300123456710B1\x1d17290331", "data_matrix");
+  use((n) => (n <= 5 ? [A] : n <= 12 ? [MARKED] : []));
+  out.marked = await byFrames(() => run(slow, 0, closedAfter(400)));
+  use(() => [MARKED]);
+  out.markedAlone = await run({ timeoutMs: 200 }, 60);
   out.boxOf = ["6223001234567", "(01)06223001234567(17)290331", "]d20106223001234567", "0106223001234567", "ITEM-12", ""].map(PharmBarcode.boxOf);
+  // the camera's card starts again with the box of before still in the picture: the clock goes by the frames
+  const again = { ...slow, held: A.rawValue }, slowly = async (ms, fn) => { const t0 = realNow(); Date.now = () => t0 + frames * ms; try { return await fn(); } finally { Date.now = realNow; } };
+  use((n, f) => (n <= 60 && light(f) ? [A] : []));
+  out.darkHeld = await byFrames(() => run(again, 0, closedAfter(700), sight(0)));         // white on dark, never away
+  use((n, f) => (n <= 60 && light(f) ? [A] : []));
+  out.lightHeld = await byFrames(() => run(again, 0, closedAfter(700), sight(255)));      // the ordinary print, the same
+  use((n, f) => (n <= 30 && light(f) ? [A] : []));                                        // a slow phone: two frames take longer than half of againMs
+  out.darkHeldSlow = await slowly(25, () => run(again, 0, closedAfter(500), sight(0)));
+  use((n, f) => (n > 40 && n <= 60 && light(f) ? [A] : []));                              // taken away first, then shown: a second box
+  out.darkHeldThenAnother = await byFrames(() => run(again, 0, closedAfter(700), sight(0)));
   console.log(JSON.stringify(out));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -166,6 +194,32 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
     def test_the_square_code_of_the_box_beside_is_not_taken_for_this_one(self):
         self.assertEqual(self.out["whose"], {"beside": ["data_matrix"], "far": ["ean_13"], "twoSquares": ["ean_13"], "twoLines": ["ean_13"],
                                              "middle": ["data_matrix"]})
+
+    def test_a_code_printed_white_on_a_dark_box_is_read(self):
+        """The owner, 24/12/2026: does the camera read this one too, white on black? The reader inside an Android phone does not:
+        the third picture is handed to it turned over."""
+        got = self.ended("onDark", [["code", "6223001234567", "ean_13"]])
+        self.assertEqual(got["frames"], 3)
+
+    def test_a_dark_box_held_before_the_camera_is_one_box(self):
+        self.assertEqual(self.out["onDarkHeld"]["calls"], [["code", "6223001234567", "ean_13"]])
+
+    def test_a_box_he_has_just_sold_is_never_lost_to_the_other_way(self):
+        """A picture spent on the other way is a moment without the box in his hand, and a box missed for long enough is sold twice."""
+        self.assertEqual(self.out["lost"], {"while": True, "after": True})
+
+    def test_a_dark_box_still_there_when_the_camera_starts_again_is_not_sold_twice(self):
+        """Codex's P1 on 1003: the reading that began with a box held looked for it dark on light only, missed it for againMs, and took it again."""
+        codes = lambda name: [c for c in self.out[name]["calls"] if c[0] == "code"]      # noqa: E731
+        self.assertEqual((codes("darkHeld"), codes("lightHeld"), codes("darkHeldSlow")), ([], [], []))
+        self.assertEqual(len(codes("darkHeldThenAnother")), 1)
+
+    def test_a_cut_piece_of_a_print_is_not_believed_in_a_picture_turned_over(self):
+        self.ended("notBelieved", [["unreadable"]])
+
+    def test_the_mark_before_a_square_code_does_not_make_it_another_box(self):
+        self.assertEqual(self.out["marked"]["calls"], [["code", "6223001234567", "ean_13"]])
+        self.assertEqual(self.out["markedAlone"]["calls"], [["code", "010622300123456710B1\x1d17290331", "data_matrix"]])
 
 
 if __name__ == "__main__":
