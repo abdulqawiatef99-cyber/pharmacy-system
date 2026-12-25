@@ -71,13 +71,13 @@ function giveBack(snap, text) {
 function createScanDetector({ active = () => true, onScan, skip = () => false,
   gap = SCAN_GAP_MS, shortGap = SCAN_SHORT_GAP_MS, longLength = SCAN_LONG_LENGTH, minLength = SCAN_MIN_LENGTH, pause = SCAN_SURE_PAUSE_MS,
   setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let buf = "", last = -Infinity, worst = 0, quick = 0, apart = 0, stops = 0, snap = null, holding = false, watching = false, timer = null, scanEnd = -Infinity;
-  const reset = () => { buf = ""; worst = quick = apart = stops = 0; holding = watching = false; snap = null; if (timer) clearTimer(timer); timer = null; };
+  let buf = "", last = -Infinity, worst = 0, quick = 0, apart = 0, stops = 0, snap = null, head = null, holding = false, watching = false, timer = null, scanEnd = -Infinity;
+  const reset = () => { buf = ""; worst = quick = apart = stops = 0; holding = watching = false; snap = head = null; if (timer) clearTimer(timer); timer = null; };
   const flush = () => { if (holding) giveBack(snap, buf); reset(); };
   const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation?.(); };
   // a long code (product barcode, GS1) may come at the normal scanner pace; a short one (the shop's 3-5 digit
   // labels) only at a pace no hand reaches, so an amount rolled fast on the number pad stays an amount
-  const isScan = () => buf.length >= minLength && worst <= (buf.length >= longLength ? gap : shortGap);
+  const isScan = (code = buf, slowest = worst) => code.length >= minLength && slowest <= (code.length >= longLength ? gap : shortGap);
   // beyond doubt: three keys at a pace no hand keeps, or a long code at a scanner's. Zeros alone prove nothing: a keyboard's «000» key sends them at once, and
   // the amount it ends («5000») would be held back for as long as a scanner is waited for
   const sure = () => (quick >= 2 && apart && worst <= shortGap) || (buf.length >= longLength && worst <= gap);
@@ -102,6 +102,10 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     }
     return false;
   };
+  // A stop too long for a code that is not beyond doubt yet, in the box that reads its own scans: what came before it at a scanner's pace is kept in mind (head). When a box of the program
+  // opened in that stop, or in what came after it, the rest was read by itself: «044» of «70044», and that can be another item's own code. With its first part it is the whole code.
+  // Figures alone: letters before a code are a name that a hand was typing
+  const before = (now) => (watching && !head && now - last <= pause && /^\d+$/.test(buf) ? { buf, snap, worst } : null);
   const arm = () => { if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; flush(); }, sure() ? pause : gap * 3); };
 
   function keydown(e) {
@@ -119,10 +123,12 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     if (holding && rest) {
       if (e.key === "Enter") {
         took(since);
-        if (isScan()) {
-          const code = buf;
-          swallow(e); restore(snap); reset(); last = -Infinity; scanEnd = now;
-          onScan(code, el, now);
+        const all = head && isScan(head.buf + buf, Math.max(worst, head.worst)) ? head.buf + buf : buf;
+        if (all !== buf || isScan()) {
+          const end = buf, first = all !== buf ? head.snap : null;
+          swallow(e); restore(snap); if (first) { restore(first); first.el.dispatchEvent(new Event("input", { bubbles: true })); }
+          reset(); last = -Infinity; scanEnd = now;
+          onScan(all, el, now, end);         // end: what came after the stop. Figures of a hand and then a whole code are not one: the screen judges (scanOf)
           return;
         }
         flush(); last = -Infinity;          // not a scan after all: the characters go back, and Enter acts as usual
@@ -140,7 +146,7 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     if (el && skip(el)) {                    // it reads its own scans: what is typed there is watched, and nothing of it is held
       const beside = /^(Control|Alt|Shift|AltGraph)$/.test(e.key || "") || ((e.ctrlKey || e.altKey) && e.key?.length === 1), on = watching && rest && snap.el === el;
       if (e.key?.length !== 1 || beside || e.metaKey || e.repeat) { if (on && beside) last = now; else if (!beside) { flush(); last = -Infinity; } return; }
-      if (on) took(since, e.key); else { flush(); watching = true; snap = snapshot(el); }
+      if (on) took(since, e.key); else { const first = snap?.el === el ? before(now) : null; flush(); watching = true; snap = snapshot(el); head = first; }
       buf += e.key; last = now;
       return;
     }
@@ -161,13 +167,15 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     } else if (buf && !holding && goesOn(since) && snap?.el === el && untouched()) {
       took(since, e.key); buf += e.key; last = now;               // the first key, a stop, and the second: both are in the field as usual, and leave it if the rest comes as a scanner's
     } else {
+      const first = before(now);
       flush();
-      buf = e.key; last = now; snap = snapshot(el);      // a list box chooses by its first letter as usual (Codex P2)
+      buf = e.key; last = now; snap = snapshot(el); head = first;      // a list box chooses by its first letter as usual (Codex P2)
     }
     arm();                                  // a burst that stops without Enter is someone typing fast: give it back
   }
-  // a click elsewhere, the focus leaving, or the screen about to save: held typing goes back now (Codex P1 on #462)
-  const release = () => { if (holding) { flush(); last = -Infinity; } };
+  // a click elsewhere, the focus leaving, or the screen about to save: held typing goes back now (Codex P1 on #462), and what was watched in the search is at its end:
+  // the first key he typed in the box he had clicked went to the search
+  const release = () => { if (holding) { flush(); last = -Infinity; } else if (watching) reset(); };
   return { keydown, reset, release, get pending() { return buf; } };
 }
 

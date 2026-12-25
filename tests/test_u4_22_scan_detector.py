@@ -169,13 +169,14 @@ Object.assign(out, { stopLong: stopped("6220000000044", 6, 60), stopShort: stopp
   personPhone: run([["0", 1000], ["1", 1009], ["0", 1018], ..."12345678".split("").map((c, i) => [c, 1130 + i * 110]), ["Enter", 2010]], new Field("")),
   personPairs: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["7", 1200], ["Enter", 1290]], new Field("")), personRollOn: run([["1", 1000], ["5", 1028], ["0", 1100], ["Enter", 1250]], new Field("")) });
 // the search reads its own scans; a box of the program opens over the screen before the key at `cut` (Enter is the last one), and the screen is not active behind it unless it is the legal warning
-const opens = (keys, cut, { behind = true, value = "", other = "" } = {}) => {
+const opens = (keys, cut, { behind = true, value = "", other = "", click = -1 } = {}) => {
   const q = new Field(value), over = new Field(""), scans = []; q.id = "posQ"; over.id = other; let open = false, passed = [];
-  const d = createScanDetector({ onScan: (c) => scans.push(c), active: () => behind || !open, skip: (el) => /Q$/.test(el.id), setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
-  keys.forEach(([key, t, extra = {}], i) => { if (i === cut) open = true; const target = open ? over : q; let prevented = false;
+  const d = createScanDetector({ onScan: (c, el, at, end) => scans.push(end === c ? c : `${c} (${end})`), active: () => behind || !open, skip: (el) => /Q$/.test(el.id), setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
+  keys.forEach(([key, t, extra = {}], i) => { if (i === cut) open = true; if (i === click) d.release(); const target = open ? over : q; let prevented = false;
     d.keydown({ key, timeStamp: t, target, ctrlKey: !!extra.ctrl, repeat: !!extra.repeat, preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
     if (prevented) return; if (key.length === 1 && !extra.ctrl) target.setRangeText(key, target.selectionStart, target.selectionEnd); if (target === over) passed.push(key); });
   timers.splice(0).forEach((f) => f && f());
+  opens.typed = over.value;                            // what stands in the box that opened
   return [scans.join("+"), q.value, passed.join(""), q.events.includes("input")];
 };
 const BOX = burst("6220000000044", 1000, 6), hand = typed("alph", 100).slice(0, -1);
@@ -183,7 +184,18 @@ Object.assign(out, { opensLegal: BOX.map((_, i) => i).slice(1).map((cut) => open
   opensAfterName: opens([...hand, ...BOX], 13), opensNever: opens(BOX, 99), opensPerson: opens([...hand, ["Enter", 700]], 2),
   // the separator of a square code; the cursor goes to the other search, which reads its own; a key that is held down
   opensSquare: opens([..."0106221043010359"].map((c, i) => [c, 1000 + i * 4]).concat([["Control", 1066], ["]", 1067, { ctrl: true }], ..."10ABC".split("").map((c, i) => [c, 1070 + i * 4]), ["Enter", 1092]]), 20),
-  opensRoll: opens([["1", 1000], ["5", 1028], ["0", 1036], ["Enter", 1044]], 2), opensOwn: opens(BOX, 9, { other: "exQ" }), opensHeld: opens([["1", 1000], ...Array.from({ length: 11 }, (_, i) => ["1", 1033 + i * 33, { repeat: true }]), ["Enter", 1390]], 10) });
+  opensRoll: opens([["1", 1000], ["5", 1028], ["0", 1036], ["Enter", 1044]], 2), opensOwn: opens(BOX, 9, { other: "exQ" }), opensHeld: opens([["1", 1000], ...Array.from({ length: 11 }, (_, i) => ["1", 1033 + i * 33, { repeat: true }]), ["Enter", 1390]], 10),
+  // a key held down in the search, then a number typed in the box that has opened: it stays there. A quick hand in the search, a click in another box, and a key there: the same
+  opensHeldThen: opens([["1", 1000], ...Array.from({ length: 11 }, (_, i) => ["1", 1033 + i * 33, { repeat: true }]), ["5", 1700], ["6", 1900]], 12),
+  opensClicked: opens([["1", 1000], ["2", 1010], ["3", 1020], ["7", 1500], ["8", 1700]], 3, { click: 3 }) });
+// a stop too long before the code is known for a scanner's, and a box that opens in the stop or in what comes after it: a barcode at 20 ms a key that stops after its second to seventh figure
+// (every place of the box from there to the Enter), the shop's own label, and the same with no box at all, where the search reads it
+const halted = (code, at, step, ms = 200) => { const keys = [...code].map((c, i) => [c, 1000 + i * step + (i >= at ? ms : 0)]); return [...keys, ["Enter", keys.at(-1)[1] + step]]; };
+Object.assign(out, { haltsLong: [2, 3, 4, 5, 6, 7].flatMap((at) => BOX.map((_, i) => i).slice(at).map((cut) => [at, cut, ...opens(halted("6220000000044", at, 20), cut)])),
+  haltsShort: [2, 3, 4, 5].map((cut) => opens(halted("70044", 2, 6), cut)), haltsNoBox: opens(halted("6220000000044", 6, 20), 99),
+  // figures of a hand, then a whole code: the screen is told where the code begins; and a hand's own figures on both sides of the box are nobody's code
+  haltsHand: opens([["1", 1000], ["5", 1030], ...halted("6220000000044", 99, 6).map(([k, t]) => [k, t + 500])], 6), haltsTwoHands: [...opens([["1", 1000], ["5", 1030], ["3", 1700], ["0", 1730], ["Enter", 1900]], 2), opens.typed],
+  haltsLate: opens(halted("70044", 2, 6, 1200), 3) });
 console.log(JSON.stringify(out));
 """
 
@@ -333,6 +345,18 @@ class TestScanDetector(unittest.TestCase):
         self.assertEqual(self.out["opensOwn"], ["", "622000000", "0044Enter", False])
         self.assertEqual(self.out["opensPerson"], ["", "al", "phEnter", False])                    # a hand's keys are where they fell, and a key that is held down is a hand's
         self.assertEqual((self.out["opensRoll"], self.out["opensHeld"][0]), (["", "150", "Enter", True], ""))
+        self.assertEqual((self.out["opensHeldThen"], self.out["opensClicked"]), (["", "1" * 12, "56", False], ["", "123", "78", False]))
+
+    def test_a_box_that_opens_in_a_code_with_an_early_stop_leaves_it_whole(self):
+        """A slow scanner that stops at its first figures, and the legal warning opens: «0044», what came after the stop, was read by itself, or the code's Enter closed the warning unread."""
+        for at, cut, scans, value, passed, _ in self.out["haltsLong"]:
+            with self.subTest(at=at, cut=cut):
+                self.assertEqual((scans, value, passed), (f"6220000000044 ({'6220000000044'[at:]})", "", "6220000000044"[at] if cut == at else ""))      # the first key after the stop is the warning's, which does nothing with it
+        self.assertEqual(self.out["haltsShort"], [["70044 (044)", "", "0", True]] + [["70044 (044)", "", "", True]] * 3)
+        self.assertEqual(self.out["haltsNoBox"], ["", "6220000000044", "", False])                 # the search reads what stands in it, as before
+        self.assertEqual(self.out["haltsHand"], ["156220000000044 (6220000000044)", "", "", True])
+        self.assertEqual(self.out["haltsTwoHands"], ["", "15", "3Enter", False, "30"])
+        self.assertEqual(self.out["haltsLate"], ["044", "70", "", True])                           # longer than a scanner is waited for: as before
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):
