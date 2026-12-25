@@ -551,6 +551,15 @@ input.narrow { width: 104px; }
 .denoms { max-width: 520px; }
 .denoms td, .denoms th { padding: 6px 8px; }
 @media screen and (max-width: 700px) { #app table.denoms input.narrow { min-block-size: 44px; } }      /* nine boxes in a row under a thumb */
+/* the count of the change stays a table on a phone, for the difference of the three coins together is one cell beside the three of them; its four columns
+   share the glass, so that no difference is cut whatever is counted («−250.00» was read «50.00») */
+@media screen and (max-width: 700px) {
+  #app #ccForm .denoms { table-layout: fixed; }
+  #app #ccForm .denoms :is(td, th) { padding-inline: 3px; font-size: .8125rem; }
+  #ccForm .denoms th:first-child { inline-size: 17%; } #ccForm .denoms th:nth-child(2) { inline-size: 24%; } #ccForm .denoms th:nth-child(3) { inline-size: 27%; }
+  #app #ccForm .denoms input.narrow { inline-size: 100%; }
+  #ccForm .denoms .badge { padding-inline: 5px; font-size: .75rem; }
+}
 th.big { font-size: 1.5rem; }
 .result { font-size: 1.6rem; font-weight: 700; padding: 14px 18px; border-radius: 12px; }
 

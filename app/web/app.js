@@ -779,7 +779,7 @@ function takeCameraCode(code, format, onCode) {
 // middle was read as another one (24/12/2026: a day's cash of 55,151.59 read as 51.59). A table that fits stays a table, and
 // the printed paper is never touched (app.css .cards).
 const PHONE = matchMedia("(max-width: 700px)");
-const OWN_PHONE_SHAPE = ".cart, .phone-rows, .perms, .prSoldT, .lines, .lines table, .cnt-list table, table table, table:has(thead select)";
+const OWN_PHONE_SHAPE = ".cart, .phone-rows, .perms, .prSoldT, .lines, .lines table, .cnt-list table, .denoms, table table, table:has(thead select), table:has(thead tr + tr)";
 const CARD_NAME = ["الصنف", "الاسم", "المورد", "العميل", "الموظف"];      // what the card is about: its name has a line of its own
 function tableCards() {
   if (!PHONE.matches) return;
@@ -5443,7 +5443,9 @@ async function viewItem(id) {
   if (id === "new") return viewItemEdit(null);
   if (!isAt(`#/items/${id}`)) return;
   // asked for together and before the card is drawn: waited for in the middle, the reasons left every button and form under them deaf until they came
-  const [c, cats, R] = await Promise.all([api(`/api/items/${id}/card`), loadCats(), ME.permissions.includes("inventory.adjust") ? stockReasons() : null]);
+  // Their one read may fail: the card is there without that form, and he is told
+  const reasons = ME.permissions.includes("inventory.adjust") ? stockReasons().catch((e) => { toast(e.message, true); return null; }) : null;
+  const [c, cats, R] = await Promise.all([api(`/api/items/${id}/card`), loadCats(), reasons]);
   const low = c.min_stock && c.stock_qty != null && c.stock_qty <= c.min_stock;
   const maxM = Math.max(1, ...c.monthly.map((m) => m.qty));
   const today = isoDay(new Date()), soon = isoDay(new Date(Date.now() + 90 * 864e5));
@@ -5496,7 +5498,7 @@ async function viewItem(id) {
       ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayDmy(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} <bdi>←</bdi> ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : h.source === "revert" ? "رجوع" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
     </section></div>
   ${c.is_service ? "" : `<div id="altBox"></div>`}
-  ${ME.permissions.includes("inventory.adjust") && c.batches ? `<section class="panel" id="adjBox"><h2>تسوية الرصيد (تصفير، تالف، منتهي، مفقود…)</h2>
+  ${R && c.batches ? `<section class="panel" id="adjBox"><h2>تسوية الرصيد (تصفير، تالف، منتهي، مفقود…)</h2>
     <form id="adjForm" class="row"><label class="f">التشغيلة <select name="b"><option value="">كل التشغيلات (الأقرب صلاحية الأول)</option>${c.batches.filter((b) => b.qty > 0).map((b) => `<option value="${esc(b.batch_id || "")}">${esc(b.batch_no || "بدون تشغيلة")} — ${esc(dmy((b.expiry_date || "").slice(0, 7)))} — ${esc(packs(b.qty, c))}</option>`).join("")}</select></label>
       <label class="f">العملية <select name="mode"><option value="out">نقص كمية</option><option value="zero">تصفير</option><option value="in">زيادة كمية</option></select></label>
       <label class="f">الكمية (وحدة) <input name="q" type="number" min="1" step="1" class="narrow"></label>

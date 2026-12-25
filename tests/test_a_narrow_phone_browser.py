@@ -31,6 +31,10 @@ const { chromium } = require('playwright');
   await go('#/shift', '#shClose'); out.door = await free('#shToCount'); out.row = await p.evaluate(() => { const [a, b2] = document.querySelectorAll('.totals > div'); return a.getBoundingClientRect().top === b2.getBoundingClientRect().top; });
   await p.evaluate(() => document.querySelector('#shClose fieldset').scrollIntoView()); out.frame = await p.evaluate(() => { const r = document.querySelector('#shClose fieldset').getBoundingClientRect(); return r.left >= 0 && r.right <= 360; });
   await go('#/suppliers', '#supNew');
+  // ---- the count of the change: a thousand of a note, and no figure is cut; the three coins have one difference beside the three of them
+  await go('#/change-count', '#ccForm'); for (const box of await p.locator('[data-cc]').all()) await box.fill('1200');
+  out.change = await p.evaluate(() => { const box = document.querySelector('.denoms').parentElement.getBoundingClientRect(), all = [...document.querySelectorAll('.denoms :is(td, th)')].filter((c) => c.innerText.trim()).map((c) => { const r = document.createRange(); r.selectNodeContents(c); return r.getBoundingClientRect(); }), coins = document.querySelector('[data-cc-diff=coins]');
+    return [all.filter((r) => r.left < box.left - 1 || r.right > box.right + 1).length, all.length > 20, coins.innerText, Math.round(coins.getBoundingClientRect().height / document.querySelector('[data-cc="25"]').closest('tr').getBoundingClientRect().height)]; });
   // ---- a supplier under a thumb
   await go('#/purchases', '#manForm .spIn'); await p.locator('#manForm .spIn').scrollIntoViewIfNeeded(); await p.tap('#manForm .spIn'); await p.waitForSelector('#manForm .spOpt'); out.option = await p.evaluate(() => document.querySelector('#manForm .spOpt').getBoundingClientRect().height);
   // ---- a purchase by hand opens at the box of its items; one with no supplier at its supplier
@@ -70,6 +74,9 @@ class TestANarrowPhone(APICase):
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["wide"], {}, "a screen wider than the phone")
         self.assertEqual((out["door"], out["row"], out["frame"]), ([True], True, True), "the shift")
+        self.assertEqual(out["change"][:2], [0, True], "a figure of the count of the change is cut")
+        self.assertRegex(out["change"][2], r"^\+[\d,]+\.\d\d$")
+        self.assertEqual(out["change"][3], 3, "the difference of the three coins is not one cell beside the three of them")
         self.assertGreaterEqual(out["option"], 44)
         self.assertEqual(out["items"], [True] * 5, "the boxes of an item are not on the glass when the purchase opens")
         self.assertEqual((out["empty"], out["back"]), (0, 40), "a purchase with no supplier, and «back»")
