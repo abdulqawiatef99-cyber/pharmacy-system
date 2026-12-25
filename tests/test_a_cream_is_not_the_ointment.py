@@ -23,7 +23,7 @@ class TestEachIsItsOwn(Skin):
         for raw in ("ZANFUC 2% OINT 15 GM", "ZANFUC 2% GEL 15 GM", "ZANFUC 2% LOTION 15 GM", "ZANFUC OINTMENT 2% 15GM"):
             m = self.match(raw)
             self.assertEqual((m.item_id, m.status, m.candidates[0].reasons), (cream, "suggested", ["form_differs"]), raw)      # offered, and a person says
-        self.assertEqual(self.match("ZANFUC 2% 15 GM").candidates[0].reasons, ["form_missing"])                                      # a line that names no form, as before
+        self.assertEqual(self.match("ZANFUC 2%").candidates[0].reasons, ["form_missing", "content_missing"])                         # a line that names no form, as before
 
     def test_with_all_of_them_there_each_line_finds_its_own(self):
         made = {self.card(f"زانفوس {form} 30 جم"): form for form in ("كريم", "مرهم", "جل", "لوشن")}      # and none is refused as a double of the one before it
