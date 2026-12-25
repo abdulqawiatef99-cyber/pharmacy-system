@@ -18,11 +18,13 @@ SHELF = ("Zoka hydrating 2% cream 100 gm tube", "Zokahel cream 15 gm", "زوكا
 class TestTheOrder(APICase):
     def setUp(self):
         super().setUp()
+        self.boxes = {}
         for name in SHELF:
             item = cat.create_item(self.db, self.ctx, {("name_en" if name.isascii() else "name_ar"): name, "public_price": 1000}, force=True)
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "B1", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=5, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+            self.boxes[name] = item, lot
         self.http_login()
 
     def first(self, q):
@@ -35,10 +37,9 @@ class TestTheOrder(APICase):
             self.assertEqual(self.first(q), (name, False), q)
 
     def finish(self, *names):
-        for r in self.db.all("SELECT i.id, coalesce(i.name_en, i.name_ar) n, sb.batch_key lot, sb.qty FROM items i JOIN stock_balances sb ON sb.item_id=i.id WHERE sb.qty>0"):
-            if r["n"] in names:
-                with self.db.transaction():
-                    inv.post_movement(self.db, self.ctx, item_id=r["id"], qty_delta=-r["qty"], batch_id=r["lot"], movement_type="sale", unit_cost=Decimal("5"))
+        for item, lot in map(self.boxes.get, names):
+            with self.db.transaction():
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=-5, batch_id=lot, movement_type="sale", unit_cost=Decimal("5"))
 
     def test_when_his_own_is_finished_he_is_told_and_enter_takes_no_other(self):
         """`gone` is the item he named: the screen says «نفد» beside it and marks nothing for Enter, as it did for a name of five letters."""
