@@ -21,8 +21,8 @@ class Field {
 globalThis.Event = class { constructor(type) { this.type = type; } };
 const timers = [];
 const run = (keys, field, opts = {}) => {
-  const scans = [], passed = [], valueAtKey = {};
-  const d = createScanDetector({ onScan: (c) => scans.push(c), setTimer: (f) => { timers.push(f); return timers.length; },
+  const scans = [], passed = [], valueAtKey = {}, waits = [];
+  const d = createScanDetector({ onScan: (c) => scans.push(c), setTimer: (f, ms) => { timers.push(f); waits.push(ms); return timers.length; },
     clearTimer: (id) => { timers[id - 1] = null; }, ...opts });
   for (const [key, t, extra = {}] of keys) {
     let prevented = false;
@@ -34,7 +34,7 @@ const run = (keys, field, opts = {}) => {
     if (!prevented) { passed.push(key); if (key.length === 1 && !extra.ctrl) target.setRangeText(key, target.selectionStart, target.selectionEnd); }
   }
   timers.splice(0).forEach((f) => f && f());           // let any pending "burst ended" timer fire
-  return { scans, passed, value: field.value, events: field.events, valueAtKey };
+  return { scans, passed, value: field.value, events: field.events, valueAtKey, waited: waits.at(-1) };
 };
 const burst = (code, start = 1000, step = 5) => [...[...code].map((c, i) => [c, start + i * step]), ["Enter", start + code.length * step]];
 const typed = (text, start = 1000, step = 150) => [...[...text].map((c, i) => [c, start + i * step]), ["Enter", start + text.length * step]];
@@ -154,12 +154,36 @@ const stopped = (code, step, stop, value = "5") => [...code, "Enter"].map((_, cu
   const keys = burst(code, 1000, step).map(([k, t], i) => [k, i >= cut ? t - step + stop : t]);
   const o = run(keys, new Field(value)); return [o.scans.join("+"), o.value, o.passed.includes("Enter")]; });
 Object.assign(out, { stopLong: stopped("6220000000044", 6, 60), stopShort: stopped("70044", 6, 60), stopLonger: stopped("6220000000044", 6, 250), stopSlow: stopped("6220000000044", 20, 60),
-  stopShortLonger: stopped("70044", 6, 250), stopTwice: run([..."6220000000044"].map((c, i) => [c, 1000 + i * 6 + (i >= 4 ? 90 : 0) + (i >= 9 ? 120 : 0)]).concat([["Enter", 1288]]), new Field("5")),
+  stopShortLonger: stopped("70044", 6, 250), stopLongest: stopped("6220000000044", 6, 900), stopShortLongest: stopped("70044", 6, 900), stopTwice: run([..."6220000000044"].map((c, i) => [c, 1000 + i * 6 + (i >= 4 ? 90 : 0) + (i >= 9 ? 120 : 0)]).concat([["Enter", 1288]]), new Field("5")),
   // a person: at 90 ms a key, a pair that rolled off two fingers in the middle, and Enter; three at once, and Enter a moment later
   personQuick: run(typed("1500", 1000, 90), new Field("")), personPair: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["Enter", 1280]], new Field("")),
   personName: run([["م", 1000], ["ح", 1080], ["م", 1090], ["د", 1170], ["ي", 1250], ["ن", 1330], [" ", 1410]], new Field("")), personRoll: run([["1", 1000], ["5", 1028], ["0", 1055], ["Enter", 1140]], new Field("")),
   // two pairs rolled off two fingers in one number; a slower pair, and a key a moment later, which is in the field at once
+  // a keyboard's «000» key sends three zeros at once: by itself, after a figure (how long after, and how long until Enter), and with no Enter
+  zeros: [60, 90, 200].flatMap((after) => [20, 40, 60, 100, 200].map((enter) => { const o = run([["5", 1000], ["0", 1000 + after], ["0", 1001 + after], ["0", 1003 + after], ["Enter", 1003 + after + enter]], new Field("")); return [o.scans.join("+"), o.value, o.passed.includes("Enter")]; })),
+  zerosAlone: run([["0", 1000], ["0", 1001], ["0", 1003]], new Field("5")), noEnter: run([["1", 1000], ["0", 1005], ["0", 1010]], new Field("5")),
+  stopThree: run([..."6220000000044"].map((c, i) => [c, 1000 + i * 6 + [4, 7, 10].filter((at) => i >= at).length * 100]).concat([["Enter", 1378]]), new Field("5")),
+  // three keys rolled at once, and the rest at a hand's pace; and three figures, then Enter a moment later
+  personStart: run([["1", 1000], ["2", 1009], ["3", 1018], ["4", 1130], ["5", 1250], ["Enter", 1330]], new Field("")), personThree: run([["1", 1000], ["2", 1009], ["3", 1018], ["Enter", 1078]], new Field("")),
+  personStartEnd: run([["1", 1000], ["2", 1009], ["3", 1018], ["4", 1130], ["5", 1250], ["Enter", 1259]], new Field("")), personPairEnd: run([["3", 1000], ["1", 1010], ["2", 1100], ["Enter", 1110]], new Field("")),
+  personPhone: run([["0", 1000], ["1", 1009], ["0", 1018], ..."12345678".split("").map((c, i) => [c, 1130 + i * 110]), ["Enter", 2010]], new Field("")),
   personPairs: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["7", 1200], ["Enter", 1290]], new Field("")), personRollOn: run([["1", 1000], ["5", 1028], ["0", 1100], ["Enter", 1250]], new Field("")) });
+// the search reads its own scans; a box of the program opens over the screen before the key at `cut` (Enter is the last one), and the screen is not active behind it unless it is the legal warning
+const opens = (keys, cut, { behind = true, value = "", other = "" } = {}) => {
+  const q = new Field(value), over = new Field(""), scans = []; q.id = "posQ"; over.id = other; let open = false, passed = [];
+  const d = createScanDetector({ onScan: (c) => scans.push(c), active: () => behind || !open, skip: (el) => /Q$/.test(el.id), setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
+  keys.forEach(([key, t, extra = {}], i) => { if (i === cut) open = true; const target = open ? over : q; let prevented = false;
+    d.keydown({ key, timeStamp: t, target, ctrlKey: !!extra.ctrl, repeat: !!extra.repeat, preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
+    if (prevented) return; if (key.length === 1 && !extra.ctrl) target.setRangeText(key, target.selectionStart, target.selectionEnd); if (target === over) passed.push(key); });
+  timers.splice(0).forEach((f) => f && f());
+  return [scans.join("+"), q.value, passed.join(""), q.events.includes("input")];
+};
+const BOX = burst("6220000000044", 1000, 6), hand = typed("alph", 100).slice(0, -1);
+Object.assign(out, { opensLegal: BOX.map((_, i) => i).slice(1).map((cut) => opens(BOX, cut)), opensOther: [1, 2, 4, 5].map((cut) => opens(burst("70044", 1000, 6), cut, { behind: false })),
+  opensAfterName: opens([...hand, ...BOX], 13), opensNever: opens(BOX, 99), opensPerson: opens([...hand, ["Enter", 700]], 2),
+  // the separator of a square code; the cursor goes to the other search, which reads its own; a key that is held down
+  opensSquare: opens([..."0106221043010359"].map((c, i) => [c, 1000 + i * 4]).concat([["Control", 1066], ["]", 1067, { ctrl: true }], ..."10ABC".split("").map((c, i) => [c, 1070 + i * 4]), ["Enter", 1092]]), 20),
+  opensRoll: opens([["1", 1000], ["5", 1028], ["0", 1036], ["Enter", 1044]], 2), opensOwn: opens(BOX, 9, { other: "exQ" }), opensHeld: opens([["1", 1000], ...Array.from({ length: 11 }, (_, i) => ["1", 1033 + i * 33, { repeat: true }]), ["Enter", 1390]], 10) });
 console.log(JSON.stringify(out));
 """
 
@@ -271,23 +295,44 @@ class TestScanDetector(unittest.TestCase):
         whole, short = ["6220000000044", "5", False], ["70044", "5", False]
         self.assertEqual(self.out["stopLong"], [whole] * 13)
         self.assertEqual(self.out["stopShort"], [short] * 5)
-        self.assertEqual(self.out["stopTwice"]["scans"], ["6220000000044"])
+        self.assertEqual((self.out["stopTwice"]["scans"], self.out["stopThree"]["scans"]), (["6220000000044"], ["6220000000044"]))
         # a longer one: whole once three keys have come. Before that the first keys stay in the field, and the rest is a code of nobody's, for it is eleven or twelve digits
         self.assertEqual([o[0] for o in self.out["stopLonger"]], ["220000000044", "20000000044"] + ["6220000000044"] * 11)
+        # and however long it is, up to a second (the independent review, 25/12/2026: at 0.4 s it was another medicine again)
+        self.assertEqual([o[0] for o in self.out["stopLongest"]], ["220000000044", "20000000044"] + ["6220000000044"] * 11)
         # a short one is waited for less at its Enter: a person's Enter comes a moment after his figures
-        self.assertEqual(self.out["stopShortLonger"][-1], ["", "570044", True])
+        for longer in ("stopShortLonger", "stopShortLongest"):
+            self.assertEqual(self.out[longer][2:], [short, short, ["", "570044", True]], longer)
         # a slow scanner: known for one at its eighth key. Before that nothing short is ever read out of it
         self.assertEqual([o[0] for o in self.out["stopSlow"]][7:], ["6220000000044"] * 6)
         self.assertTrue(all(len(o[0]) == 0 or len(o[0]) >= 8 for o in self.out["stopSlow"]), self.out["stopSlow"])
 
     def test_a_person_is_not_a_scanner_that_stops(self):
-        for case, value in (("personQuick", "1500"), ("personPair", "1500"), ("personRoll", "150"), ("personPairs", "15007"), ("personRollOn", "150"), ("personName", "محمدين ")):
+        for case, value in (("personQuick", "1500"), ("personPair", "1500"), ("personRoll", "150"), ("personPairs", "15007"), ("personRollOn", "150"), ("personName", "محمدين "),
+                            ("personStart", "12345"), ("personThree", "123"), ("personStartEnd", "12345"), ("personPairEnd", "312"), ("personPhone", "01012345678")):
             with self.subTest(case):
                 o = self.out[case]
                 self.assertEqual((o["scans"], o["value"]), ([], value))
                 if case != "personName":
                     self.assertIn("Enter", o["passed"])
         self.assertEqual(self.out["personRollOn"]["passed"], ["1", "0", "Enter"])
+
+    def test_a_key_that_sends_three_zeros_is_an_amount(self):
+        """«5», the «000» key and Enter a moment later: «000» was taken for a code, and 5 was left where he had typed 5000 (the independent review, 25/12/2026)."""
+        self.assertEqual(self.out["zeros"], [["", "5000", True]] * 15)
+        # and he sees the zeros at once: only what a machine sent is waited for
+        self.assertEqual([(self.out[k]["scans"], self.out[k]["value"], self.out[k]["waited"]) for k in ("zerosAlone", "noEnter")], [([], "5000", 105), ([], "5100", 1000)])
+
+    def test_a_box_that_opens_in_the_middle_of_a_code_leaves_it_whole(self):
+        """25/12/2026: the legal warning of one box opened in the middle of the next one's code, typed in the search. Enter closed it unread, and what was left of the code was another item's."""
+        self.assertEqual(self.out["opensLegal"], [["6220000000044", "", "", True]] * 13)           # and the search is told that its box is as it was
+        self.assertEqual(self.out["opensOther"], [["70044", "", "", True]] * 4)
+        self.assertEqual(self.out["opensAfterName"], ["6220000000044", "alph", "", True])          # the letters he had typed there stay
+        self.assertEqual(self.out["opensSquare"], ["010622104301035910ABC", "", "", True])
+        self.assertEqual(self.out["opensNever"], ["", "6220000000044", "", False])                 # the search reads its own scan, as before, and so does the other one
+        self.assertEqual(self.out["opensOwn"], ["", "622000000", "0044Enter", False])
+        self.assertEqual(self.out["opensPerson"], ["", "al", "phEnter", False])                    # a hand's keys are where they fell, and a key that is held down is a hand's
+        self.assertEqual((self.out["opensRoll"], self.out["opensHeld"][0]), (["", "150", "Enter", True], ""))
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):
