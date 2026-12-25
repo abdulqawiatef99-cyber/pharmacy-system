@@ -4,13 +4,16 @@ and what he was typing was gone. Synthetic data only."""
 import re
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 from app.catalog import service as cat
 from app.core import people
+from app.core.clock import local_day_bounds, local_today
 from app.finance import expenses, money
 from app.inventory import service as inv
 from app.inventory.counting import Counting
+from app.reports import hikma_claim
 from app.sales.cash import CashDrawer
 from app.sales.service import Sales
 from tests.fixtures.make_invoices import excel_invoice
@@ -19,6 +22,7 @@ from tests.pos_browser import run_node
 from tests.r3_debt import owe
 from tests.test_api import APICase
 from tests.test_estock_history_api import ApiBase
+from tests.test_money_wiring import WiringCase
 from tests.test_old_return_form import twenty_boxes
 
 SCRIPT = r"""
@@ -100,6 +104,10 @@ OLD_RETURN = r"""
     ['#/estock/sale/1', '/return', '#esRet', async () => { await p.click('#esRet'); await p.fill('#esRetF [data-line="1"]', '2'); await p.fill('#esRetF [name=reason]', 'تجربة'); await p.click('#esRetF button:not([type=button])'); }],
 """
 
+CLAIM = r"""
+    ['#/hikma-claim', '/issue', '#hkSave', async () => { await p.fill('#hkF', args[0]); await p.fill('#hkT', args[1]); await p.click('#hkGo'); await p.waitForSelector('#hkOut .totals'); await p.click('#hkSave:not([disabled])'); }],
+"""
+
 
 def script(forms: str, stays: str = "") -> str:
     return SCRIPT.replace("__FORMS__", forms).replace("__STAYS__", stays)
@@ -175,3 +183,19 @@ class TestALateAnswerOfAnOldInvoice(ApiBase):
         self.assertNotIn("errors", out)
         self.assertEqual(out["/return"][:4], HE_STAYS_ON_THE_SALE)
         self.assertTrue(out["/return"][4].startswith("✓ اتسجل المرتجع"), out)
+
+
+@needs_browser
+class TestALateAnswerOfTheClaim(WiringCase):
+    def test_a_claim_that_was_recorded_is_said_so_and_not_as_an_error(self):
+        last = local_today().replace(day=1) - timedelta(days=1)
+        cust = self.call("POST", "/api/customers", 201, json={"name": "فرع تجربة", "credit_limit": 10_000_000})["id"]
+        hikma_claim.save_settings(self.db, self.ctx, "shibin", cust)
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Probe Epsilon", "pack_size": 1, "public_price": 2000})
+        self.stock(item, 20, "15.00")
+        sale = self.sell(item, payments=[{"method": "credit", "amount": 4000}], customer=cust, units=2)
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (local_day_bounds(last)[0], sale["id"]))
+        out = run_node(self, script(CLAIM), OWNER_PW, last.replace(day=1).strftime("%d/%m/%Y"), last.strftime("%d/%m/%Y"))
+        self.assertNotIn("errors", out)
+        self.assertEqual(out["/issue"], [*HE_STAYS_ON_THE_SALE, "✓ المطالبة اتسجلت"])
