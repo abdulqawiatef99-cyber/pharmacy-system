@@ -11845,7 +11845,7 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
-      if (press && doing === v) doing = null;                // its words are used up now: the same name written again is another box
+      asked.delete(press);                                   // its words are used up now: the same name written again is another box
       const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
@@ -11909,10 +11909,10 @@ function drawPos(tabs) {
     }
     liveT = setTimeout(() => search(false, true).catch(() => {}), 250);
   });
-  // doing: the words whose search is on its way. Enter again on them is the same press, and so is Enter on the box that they have left (wordsUsed): each one used to add
-  // a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
-  let lastEnter = -Infinity, doing = null;
-  const asked = new Set();                                              // the Enters whose search is on its way. over: he has written over the words of that one since
+  // asked: the Enters whose search is on its way, each with its words. Enter again on them is the same press, and so is Enter on the box that they have left (wordsUsed):
+  // each one used to add a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026). over: he has written over them since
+  let lastEnter = -Infinity;
+  const asked = new Set();
   const typedOver = (all) => asked.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
   q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
   q.addEventListener("keydown", (e) => {
@@ -11927,7 +11927,7 @@ function drawPos(tabs) {
     const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
-    if (q.value && (e.repeat || q.value.trim() === doing)) return;
+    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim()))) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
@@ -11953,8 +11953,8 @@ function drawPos(tabs) {
     if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
     const press = { q, words: q.value, over: false };
-    asked.add(press); doing = v;
-    trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)).finally(() => { asked.delete(press); if (doing === v) doing = null; });
+    asked.add(press);
+    trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)).finally(() => asked.delete(press));
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));

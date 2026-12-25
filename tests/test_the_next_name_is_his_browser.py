@@ -65,6 +65,8 @@ NAMES = HEAD + SAID + r"""
     const sale = await next(); await list('Kolb'); const a = hold('line'); await enter(); await a.came; await type('Kolzeta'); const b = hold('line'); await enter(); await b.came; b.go(); a.go(); await answered(2); await quiet(); out.ahead = { sale, bill: await bill(), box: await box() }; }
   { // the same name written again while its first box is on its way is a second box
     const sale = await next(); await type('Probemol'); const a = hold('line'); await enter(); await a.came; await type('Probemol'); const b = hold('line'); await enter(); await b.came; a.go(); b.go(); await quiet(); out.twice = { sale, box: await box() }; }
+  { // and each of the two is one box, however often he presses, when the first is answered while the second is still looked for
+    const sale = await next(); await type('Probemol'); const a = hold('line'); await enter(); await a.came; await type('Probemol'); const i = hold('items'); await enter(); await i.came; a.go(); await answered(); await quiet(1); await enter(); await wait(200); await enter(); await quiet(1); i.go(); await quiet(); out.each = { sale, box: await box() }; }
   { // the next customer's name, typed while his invoice is opening
     const sale = await next(); await list('Probem'); const h = hold('line'); await enter(); await h.came; const m = hold('make'); await p.keyboard.press('Insert'); await m.came; await type('Kolz'); h.go(); await quiet(1); await type('eta'); m.go(); await moved(sale); await listed();
     out.customer = { sale, second: await on(), box: await box() }; await enter(); await quiet(); out.customer.bill = await bill(); }
@@ -147,8 +149,8 @@ class TestTheNextNameIsHis(APICase):
 
     def test_it_is_whole_whenever_the_answer_comes(self):
         out = self.play(NAMES)
-        over, piece, corrected, both, rest, ahead, twice, customer, button, closed, _ = (
-            out.pop(k) for k in ("over", "piece", "corrected", "both", "rest", "ahead", "twice", "customer", "button", "closed", "stop"))
+        over, piece, corrected, both, rest, ahead, twice, each, customer, button, closed, _ = (
+            out.pop(k) for k in ("over", "piece", "corrected", "both", "rest", "ahead", "twice", "each", "customer", "button", "closed", "stop"))
         first = {"typed": "KOLBARIN", "a box and a strip": "STRIPANOL", "an alternative": "KOLBARIN", "a quick button": "QUICKANOL"}
         self.assertEqual(len(out), 12)
         for name, got in out.items():
@@ -168,7 +170,8 @@ class TestTheNextNameIsHis(APICase):
         with self.subTest("all of it before any answer"):
             self.assertEqual((ahead["bill"], self.lines(ahead["sale"]), ahead["box"]), (["KOLBARIN", "KOLZETA"], ["KOLBARIN", "KOLZETA"], ""))
         with self.subTest("the same name again"):
-            self.assertEqual(([r["q"] for r in self.db.all("SELECT qty_base q FROM sale_lines WHERE sale_id=?", (twice["sale"],))], twice["box"]), ([2], ""))
+            for got in (twice, each):
+                self.assertEqual(([r["q"] for r in self.db.all("SELECT qty_base q FROM sale_lines WHERE sale_id=?", (got["sale"],))], got["box"]), ([2], ""))
         with self.subTest("the next customer's"):
             self.assertEqual((self.lines(customer["sale"]), customer["box"], self.lines(customer["second"]), customer["bill"]), (["PROBEMOL"], "Kolzeta", ["KOLZETA"], ["KOLZETA"]))
             self.assertEqual((self.lines(button["sale"]), button["box"], self.lines(button["second"])), ([], "Kolzeta", ["QUICKANOL"]))
