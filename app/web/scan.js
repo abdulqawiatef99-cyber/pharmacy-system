@@ -75,9 +75,9 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
   const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation?.(); };
   // a long code (product barcode, GS1) may come at the normal scanner pace; a short one (the shop's 3-5 digit
   // labels) only at a pace no hand reaches, so an amount rolled fast on the number pad stays an amount
+  const isScan = () => buf.length >= minLength && worst <= (buf.length >= longLength ? gap : shortGap);
   // beyond doubt: three keys at a pace no hand keeps, or a long code at a scanner's
   const sure = () => (quick >= 2 && worst <= shortGap) || (buf.length >= longLength && worst <= gap);
-  const isScan = () => buf.length >= minLength && (stops ? sure() : worst <= (buf.length >= longLength ? gap : shortGap));
   // a stop inside the code: a long one once it is a scanner's beyond doubt; before that one short one, while nothing that came was slower than a scanner
   const goesOn = (ms, enter) => ms <= gap || (sure() ? ms <= (enter && buf.length < longLength ? gap * 3 : pause) : !stops && worst <= shortGap && ms <= gap * 3);
   const took = (ms) => { if (ms <= gap) { worst = Math.max(worst, ms); quick += 1; } else stops += 1; };
