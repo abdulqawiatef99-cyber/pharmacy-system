@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 
 from .. import config as config_mod
 from ..catalog import gs1, matching, repack, service as catalog
-from ..catalog.normalize import normalize_barcode, normalize_text
+from ..catalog.normalize import new_card_name, normalize_barcode, normalize_text
 from ..core import accounts, audit, notify
 from ..core.backup import ORG_FOLDERS
 from ..core.clock import paper_day_sql
@@ -651,9 +651,10 @@ class Purchasing:
                 cands = matching.fuzzy_candidates(self.db, ctx.org_id, l["raw_name"], 5)
                 if l["item_id"] and l["item"] and all(c.item_id != l["item_id"] for c in cands):
                     # found by its barcode or the supplier's code, and written under another name: shown too, or nobody could say yes to it
-                    cands.insert(0, matching.Candidate(l["item_id"], l["item"]["name_en"] or l["item"]["name_ar"], round(matching._label_score(
-                        self.db, ctx.org_id, l["item_id"], l["raw_name"]), 4), [l["match_method"]]))
+                    cands.insert(0, matching.Candidate(l["item_id"], l["item"]["name_en"] or l["item"]["name_ar"], matching.paper_score(
+                        self.db, ctx.org_id, l["item_id"], l["raw_name"]), [l["match_method"]]))
                 l["candidates"] = [c.__dict__ for c in cands]
+                l["new_name"] = next(iter(new_card_name(l["raw_name"]).values()))
         inv["acknowledged_issues"] = json.loads(inv["acknowledged_issues"])
         inv.pop("raw_extraction", None)
         inv["pay"] = self.pay_plan(ctx, inv)
@@ -1600,7 +1601,8 @@ class Purchasing:
             line = next((l for l in lines if l["id"] == line_id), None)
             if not line:
                 raise NotFound(msg("purchase.line_missing"))
-            data = {"name_en": line["raw_name"], **item}
+            # one box for the name on that screen, whatever its language: it is kept in the card's box of that language
+            data = {**item, **({} if item.get("name_ar") else {"name_en": None, **new_card_name(str(item.get("name_en") or line["raw_name"]))})}
             if ctx.allowed("items.price"):
                 data.setdefault("public_price", line["public_price"])
             barcodes = [line["raw_barcode"]] if line["raw_barcode"] else []
