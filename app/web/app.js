@@ -4768,7 +4768,10 @@ app.addEventListener("change", async (e) => {
 async function linkGuess(go) {
   const pick = $(`[data-pick="${go.dataset.link}"]`), chosen = pick?.selectedOptions[0], row = go.closest("tr").rowIndex;
   if (!CUR || !pick.value || go.disabled || PG_SAVING) return;
-  if (+chosen.dataset.near < 0.8 && !confirmInline(go)) {
+  const far = +chosen.dataset.near < 0.8, soon = go.dataset.armed && Date.now() - go._asked < 1000;
+  if (far) go._asked = Date.now();                                  // a key held down or tapped on is still the press that asked: the answer comes after a pause
+  if (far && soon) return;
+  if (far && !confirmInline(go)) {
     toast(`الصنف ده شبه الاسم المكتوب ${Math.round(chosen.dataset.near * 100)}% بس. لو هو نفس الصنف اضغط تاني، والبرنامج هيفتكره للمورد`, "warn");
     return;
   }
@@ -4777,8 +4780,10 @@ async function linkGuess(go) {
 }
 app.addEventListener("click", (e) => { const go = e.target.closest?.("[data-link]"); if (go) linkGuess(go); });
 app.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.repeat && e.target.matches?.("[data-link]")) e.preventDefault();         // held down from the line before: no press of this one
   if (e.key !== "Enter" || !e.target.matches?.("select[data-pick]")) return;
   e.preventDefault();
+  if (e.repeat) return;
   $(`[data-link="${e.target.dataset.pick}"]`)?.click();
 });
 
@@ -11712,6 +11717,40 @@ async function renderQuick() {
     const x = list[+b.dataset.q]; addItem(x, x.is_service || x.pack_size === 1 ? 0 : 1, x.is_service || x.pack_size === 1 ? 1 : 0);
   }));
 }
+// F9 ends this customer's invoice, so a box scanned while his sale is on its way is for the next one. Its keys fell on a screen that was asleep: the box was on no
+// invoice, with no word; and when the answer came in the middle of the code, what was left of it («0044») was another item's own code, and that medicine went
+// on the next customer's invoice (25/12/2026). A code that began before the answer is one code to its end, and is typed in no box, whatever has the cursor by then
+const LATE = { f9: null, code: "", at: -Infinity };
+window.addEventListener("keydown", (e) => {                      // before the detector's own listener (posScanStop, below)
+  const beside = /^(Control|Alt|Shift|AltGraph|F12)$/.test(e.key || "") || e.ctrlKey || e.altKey || e.metaKey;      // what a scanner sends between the characters
+  const key = !beside && !e.repeat && e.key?.length === 1, pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;
+  // three keys no hand is as quick as, and it is a scan: a pause inside it does not cut it
+  if (!LATE.f9 || e.timeStamp - LATE.at > (LATE.code.length < 3 ? pace : 3 * pace) || (!key && !beside && e.key !== "Enter")) {
+    LATE.f9 = key && POS.completing && location.hash.startsWith("#/pos") && !dialogOpen() ? POS.f9 : null;
+    LATE.code = e.key; LATE.at = e.timeStamp;
+    return;
+  }
+  e.preventDefault(); e.stopImmediatePropagation();
+  LATE.at = e.timeStamp;
+  if (key && (LATE.code += e.key).length === 3) POS.f9.scans += 1;      // known for a scan from here on: a press that waited is not pressed for him
+  if (e.key !== "Enter") return;
+  if (LATE.code.length >= 3) { POS.scanAt = e.timeStamp; scanAfterF9(LATE.code, LATE.f9); }
+  LATE.f9 = null;
+}, true);
+async function scanAfterF9(code, f9) {
+  await f9.done;
+  while (POS.completing) await POS.f9.done;      // the press that waited had begun already when the code was known for one: its answer is the sale's
+  if (SALE?.id === f9.sale) {                    // it was not sold: the box may be his or the next one's, so it goes on neither, and he is told
+    const found = await findItems(code, 8, "first", true, true).catch(() => null), rows = found?.items || [];
+    if (typeof scanMissed === "function") return scanMissed(code, rows, "مُسح بعد «إتمام البيع»، ولم يتم البيع", f9.sale);      // the red line that waits for his hand, once it is there
+    if ($("#posRes") && SALE?.id === f9.sale) $("#posRes").innerHTML = `<p class="badge b-err">✕ <b>${rows.length === 1 ? itemHtml(rows[0]) : `<bdi>${esc(code)}</bdi>`}</b> — <span>ليست على الفاتورة: مُسحت بعد «إتمام البيع»، ولم يتم البيع</span></p>`;
+    return;
+  }
+  if (!SALE || !location.hash.startsWith("#/pos")) return toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true);
+  const panel = $("#saleDone"), early = (n) => { if (panel) panel.dataset.early = +(panel.dataset.early || 0) + n; };
+  early(1);                                      // the change he owes the last customer stays in sight: this box was scanned before it was shown
+  try { await POS.scan(code); } finally { early(-1); }
+}
 
 const newTab = () => openTab(null);
 // U4-22: a scan while the focus is in any other field of the sale screen (discount, customer, payment, a button)
@@ -13058,6 +13097,8 @@ async function complete(findings = null) {
   // screen looked like a button that stopped working (manager, 06/12).
   if (POS.completing) { POS.again = { id: SALE?.id, version: SALE?.version, total: SALE?.total }; return; }
   POS.completing = true;
+  let over;
+  const f9 = POS.f9 = { sale: SALE.id, scans: 0, done: new Promise((ok) => { over = ok; }) };      // for what is scanned from here on (scanAfterF9)
   POS.again = false;
   // Only a completion the server itself refused (or that failed on the way) may be pressed again for the cashier.
   // Every other way out of this press (an item that was not added, an edit that was not saved, a customer to
@@ -13104,6 +13145,7 @@ async function complete(findings = null) {
   finally {
     app.inert = false;
     POS.completing = false;
+    over();
     const then = POS.then; POS.then = null;
     if (then && then.sale === sid && SALE?.id !== sid && location.hash.startsWith("#/pos")) { location.hash = then.hash; return; }      // sold: now the key he pressed
     const b = $("#posDone");                       // the same button, unless the screen was redrawn meanwhile
@@ -13114,6 +13156,7 @@ async function complete(findings = null) {
     // onto it sent the old total and left the cashier on «المدفوع لا يساوي المطلوب» with no way forward (reviewer,
     // 06/12). So the invoice is read again here, and a read that fails is never replayed.
     if (POS.again && !POS.againOk) POS.again = false;
+    if (f9.scans) POS.again = false;               // a box was scanned behind it: he looks first
     if (POS.again) {
       const waited = POS.again; POS.again = false;
       // the press belongs to the invoice it was made on: once that invoice is sold (or the screen moved to another
@@ -13128,6 +13171,7 @@ async function complete(findings = null) {
           SALE = now; renderCart(); renderSide();      // the new total on the screen, so the next press sells it
           toast("الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني", true);
         } else setTimeout(() => {          // checked again when it runs: the screen must still be on that same invoice
+          if (f9.scans) return;            // and no box was scanned since (Codex P2 on #1024)
           if (SALE?.id === waited.id && SALE.version === waited.version && SALE.total === waited.total && !POS.completing) complete();
         }, 0);
       }
@@ -13272,7 +13316,7 @@ async function finishSale(findings, sid) {
 // now ends on a panel that stays until the cashier moves on: the invoice number, the total, the change and what
 // the printer and the drawer actually answered, with the receipt one press away. The toast alone lasts three
 // seconds and the screen redraws to a new empty invoice, which is what looked like a close with nothing in it.
-function saleDoneClose() { $("#saleDone")?.remove(); }
+function saleDoneClose() { const box = $("#saleDone"); if (!+box?.dataset.early) box?.remove(); }      // not by a box scanned before it was shown (scanAfterF9)
 function saleDoneReceipt(text, saleId) {
   const at = $("#saleDoneRcpt"), box = at?.closest("#saleDone");
   if (!at) return;
@@ -13280,7 +13324,7 @@ function saleDoneReceipt(text, saleId) {
   at.textContent = text;
 }
 function showSaleDone(sale) {
-  saleDoneClose();
+  $("#saleDone")?.remove();
   const box = document.createElement("div");
   box.id = "saleDone"; box.className = "panel sale-done noprint"; box.dataset.sale = sale.id;
   box.setAttribute("role", "status"); box.setAttribute("aria-live", "polite");
@@ -13295,8 +13339,8 @@ function showSaleDone(sale) {
   if (at) at.parentNode.insertBefore(box, at); else document.body.append(box);
   // printing v2: the receipt goes to the printer; a page is only the dialog's choice, never opened here
   $("#saleDonePrint").addEventListener("click", () => printDoc("receipt", sale.id, { given: sale.given }));
-  $("#saleDoneNew").addEventListener("click", () => { saleDoneClose(); $("#posQ")?.focus(); });
-  $("#saleDoneX").addEventListener("click", saleDoneClose);
+  $("#saleDoneNew").addEventListener("click", () => { box.remove(); $("#posQ")?.focus(); });
+  $("#saleDoneX").addEventListener("click", () => box.remove());
   return box;
 }
 // what the panel says about the receipt: the printer's own answer, never a guess. "browser" is only the owner's
