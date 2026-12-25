@@ -196,6 +196,15 @@ class TestTheWayBack(Two):
         self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 5, "stayed": 6})                                 # the two, and the three of the other lot
         self.assertEqual((list(self.lots(self.kept).values()), sorted(self.lots(self.gone).values())), ([4], [2, 3]))
 
+    def test_a_box_given_back_is_of_its_own_sale(self):
+        """Ten were sold before the merge and all that came with it after it; two of the first sale come back, and none of them is the merge's."""
+        first = self.sell(self.kept, 10)
+        run = self.merge()["merge"]
+        self.sell(self.kept, 6)
+        Sales(self.db).return_items(self.ctx, first["id"], {first["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 3, "stayed": 6})                                 # the other lot alone
+        self.assertEqual((list(self.lots(self.kept).values()), list(self.lots(self.gone).values())), ([2], [3]))
+
     def test_a_purchase_cancelled_since_takes_its_own_boxes(self):
         run = self.merge()["merge"]
         self.sell(self.kept, 13)
