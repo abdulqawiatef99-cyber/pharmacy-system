@@ -60,6 +60,8 @@ const { chromium } = require('playwright');
   // the same while its invoice was still being opened: the sale screen shows no tab for it; and when nothing else was open, and it is the one that came there, it is the next customer's now
   await start('#/pos'); await p.waitForSelector('#posQ'); await wait(300); await p.keyboard.press('F7'); await find(1); await hold('/api/sales'); await box(false); await held(); await sale(); await go(); out.opened = await next();
   await start('#/exchange'); await find(1); await hold('/api/sales'); await box(false); await held(); await sale(); await go(); out.taken = await next();
+  // nobody answered when it was being closed (a phone that lost the Wi-Fi): it is closed the next time the open invoices are read, and no tab of it stays
+  await start('#/exchange'); await find(1); await box(); await p.route('**/discard', (r) => r.abort()); await p.evaluate(() => { location.hash = '#/home'; }); await wait(3500); await p.unroute('**/discard'); await sale(); await closed(1); await quiet(); out.lost = await next();
 
   // «سجّل», and he goes on to the next customer while it is being recorded: it is recorded, he is told, and stays where he is
   const fill = async (why) => { await p.fill('#exSale [data-xr]', '1'); await p.fill('#exWhy', why); await wait(250); };
@@ -89,7 +91,7 @@ class AnExchangeHeLeft(APICase):
         out = run_node(self, SCRIPT, "owner", OWNER_PW, SOLD, NEW, NEXT)
         self.assertEqual(out["held"], [[], ["ALPHAZETA"]])                                   # while he is on it, it is open
         left = "لم يُسجَّل المرتجع والاستبدال: تركت فاتورته قبل أن يتم. لتسجيله افتحها من جديد"
-        for way, said in (("back", left), ("first", left), ("again", ""), ("elsewhere", ""), ("sale", left), ("opened", left), ("taken", left)):
+        for way, said in (("back", left), ("first", left), ("again", ""), ("elsewhere", ""), ("sale", left), ("opened", left), ("taken", left), ("lost", "")):
             with self.subTest(way):                                                          # one empty invoice, and the next customer's box alone on it
                 self.assertEqual(out[way], {"tabs": [0], "bill": 0, "said": said, "open": [["CORVANOL"]]})
         self.assertEqual(out["anew"], [["ALPHAZETA"]])                                       # loaded again, and begun again: the new one alone

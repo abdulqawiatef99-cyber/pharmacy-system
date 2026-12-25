@@ -9035,7 +9035,10 @@ function exchangeLeft(id = exKept()) {
   EX_HIDDEN.add(id);
   if (POS.tabs) POS.tabs = POS.tabs.filter((t) => t.id !== id);       // the same, beside the one the screen stands on
   $(`.tabs [data-tab="${CSS.escape(id)}"]`)?.remove();
-  api(`/api/sales/${id}/discard`, { method: "POST", body: {}, quiet403: true }).catch(() => EX_HIDDEN.delete(id));      // refused: it was recorded, or closed, by then
+  api(`/api/sales/${id}/discard`, { method: "POST", body: {}, quiet403: true }).catch((err) => {      // refused: it was recorded, or closed, by then
+    EX_HIDDEN.delete(id);
+    if (FAR.includes(err.code) && !exKept()) exKeep(id);      // nobody answered: it is closed when the open invoices are read next (openDrafts), and the next customer's box is never on it
+  });
 }
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
