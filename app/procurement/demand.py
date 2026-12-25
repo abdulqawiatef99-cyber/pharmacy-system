@@ -304,7 +304,7 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
         if item_id == kept:
             old = monthly(db, ctx, months=months, today=today, item_id=gone)["items"].get(gone, {})
             per = {mo: [Fraction(c["units"]), c["events"]] for mo, c in old.items()}
-            share = Fraction(pack[kept], (db.one("SELECT pack_size p FROM items WHERE id=?", (gone,))["p"] or 1))
+            share = Fraction(pack[kept], (db.one("SELECT pack_size p FROM items WHERE id=? AND org_id=?", (gone, ctx.org_id))["p"] or 1))
         elif item_id is None:
             per, share = acc.pop(gone, {}), Fraction(pack[kept], pack[gone])
         else:
