@@ -121,6 +121,11 @@ class ParsedName:
     skeleton: str = ""
     price: str | None = None          # written inside the name by a supplier («... 20 قرص 640ج»)
 
+    def around_price(self) -> tuple[str, str, float] | None:
+        """What is written before the price inside the name, what is after it, and the price: next month only the last one is new."""
+        m = _P_PRICE.search(f" {self.norm} ") if self.price else None
+        return (m.string[:m.start()].strip(), m.string[m.end():].strip(), float(self.price)) if m else None
+
 
 _N_THOUSAND = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")       # «1,000» is a thousand, as the sale reads it (app/sales/named.py)
 _N_COMMA = re.compile(r"(?<=\d),(?=\d)")

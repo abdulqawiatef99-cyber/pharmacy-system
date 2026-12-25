@@ -4306,7 +4306,7 @@ function renderLine(l) {
     const c = l.candidates || [];
     match = `<div class="cands">${c.length ? `<select data-pick="${esc(l.id)}" aria-label="الصنف الصحيح" ${draft ? "" : "disabled"}>
       <option value="">— اختر الصنف الصحيح —</option>
-      ${c.map((x) => `<option value="${esc(x.item_id)}" data-near="${x.score}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%${x.reasons?.[0] === "barcode" ? "، بالباركود" : ""})</option>`).join("")}
+      ${c.map((x) => `<option value="${esc(x.item_id)}" data-near="${x.score}" ${x.item_id === l.item_id ? "selected" : ""}>${esc(x.label)} (${Math.round(x.score * 100)}%${x.reasons?.[0] === "barcode" ? "، بالباركود" : x.reasons?.[0] === "alias" ? "، قلت عليه قبل كده" : ""})</option>`).join("")}
     </select>${draft ? ` <button type="button" class="btn small" data-link="${esc(l.id)}" ${c.some((x) => x.item_id === l.item_id) ? "" : "disabled"}>✓ هو ده</button>` : ""}` : `<span class="badge b-err">غير موجود</span>`}
     </div>`;
   }
