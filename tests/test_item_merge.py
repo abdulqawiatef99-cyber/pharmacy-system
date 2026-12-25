@@ -514,6 +514,46 @@ class TestWhatStopsIt(Two):
         with self.db.transaction():
             self.db.execute("UPDATE batches SET public_price=4000 WHERE id=?", (lot,))
         self.assertEqual(self.why(), [])
+        with self.db.transaction():                                                        # sold out before the merge, and two of them given back after it
+            self.db.execute("UPDATE batches SET public_price=4500 WHERE id=?", (lot,))
+            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=-2, batch_id=lot, movement_type="sale", unit_cost=Decimal(18))
+        run = self.merge()["merge"]
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=2, batch_id=lot, movement_type="sale_return", unit_cost=Decimal(18))
+        self.not_brought(run, "بسعر 45.00 والتاني بسعر 40.00")
+        self.assertEqual(mg.undo(self.db, self.ctx, run)["stayed"], 0)                     # and taking the merge back is always there
+
+    def not_brought(self, run, words):
+        before = {i: self.lots(i) for i in (self.kept, self.gone)}
+        with self.assertRaises(Conflict) as e:
+            mg.bring(self.db, self.ctx, run)
+        self.assertIn(words, str(e.exception))
+        self.assertEqual((e.exception.code, {i: self.lots(i) for i in before}), ("merge_refused", before))
+
+    def test_boxes_given_back_after_it_are_asked_what_the_merge_asks(self):
+        """Units of no lot, sold at the old price while the card that stayed has a new one; and the hospital's, which became the pharmacy's to sell."""
+        run = self.merge()["merge"]
+        self.stock(self.gone, None, None, 2, "18")
+        cat.update_item(self.db, self.ctx, self.kept, {"public_price": 4500})
+        self.not_brought(run, "بسعر 40.00 والتاني بسعر 45.00")
+        cat.update_item(self.db, self.ctx, self.kept, {"public_price": 4000})
+        lot = new_id()
+        with self.db.transaction():
+            self.db.execute("INSERT INTO batches (id, org_id, item_id, batch_no, expiry_date, expiry_precision, owner) VALUES (?,?,?,'H1',?,'day','hospital')", (lot, self.ctx.org_id, self.gone, FAR.isoformat()))
+            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=2, batch_id=lot, movement_type="sale_return", unit_cost=Decimal(18))
+        self.not_brought(run, "مخزن المستشفى")
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=-2, batch_id=lot, movement_type="sale", unit_cost=Decimal(18))
+        count = Counting(self.db).create(self.ctx, title="جرد", scope="items", item_ids=[self.kept])
+        self.not_brought(run, "جرد مفتوح")
+        with self.assertRaises(Conflict) as e:
+            mg.undo(self.db, self.ctx, run)
+        self.assertIn("جرد مفتوح", str(e.exception))
+        Counting(self.db).cancel(self.ctx, count["id"] if isinstance(count, dict) else count)
+        cat.update_item(self.db, self.ctx, self.kept, {"status": "inactive"})
+        self.not_brought(run, "موقوف")
+        cat.update_item(self.db, self.ctx, self.kept, {"status": "active"})
+        self.assertEqual(mg.bring(self.db, self.ctx, run), {"units": 2})
 
     def notice(self, lot):
         """An official notice of one lot; the match of each card's lot with that number."""
