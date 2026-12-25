@@ -417,15 +417,16 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
 
 # Which reading of the names (`normalize_text`, `parse_name`) the kept keys are of, for each pharmacy in org_settings. Raise it with every change that reads
 # a name otherwise: they are read again once, at the next start. 1 was release 43, the points alone; it wrote «names_read_with_their_point». 2: the thousands
-# and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»
-READING, READING_KEY = 4, "names_reading"
-_READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s*e|egp|ق(?!\w)|م(?!\w)|ملل|مل[يى]|مكجم|ميكروجم)|جيل|امبول[ةه]", re.I)            # what a name must hold for a new reading to touch it
+# and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»; 5: «40-12.5 مجم», «24 قرص #2شريط», «30قراص», «#وحدة», «ثلاجة», «1 ج»
+READING, READING_KEY = 5, "names_reading"
+_READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s*e|egp|ق(?!\w)|م(?!\w)|ملل|مل[يى]|مكجم|ميكروجم)|جيل|امبول[ةه]"
+                             r"|[0-9٠-٩]\s*[-\u2013÷]\s*[0-9٠-٩]|شر+ا?يط|strip|قرا[صس]|[تث]لاج|يرتجع|وحد", re.I)            # what a name must hold for a new reading to touch it
 
 
 def _read_again(db: Database) -> None:
     """«.5 mg» was kept as 5 and «1,000 mg» as 1 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
     suppliers' lists that hold such a number are read again, once in each pharmacy, and only what reads otherwise is written: its keys,
-    never a name. A line of a list that the program had linked by itself is looked at again; what a person linked stays."""
+    never a name. A line of a list that the program had linked by itself is looked at again, and so is one that it did not find; what a person said stays."""
     from .service import read_from_names
     for org in [r["id"] for r in db.all("SELECT id FROM organizations")]:
         done = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org, READING_KEY))
@@ -454,6 +455,9 @@ def _read_again(db: Database) -> None:
                 db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, lid))
                 db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
                            " AND match_status='auto'", (org, lid))
+            # «غير موجود», or a guess, in a list that is still compared: the item may be found by the new reading, and nobody has answered it yet
+            db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND match_status IN"
+                       " ('suggested','unmatched') AND list_id IN (SELECT id FROM supplier_lists WHERE org_id=? AND status='current')", (org, org))
             db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT (org_id, key) DO UPDATE SET value=excluded.value", (org, READING_KEY, str(READING)))
 
 

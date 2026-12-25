@@ -26,7 +26,7 @@ _FORMS: list[tuple[str, str]] = [
     (r"f\.?\s?c\.?\s?tabs?|film\s?coated\s?tabs?", "tab"),
     (r"eff(?:ervescent)?\.?\s?tabs?|فوار", "eff"),
     (r"chewable\s?tabs?|مضغ", "chew"),
-    (r"tablets?|tabs?|tab\b|قرص|اقراص|اقرص|(?<=\d) ق", "tab"),          # «30 ق», as some suppliers write it
+    (r"tablets?|tabs?|tab\b|قرص|اقراص|اقرص|قراص|قراس|(?<=\d) ق", "tab"),          # «30 ق», as some suppliers write it, and «30قراص»
     (r"capsules?|caps?|cap\b|كبسوله|كبسول|كبسولات", "cap"),
     (r"syrup|syr|شراب", "syrup"),
     (r"suspension|susp|معلق", "susp"),
@@ -55,7 +55,7 @@ _FORM_RES = [(re.compile(rf"(?<![a-z؀-ۿ])(?:{p})(?![a-z؀-ۿ])"), c)
 # parse_name reads the name 24 times; a plain `in` test says which patterns cannot match, so a name
 # pays for the regexes of its own form only (30,000 names: tests/test_search_build_speed.py).
 _FORM_NEEDLES: tuple[tuple[str, ...], ...] = (
-    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "اقراص", "اقرص", " ق"),
+    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "قرا", "اقرص", " ق"),
     ("cap", "كبسول"), ("syr", "شراب"), ("susp", "معلق"), ("drop", "نقط", "نقاط"),
     ("amp", "امبول", "حقن"), ("vial", "فيال"), ("inj",), ("cream", "crm", "كريم"), ("oint", "مرهم"),
     ("gel", "جل", "جيل"), ("supp", "لبوس", "اقماع"), ("sach", "اكياس", "كيس", "ظرف"),
@@ -227,9 +227,28 @@ _P_PRICE = re.compile(r"(?<= )([5-9]|\d{2,6})(\.\d+)? (?:ج(?: م)?|جنيه|le|
 _DASH_PRICE = re.compile(r"[-\u2013]\s*[\d.,٫٬]+\s*(?:ج|l\.?\s*e|egp)", re.I)
 
 
+_ONE = r"\d+(?:[.,٫]\d+)?"
+# «40-12.5 مجم», «50÷1000 م» and «5-160-12.5 مجم» are combined strengths, as «40/12.5 مجم» is: 169 of 3,556 real names, each read by eye (25/12/2026). Only the last
+# number was read as one. The 10 of «كيو10-240 مجم» and the 3 of «د3-1000» belong to the name
+_COMBINED = re.compile(rf"(?:(?<![\w.,٫])|(?<=[\u0621-\u064a]{{3}})(?<!كيو)(?<!وميجا)|(?<=[a-z]{{3}})(?<!omega)(?<!coq))({_ONE})\s*[-\u2013÷]\s*"
+                       rf"(?={_ONE}(?:\s*[-\u2013÷]\s*{_ONE})*\s*(?:mc?g|مجم|ملجم|مللجم|مج|مكجم|ميكروجم|ميكروجرام|م)(?![a-z\u0600-\u06ff]))", re.I)
+# what is written beside a name and names nothing: where it is kept, that it is not taken back, and «#وحدة» of a card that is sold by the piece («100 وحدة» is a strength)
+_P_NOTE = re.compile(r" (?:لا ?يرتجع|[تث]لاجه|(?<=[\u0621-\u064a] )وحده)(?= )")
+_P_GRAM = re.compile(r"(?<= )([1-4](?:\.\d+)?|0\.\d+) ج(?= )")                      # «1 ج 14 قرص»: nothing in the box costs a pound
+_P_COUNTED = re.compile(r"(?<= )(\d{1,4}) (?:قرص|ا?قراص|قراس|اقرص|كبسول|ا?مبول|لبوس|كيس|اكياس|tab|cap|amp|supp|sach)")
+_STRIP = re.compile(r"شر+ا?يط|strips?")
+_TIMES_STRIPS = re.compile(r"[*×xX]\s*\d+\s*(?:شر|strip)")                          # «10 قرص* 10 شريط» may be a hundred: both numbers stay, and it is asked about
+
+
 def parse_name(raw: str) -> ParsedName:
     norm = normalize_text(raw)
     work = f" {norm} "
+    if raw and _COMBINED.search(raw):
+        work = f" {normalize_text(_COMBINED.sub(r'\1/', raw))} "
+    if "يرتجع" in work or "لاجه" in work or " وحده" in work:
+        work = _P_NOTE.sub("", work)
+    if " ج " in work and not _DASH_PRICE.search(raw):
+        work = _P_GRAM.sub(r"\1 جم", work)
     if "/" in work:
         work = _P_SLASH.sub(" ", work)
     # "S.R." / "X.R." are normalized to "s r": rejoin so the release modifier is kept
@@ -270,6 +289,10 @@ def parse_name(raw: str) -> ParsedName:
         pack = int(m.group(1) or m.group(2))
         work = _COUNT_RE.sub(" ", work)
     tokens = [t for t in work.split() if t]
+    if ("شر" in work or "strip" in work) and not _TIMES_STRIPS.search(raw):
+        i = next((i for i, t in enumerate(tokens[1:]) if _STRIP.fullmatch(t) and tokens[i].isdigit() and int(tokens[i])), None)
+        if i is not None and any(int(n) % int(tokens[i]) == 0 for n in _P_COUNTED.findall(f" {norm} ")):
+            del tokens[i:i + 2]                          # «24 قرص #2شريط» holds 24, and its strips count nothing more
     nums = [i for i, t in enumerate(tokens) if t.isdigit()]
     if pack is None and nums and form:
         # with a dosage form, the last bare number is the pack count ("Omega 3 30 caps")

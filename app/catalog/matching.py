@@ -32,7 +32,7 @@ NAME_CONFLICT_MAX = 0.45   # a learned writing whose card has been given another
 # One word written twice: a letter or two otherwise, or in the other script by its consonants. Measured on 195 pairs of one item, a pharmacy's name for it
 # and a supplier's, on the pairs of neighbours in that supplier's list, and on 168 trade names in both scripts (25/12/2026)
 WORD_MIN, OTHER_SCRIPT_MIN, GLUED_MIN = 0.8, 0.6, 0.95
-_DENIALS = frozenset(("strength_mismatch", "form_mismatch", "form_differs", "content_mismatch", "pack_mismatch", "modifier_mismatch"))
+_DENIALS = frozenset(("strength_mismatch", "strength_order", "form_mismatch", "form_differs", "content_mismatch", "pack_mismatch", "modifier_mismatch"))
 
 
 @dataclass
@@ -105,7 +105,14 @@ def _all_grams(it) -> set[str]:
 @lru_cache(maxsize=4096)
 def _amount(strength: str | None) -> str | None:
     """«0.5mg» and «500mcg» are one amount. For comparing only: a card keeps its strength as it is written."""
-    return strength and re.sub(r"([\d.]+(?:/[\d.]+)*)mg", lambda m: "/".join(_fmt_num(float(x) * 1000) for x in m[1].split("/")) + "mcg", strength)
+    return strength and re.sub(r"([\d.]+(?:/[\d.]+)*)mg", lambda m: "/".join(_fmt_num(float(x) * 1000) for x in m[1].split("/")) + "mcg", strength).replace("mcg+", "/")
+
+
+@lru_cache(maxsize=4096)
+def _other_order(a: str | None, b: str | None) -> bool:
+    """«10/20 مجم» and «20/10 مجم»: one supplier names the two substances of a tablet the other way round. In some brands 5/10 and 10/5 are two medicines, so
+    the card is offered and a person says."""
+    return bool(a and b and a != b and "/" in a) and sorted(re.findall(r"[\d.]+|[a-z]+", a)) == sorted(re.findall(r"[\d.]+|[a-z]+", b))
 
 
 def _attrs(it) -> tuple:
@@ -424,6 +431,20 @@ def letters_similarity(db: Database, org_id: str, raw_name: str, item_id: str, s
 _SKIN = frozenset(form for form, group in FORM_GROUP.items() if group == "topical")
 
 
+@lru_cache(maxsize=4096)
+def _figures(strength: str | None) -> frozenset:
+    """The figures of a strength in units of weight, as `_numbers` keeps them («50/1000mg»: 50 and 1000)."""
+    return frozenset(re.sub(r"\D", "", x) for x in re.findall(r"[\d.]+", strength)) if strength and re.fullmatch(r"[\d./+mcg]+(?:mc?g|iu)", strength) else frozenset()
+
+
+def _said_bare(qn: frozenset, qs: str | None, it: _IndexedItem) -> bool:
+    """«كونكور 5 بلاس» and «كونكور 5 مجم بلاس»: the one number that only one of the two names has is the strength of the other, its unit left out. Such a line
+    was answered with no item at all, as if it were another; it is offered now, and asked about, for one of the two says no strength."""
+    if qs:
+        return not it.strength and any(not qn - n and n - qn == _figures(qs) for n in it.numbers)
+    return any(not n - qn and qn - n == _figures(it.strength) for n in it.numbers)
+
+
 def _another_shape(q_form: str | None, it_form: str | None) -> bool:
     """The cream, the ointment, the gel and the lotion of one brand are four medicines: on a real list of 2,724 names each of the twelve lines
     that would have been linked by themselves to another item was such a pair (25/12/2026). In the other groups the words are written one for
@@ -445,7 +466,11 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
             score *= 0.94
             reasons.append(f"{code}_missing")
 
-    attr(_amount(q.strength), _amount(it.strength), "strength", 0.35)
+    if _other_order(_amount(q.strength), _amount(it.strength)):
+        score *= 0.9
+        reasons.append("strength_order")
+    else:
+        attr(_amount(q.strength), _amount(it.strength), "strength", 0.35)
     qf, itf = FORM_GROUP.get(q.form or "", q.form), FORM_GROUP.get(it.form or "", it.form)
     attr(qf, itf, "form", 0.6)
     if _another_shape(q.form, it.form):
@@ -456,10 +481,8 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
     if q.modifiers != it.modifiers:
         score *= 0.7
         reasons.append("modifier_mismatch")
-    # numbers that belong to the name (B12 vs B6, Omega 3 vs 6) must agree exactly
-    qn = {re.sub(r"\D", "", t) for t in q.core_tokens if re.search(r"\d", t)}
-    inn = [{re.sub(r"\D", "", t) for t in p.core_tokens if re.search(r"\d", t)} for p in it.parsed]
-    if (qn or any(inn)) and qn not in inn:
+    qn = _numbers(q)
+    if (qn or any(it.numbers)) and qn not in it.numbers and not _said_bare(qn, q.strength, it):
         score *= 0.35
         reasons.append("name_number_mismatch")
     if q.price and it.price and q.price != it.price:          # two cards of one item, each with its price in its name: the line's own first
@@ -470,24 +493,24 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
 
 def _asked(q: ParsedName) -> tuple:
     """What `_factor` needs of a query, worked out once."""
-    return _amount(q.strength), FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form, q.price
+    return _amount(q.strength), FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form, q.price, q.strength
 
 
 def _factor(asked: tuple, it: _IndexedItem) -> float:
     """What score_item multiplies the name similarity by for this item: exactly its strength, form, pack
     content, pack count, modifier and name-number rules, without the name comparison (which is the cost)."""
-    qs, qf, qc, qp, qm, qn, shape, price = asked
+    qs, qf, qc, qp, qm, qn, shape, price, written = asked
     f = (0.94 if _another_shape(shape, it.form) else 1.0) * (0.94 if price and it.price and price != it.price else 1.0)
     for qv, iv, miss in ((qs, _amount(it.strength), 0.35), (qf, FORM_GROUP.get(it.form or "", it.form), 0.6),
                          (qc, it.content, 0.6), (qp, it.pack_count, 0.6)):
         if qv and iv:
             if qv != iv:
-                f *= miss
+                f *= 0.9 if miss == 0.35 and _other_order(qv, iv) else miss
         elif qv or iv:
             f *= 0.94
     if qm != it.modifiers:
         f *= 0.7
-    if (qn or any(it.numbers)) and qn not in it.numbers:
+    if (qn or any(it.numbers)) and qn not in it.numbers and not _said_bare(qn, written, it):
         f *= 0.35
     return f
 
@@ -523,7 +546,7 @@ def _complete(idx: _OrgIndex, q: ParsedName, left_out, sure_from: float) -> list
     for it in map(idx.items.get, left_out):
         if it is None:
             continue
-        if numbers_decide and (qn or any(it.numbers)) and qn not in it.numbers:
+        if numbers_decide and (qn or any(it.numbers)) and qn not in it.numbers and not _said_bare(qn, asked[8], it):
             continue                       # the name-number rule alone (x0.35) puts it below the score
         f = _factor(asked, it)
         if f < floor or f * _bound(q, it) < floor:
