@@ -69,6 +69,11 @@ const { chromium } = require('playwright');
   await p.fill('#exWhy', 'غيّر الصنف'); await p.focus('#exWhy'); await send([...TWO, 'Enter']); await many(1); await wait(150); out.why = [await rows(), await p.inputValue('#exWhy')]; await empty();
   // a code of no item: he is told, the code is in sight, and the next box is right
   await send([...'6229999999999', 'Enter']); await wait(400); out.none = [await rows(), await box(), await said()]; await send([...ONE, 'Enter'], 300); await many(1); await wait(150); out.after = [await rows(), await box()]; await empty();
+  // the shop's own label, or its short code, first, and a box behind it while it is looked for: both free the search at once
+  out.first_own = [];
+  for (const code of [LABEL, OWN]) { await hold('search', 6); await send([...code, 'Enter']); await held(); await send([...ONE, 'Enter'], 200); await many(2); await wait(150); out.first_own.push([await rows(), await box()]); await empty(); }
+  // a code of no item stands there, and the next one, a short one, is typed over it
+  await send([...'6229999999999', 'Enter']); await wait(400); await send([...OWN, 'Enter']); await many(1); await wait(150); out.over_none = [await rows(), await box()]; await empty();
   // a name he was typing, and then a box: the box alone is asked for
   await p.keyboard.type('alph', { delay: 60 }); await send([...TWO, 'Enter']); await many(1); await wait(150); out.over = [await rows(), await box()]; await empty();
   // a pause inside a code, of the scanner or of a busy screen: the whole of it is the code, and never what came after the pause («0044» and «044» are other items' own codes)
@@ -108,6 +113,8 @@ class TwoBoxesOnTheExchange(APICase):
         self.assertIn("الصنف غير موجود", out["none"][2])
         self.assertEqual(out["after"], [["ALPHAZETA"], ""])
         self.assertEqual(out["over"], [["CORVANOL"], ""])
+        self.assertEqual(out["first_own"], [[["ALPHAZETA", "LABELODIN"], ""], [["ALPHAZETA", "CORVANOL"], ""]])
+        self.assertEqual(out["over_none"], [["CORVANOL"], ""])
         self.assertEqual(out["pause"], [[["CORVANOL"], ""]] * 4 + [[["LABELODIN"], ""]])
         self.assertEqual(out["find"][1], SOLD)
         sold = self.db.all("SELECT i.name_en n, l.qty_base q, s.status FROM sales s JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id WHERE s.id=?", (out["done"],))
