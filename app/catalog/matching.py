@@ -852,9 +852,9 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     second = cands[1].score if len(cands) > 1 else 0.0
     clean = not best.reasons
     if best.score >= AUTO_FUZZY_MIN and clean and best.score - second >= 0.05:
-        if _point_agrees(raw_name, _index(db, org_id).items[best.item_id]):
+        if point_unclear(raw_name) == any(point_unclear(p.raw) for p in _index(db, org_id).items[best.item_id].parsed):
             return MatchResult(best.item_id, "fuzzy", best.score, "auto", cands)
-        warnings.append("strength_unclear")
+        warnings.append("strength_unclear")         # «Zanopril.5mg» beside «Zanopril 5 mg»: five or a half, a person reads the box
     if second and best.score - second < 0.05:
         warnings.append("ambiguous")
     return MatchResult(best.item_id, "fuzzy", best.score, "suggested", cands, warnings)
