@@ -44,16 +44,19 @@ const { chromium } = require('playwright');
   // on the invoice after all: its line goes by itself (the stock came, the same box again)
   await p.focus('#posQ'); await scan(finished); out.before = await missed();
   await p.evaluate(async () => { await fetch('/api/test-stock', { method: 'POST' }); }); await p.waitForTimeout(400); await scan(finished); out.came = { missed: await missed(), bill: await bill() };
-  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700);
+  // another invoice is in front of him: waited for by its tab, for on a slow machine it comes later than any fixed wait
+  const shown = () => p.evaluate(() => document.querySelector('.tab.on').dataset.tab), leaves = (id) => p.waitForFunction((x) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab && t.dataset.tab !== x; }, id);
+  const cancel = async () => { const gone = await shown(); await p.keyboard.press('Control+Delete'); await leaves(gone); await p.waitForTimeout(700); };
+  await cancel();
   // refused after he had opened the next customer's invoice: the line waits on the invoice the box was scanned on
-  const first = await p.evaluate(() => document.querySelector('.tab.on').dataset.tab), slow = async (r) => { await new Promise((ok) => setTimeout(ok, 500)); await r.continue(); };
-  await p.route('**/api/items?**', slow); await p.focus('#posQ'); await p.keyboard.type(expired, { delay: 4 }); await p.keyboard.press('Enter'); await p.keyboard.press('Insert'); await p.waitForTimeout(1100);
+  const first = await shown(), slow = async (r) => { await leaves(first); await new Promise((ok) => setTimeout(ok, 300)); await r.continue(); };
+  await p.route('**/api/items?**', slow); await p.focus('#posQ'); await p.keyboard.type(expired, { delay: 4 }); await p.keyboard.press('Enter'); await p.keyboard.press('Insert'); await leaves(first); await p.waitForTimeout(1100);
   out.next = { missed: await missed(), said: await toast() }; await p.unroute('**/api/items?**', slow); await p.click(`[data-tab="${first}"]`); await p.waitForTimeout(600); out.back = await missed();
   // an expired box and a good one of the same item, each by its square code: the good one is on the invoice, and what is said of the other stays. Then one code on
   // two items: his choice of one of them ends its line
-  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700); await p.focus('#posQ'); await scan(process.argv[4]); out.lots = [await missed()]; await scan(process.argv[5]); out.lots.push(await missed(), await bill());
-  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700); await p.focus('#posQ'); await scan(process.argv[6]); out.twins = [await missed()]; await p.click('#posRes [data-add]'); await p.waitForSelector('#posCart [data-rm]'); await p.waitForTimeout(300); out.twins.push(await missed());
-  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700);
+  await cancel(); await p.focus('#posQ'); await scan(process.argv[4]); out.lots = [await missed()]; await scan(process.argv[5]); out.lots.push(await missed(), await bill());
+  await cancel(); await p.focus('#posQ'); await scan(process.argv[6]); out.twins = [await missed()]; await p.click('#posRes [data-add]'); await p.waitForSelector('#posCart [data-rm]'); await p.waitForTimeout(300); out.twins.push(await missed());
+  await cancel();
   // the legal warning, and the next box behind it
   await p.focus('#posQ'); await scan(legal); await p.waitForSelector('#regDlg[open]'); await scan(good); out.warned = { open: await p.locator('#regDlg[open]').count(), bill: await bill() };
   await p.keyboard.press('Enter'); await p.waitForFunction(() => !document.querySelector('#regDlg[open]')); await p.waitForTimeout(800); out.read = await bill();
