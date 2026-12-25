@@ -119,7 +119,8 @@ class LedgerWatch:
         writes = [s for s in self.sql if WRITE_RE.search(s)]
         allowed = ("INSERT INTO stock_movements (id, org_id, branch_id, item_id, batch_id, qty_delta,",
                    "INSERT INTO stock_balances (org_id, branch_id, item_id, batch_key, qty)",
-                   "INSERT INTO item_costs (org_id, branch_id, item_id, avg_cost, updated_at)")
+                   "INSERT INTO item_costs (org_id, branch_id, item_id, avg_cost, updated_at)",
+                   "DELETE FROM item_costs WHERE org_id=")      # a cancelled purchase of an item that no other arrival gave a cost
         self.case.assertEqual([s for s in writes if not s.startswith(allowed)], [])
         self.case.assertEqual(inv.verify_balances(db, self.case.ctx.org_id), [])
         return False
@@ -216,6 +217,18 @@ class WritePaths(DBTestCase):
             p.cancel(self.ctx, inv_id, "فاتورة مكررة", d["invoice"]["version"])
         self.assertEqual(w.kinds(), [("purchase_reversal", "purchase_invoice")])
         self.assertEqual(sum(m["qty_delta"] for m in w.moves), -24)
+
+    def test_a_cancelled_purchase_of_an_item_with_no_cost(self):
+        bare = cat.create_item(self.db, self.ctx, {"name_en": "Brufen 400mg 30 tab", "pack_size": 1, "public_price": 4000})
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=bare, qty_delta=3, movement_type="opening")
+            inv.post_movement(self.db, self.ctx, item_id=bare, qty_delta=6, movement_type="purchase", unit_cost=Decimal("20"),
+                              ref_type="purchase_invoice", ref_id="P1", ref_line_id="L1")
+        with self.watch() as w, self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=bare, qty_delta=-6, movement_type="purchase_reversal", unit_cost=Decimal("20"),
+                              ref_type="purchase_invoice", ref_id="P1", ref_line_id="L1")
+        self.assertEqual(self.db.all("SELECT * FROM item_costs WHERE item_id=?", (bare,)), [])
+        self.assertTrue([s for s in w.sql if s.startswith("DELETE FROM item_costs")])
 
     def test_supplier_return_with_and_without_batch(self):
         with self.db.transaction():          # stock kept without a lot: the only stock a return without a batch takes
