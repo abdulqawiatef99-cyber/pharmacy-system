@@ -188,7 +188,7 @@ class TestAPointThatMayBeAHalf(Lines):
 
 
 class TestWhatWasLinkedBefore(Lines):
-    """A list that was matched by the release before: a line that the program itself linked against today's rules is asked about once more, and nothing else moves."""
+    """A list, or an open invoice, that was matched by the release before: a line that the program itself linked against today's rules is asked about once more, and nothing else moves."""
 
     def kept(self, status, *lines):
         with self.db.transaction():
@@ -225,6 +225,27 @@ class TestWhatWasLinkedBefore(Lines):
         after = self.states(lst)
         backfill_search_keys(self.db)
         self.assertEqual(self.states(lst), after)                                                                   # once
+
+    def test_an_invoice_that_is_not_approved_yet_waits_for_his_word(self):
+        """The boxes would have gone on the card of the wrong barcode with one press on «اعتمد», though the program knows better since the update."""
+        five, ten = self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanpin 10 mg 20 tab")
+        service, names = Purchasing(self.db), ("ZANPIN 10MG 20TAB", "ZANPIN 5MG 20TAB", "ZANPIN.5MG 20TAB", "ZANPIN 10MG 20TAB X")
+        made = []
+        for n in range(2):
+            made.append(service.import_file(self.ctx, excel_invoice([(raw, 2 + k, 0, 90, 20, 72, 72 * (2 + k), "B1", "12/2030", BARCODE) for k, raw in enumerate(names)], invoice_no=f"Q-{n}"), "z.xlsx", supplier_id=self.sup))
+        with self.db.transaction():                                                                                 # as the release before left them; the last line was said by a person
+            self.db.execute("UPDATE purchase_invoice_lines SET item_id=?, match_method='barcode', match_score=1.0, match_status=CASE WHEN raw_name LIKE '% X' THEN 'confirmed' ELSE 'auto' END", (five,))
+            self.db.execute("UPDATE purchase_invoices SET status='cancelled' WHERE id=?", (made[1],))
+        self.start()
+        kept = lambda inv: [(r["match_status"], r["item_id"]) for r in self.db.all("SELECT match_status, item_id FROM purchase_invoice_lines WHERE invoice_id=? ORDER BY line_no", (inv,))]
+        self.assertEqual(kept(made[0]), [("suggested", five), ("auto", five), ("suggested", five), ("confirmed", five)])
+        self.assertEqual(kept(made[1]), [("auto", five)] * 3 + [("confirmed", five)])                               # nobody approves that one
+        seen = service.get(self.ctx, made[0])
+        self.assertEqual([c["item_id"] for c in seen["lines"][0]["candidates"][:2]], [ten, five])
+        self.assertEqual([i["line_id"] for i in seen["issues"] if i["code"] == "match_unconfirmed"], [seen["lines"][0]["id"], seen["lines"][2]["id"]])
+        service.update_line(self.ctx, made[0], seen["lines"][0]["id"], {"item_id": ten}, seen["invoice"]["version"])
+        backfill_search_keys(self.db)
+        self.assertEqual(kept(made[0])[0], ("confirmed", ten))
 
     def test_a_writing_that_a_person_has_said_since_is_another(self):
         five, ten = self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanpin 10 mg 20 tab")
