@@ -1228,6 +1228,9 @@ const pressedHere = () => { const hash = routeHash(), epoch = SCREEN_EPOCH; retu
 // A page is drawn at its own address only. A form that saves draws its page again; when the answer is late and he is at another screen by then, that page
 // stood over the sale, under the sale's own address, and what he was typing there was gone
 const isAt = (address) => routeHash() === address;
+// what he made is opened for whoever still stands where he asked for it; to one who went on, it is only said. A supplier's invoice is read for up to three
+// minutes, and he was taken out of the sale to it, with the next customer's box in his hand
+const openMade = (here, address, said = "تم الحفظ") => { if (here()) location.hash = address; else toast(said); };
 
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
@@ -3247,6 +3250,7 @@ function bindPurchaseEntrySettings() {
 }
 
 async function viewPurchases() {
+  if (!isAt("#/purchases")) return;
   const can = (p) => ME.permissions.includes(p);
   const canSetPriceDefault = ME.permissions.includes("settings.manage");
   const [list, suppliers, priceSetting, entrySetting] = await Promise.all([api("/api/purchases"), api("/api/suppliers"),
@@ -3376,25 +3380,26 @@ async function viewPurchases() {
     const f = new FormData(e.target), go = e.target.querySelector("button[type=submit]");
     if (go.disabled) return;
     go.disabled = true;                                 // QA-29: a double click sent two creates
+    const here = pressedHere();
     try {
       const d = await api("/api/purchases", { method: "POST", body: { supplier_id: f.get("supplier_id"),
         invoice_no: f.get("invoice_no"), invoice_date: dmySent($('[name="invoice_date"]', e.target)) } });
-      location.hash = `#/purchases/${d.invoice.id}`;
+      openMade(here, `#/purchases/${d.invoice.id}`);
     } catch (err) {
       toast(err.message, true);
-      if (err.code === "duplicate_invoice" && err.details?.invoice_id) location.hash = `#/purchases/${err.details.invoice_id}`;
+      if (err.code === "duplicate_invoice" && err.details?.invoice_id && here()) location.hash = `#/purchases/${err.details.invoice_id}`;
     } finally { go.disabled = false; }
   });
   $("#upForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const btn = e.target.querySelector("button");
+    const btn = e.target.querySelector("button"), here = pressedHere();
     btn.disabled = true; btn.textContent = "جارٍ القراءة…";
     try {
       const d = await api("/api/purchases/import", { method: "POST", form: new FormData(e.target) });
-      location.hash = `#/purchases/${d.invoice.id}`;
+      openMade(here, `#/purchases/${d.invoice.id}`, "✓ الفاتورة اتقرت: هتلاقيها في «الشراء»");
     } catch (err) {
       toast(err.message, true);
-      if (err.details?.invoice_id) location.hash = `#/purchases/${err.details.invoice_id}`;
+      if (err.details?.invoice_id && here()) location.hash = `#/purchases/${err.details.invoice_id}`;
     } finally { btn.disabled = false; btn.textContent = "قراءة الفاتورة"; }
   });
 }
@@ -4542,10 +4547,10 @@ async function purchaseTabs(curId) {
     + `<button class="tab add" id="pNew">+ فاتورة شراء</button>`;
   box.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });      // the open one is always in sight
   $("#pNew").addEventListener("click", async (e) => {
-    const b = e.currentTarget;
+    const b = e.currentTarget, here = pressedHere();
     if (b.disabled) return;
     b.disabled = true;                                  // QA-29: a double click made a second, empty draft
-    try { const r = await api("/api/purchases", { method: "POST", body: {} }); location.hash = `#/purchases/${r.invoice.id}`; }
+    try { const r = await api("/api/purchases", { method: "POST", body: {} }); openMade(here, `#/purchases/${r.invoice.id}`); }
     catch (err) { toast(err.message, true); }
     finally { b.disabled = false; }
   });
@@ -5427,6 +5432,7 @@ function mountQuickPrice(root, c, after) {
 const packs = (q, it) => (it.pack_size > 1 ? fmtStock(q, it) : `${q} ${esc(unitName(it))}`);
 async function viewItem(id) {
   if (id === "new") return viewItemEdit(null);
+  if (!isAt(`#/items/${id}`)) return;
   // asked for together and before the card is drawn: waited for in the middle, the reasons left every button and form under them deaf until they came
   const [c, cats, R] = await Promise.all([api(`/api/items/${id}/card`), loadCats(), ME.permissions.includes("inventory.adjust") ? stockReasons() : null]);
   const low = c.min_stock && c.stock_qty != null && c.stock_qty <= c.min_stock;
@@ -6071,6 +6077,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
 // ------------------------------------------------------------------ sections (أقسام)
 // المجموعات العلاجية: الصاحب بيحدد إيه بديل لإيه (مفيش تخمين)
 async function viewGroups() {
+  if (!isAt("#/groups")) return;
   const can = ME.permissions.includes("items.groups");
   const [{ groups }, ing] = await Promise.all([api("/api/therapeutic-groups"), api("/api/ingredients")]);
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>المجموعات العلاجية (البدائل)</h1></div>
@@ -6240,6 +6247,7 @@ function drawSitting(box, r, cats) {
 }
 
 async function viewCategories() {
+  if (!isAt("#/categories")) return;
   const cats = await loadCats(true), owner = ME.permissions.includes("items.no_return");
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>الأقسام</h1></div></div>
     <p class="muted">الأقسام تنظّم الأصناف. القسم الذي "لا يُقبل إرجاعه" لا يستطيع أحد إرجاع أصنافه إلا المالك (أو من منحه المالك هذه الصلاحية). تظهر العلامة بجوار الصنف في الفواتير.</p></section>
@@ -6378,6 +6386,7 @@ function viewImport() {
 }
 
 async function viewImportRun(id) {
+  if (!isAt(`#/import/${id}`)) return;
   const r = await api(`/api/imports/${encodeURIComponent(id)}`);
   const c = r.report.counts || {};
   const open = r.status === "analyzed";
@@ -6430,13 +6439,15 @@ async function viewImportRun(id) {
     catch (e) { toast(e.message, true); }
   });
   $("#impDiscard")?.addEventListener("click", async () => {
+    const here = pressedHere();
     await api(`/api/imports/${id}/discard`, { method: "POST" }).catch((e) => toast(e.message, true));
-    location.hash = "#/import";
+    if (here()) location.hash = "#/import";
   });
 }
 
 // ------------------------------------------------------------------ recalls
 async function viewRecalls() {
+  if (!isAt("#/recalls")) return;
   const alerts = await api("/api/recalls/alerts");
   app.innerHTML = `
   <section class="panel">
@@ -6554,7 +6565,8 @@ async function viewCounts() {
     if ($("#cntPick")) $("#cntPick").innerHTML = items.length ? `هيتجرد: ${items.map((x) => `${esc(x.label)} (${esc(x.why)})`).join("، ")}` : "مفيش أصناف محتاجة جرد النهارده";
   }).catch(() => {});
   $("#cntDaily")?.addEventListener("click", async () => {
-    try { const r = await api("/api/counts", { method: "POST", body: { daily: true } }); location.hash = `#/counts/${r.id}`; }
+    const here = pressedHere();
+    try { const r = await api("/api/counts", { method: "POST", body: { daily: true } }); openMade(here, `#/counts/${r.id}`); }
     catch (err) { toast(err.message, true); }
   });
   // only the box this kind of count needs is on the screen, and the count is named for him until he types a name
@@ -6580,10 +6592,11 @@ async function viewCounts() {
     const f = e.target;
     if (f.scope.value === "category" && !f.cat.value) { toast("اختر القسم الذي ستعدّه", true); f.cat.focus(); return; }
     if (f.scope.value === "location" && !f.locations.value.trim()) { toast("اكتب اسم الرف أو المكان الذي ستعدّه", true); f.locations.focus(); return; }
+    const here = pressedHere();
     try {
       const r = await api("/api/counts", { method: "POST", body: { title: f.title.value, scope: f.scope.value, category_id: f.cat.value || null,
         locations: f.locations.value.split(/[,،]/).map((x) => x.trim()).filter(Boolean) } });
-      location.hash = `#/counts/${r.id}`;
+      openMade(here, `#/counts/${r.id}`);
     } catch (err) { toast(err.message, true); }
   });
 }
@@ -6648,9 +6661,10 @@ async function viewCountSession(id, knownPage = null) {
     <button class="btn secondary" id="cntVar">تحديث الفروق</button></div><div id="cntVarBox" class="muted">اضغط «تحديث الفروق» لعرضها</div></section>` : ""}`;
   $("#cntCancel")?.addEventListener("click", (e) => {
     if (!confirm("إلغاء هذا الجرد؟ الكميات اللي اتسجلت فيه هتتشال من الجرد ومفيش أي رصيد في المخزون هيتغير. مش هينفع ترجعه بعد كده، وتقدر تبدأ جرد جديد.")) return;
+    const here = pressedHere();
     withBusy(e.currentTarget, async () => {
-      try { await api(`/api/counts/${id}/cancel`, { method: "POST", body: {} }); toast("تم إلغاء الجرد — ماتغيّرش أي رصيد"); location.hash = "#/counts"; }
-      catch (err) { toast(err.message, true); if (err.code === "session_closed") location.hash = "#/counts"; }
+      try { await api(`/api/counts/${id}/cancel`, { method: "POST", body: {} }); toast("تم إلغاء الجرد — ماتغيّرش أي رصيد"); if (here()) location.hash = "#/counts"; }
+      catch (err) { toast(err.message, true); if (err.code === "session_closed" && here()) location.hash = "#/counts"; }
     });
   });
   // the state could not be read: the same page again, and the screen draws itself from its answer
@@ -7022,12 +7036,13 @@ async function viewCountSession(id, knownPage = null) {
         const big = countLargeAdjustment(v);
         if (big.large && !confirm(countLargeMessage(big, v.summary))) return;
         if (!confirm("اعتماد الجرد وتسجيل التسويات في المخزون؟")) return;
+        const here = pressedHere();
         try {
           await api(`/api/counts/${id}/approve`, { method: "POST", body: { zero_uncounted: zero, reason, reasons, shortage_reason: $("#cntWhy").value || null, zero_reason: zero ? z.slice(5) : null,
             // the report on the screen, not whatever the server holds now (Codex audit 10/12/2026 S3)
             lines_confirmation: v.lines_confirmation || null,
             uncounted_item_ids: zero ? v.uncounted_with_stock.map((u) => u.item_id) : undefined } });
-          toast("تم اعتماد الجرد"); location.hash = "#/counts";
+          toast("تم اعتماد الجرد"); if (here()) location.hash = "#/counts";
         } catch (err) {
           toast(err.message, true);
           if (err.code === "count_problems") refreshPrecheck();
@@ -7380,6 +7395,7 @@ async function viewEstockMove() {
 }
 
 async function viewRegisters() {
+  if (!isAt("#/registers")) return;
   const cfg = await api("/api/settings/registers");
   const settings = "/api/settings/registers";
   const current = cfg.current;
@@ -9660,7 +9676,8 @@ async function viewHospitalStore() {
         try {
           await api("/api/hospital-store/opening", { method: "POST", body: { ref, lines: [{ item_id: b.dataset.it, units, expiry_date: dmySent(f.exp),
             batch_no: f.no.value, pack_cost: cost, pack_price: f.price.value ? toPiasters(f.price.value) : null }] } });
-          toast("✓ اتسجل في مخزن المستشفى"); $("#hsForm").innerHTML = ""; drawStock();
+          toast("✓ اتسجل في مخزن المستشفى");
+          if ($("#hsForm")) { $("#hsForm").innerHTML = ""; drawStock(); }
         } catch (er) { toast(er.message, true); f.querySelector("button").disabled = false; }
       });
     }));
@@ -9943,13 +9960,14 @@ async function viewHikmaClaim() {
     try { await load(); } catch (er) { if (er.code === "claim_issued") return blocked(er); if (er.code === "claim_earlier_than_issued") return refused(er); toast(er.message, true); }
   }));
   $("#hkSave").addEventListener("click", () => withBusy($("#hkSave"), async () => {
+    const here = pressedHere();
     try {
       const r = await api("/api/reports/hikma-claim/issue", { method: "POST", body: {
         branch: $("#hkB").value, from: isoDmy($("#hkF")), to: isoDmy($("#hkT")), note: WHY, regen: REGEN,
         expected: R.fingerprint } });
       R = r.claim; REGEN = r.saved.id;
       toast("✓ المطالبة اتسجلت");
-      await load(REGEN);
+      if (here()) await load(REGEN);
     } catch (er) { toast(er.message, true); }
   }));
   $("#hkXH").addEventListener("click", () => exportXlsx(`مطالبة ${R.title} ${dmy(R.from)} - ${dmy(R.to)}`, rangeText(R.from, R.to), hikmaHospitalSheets(R), `مطالبة ${R.title}`));
@@ -14110,6 +14128,7 @@ function changeAdvice(rows) {
     <p class="muted">${extra.length ? "بدّل الزائد بالناقص من الخزينة الرئيسية أو البنك." : "أحضر الناقص من الخزينة الرئيسية أو البنك."} تبديل فئة بفئة لا يغيّر مجموع الخزينة، فلا يُسجَّل حركة.</p>`;
 }
 async function viewChangeCount() {
+  if (!isAt("#/change-count")) return;
   const st = await api("/api/cash/change-count");
   const diffBadge = (v) => (!v ? `<span class="badge b-ok">✓</span>` : `<span class="badge ${v < 0 ? "b-err" : "b-warn"}"><bdi>${v < 0 ? "−" : "+"}${money(Math.abs(v))}</bdi></span>`);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>عدّ الفكة</h1><span>${esc(st.register_name)}</span></div>
@@ -14154,7 +14173,7 @@ async function viewChangeCount() {
       const saved = await api("/api/cash/change-count", { method: "POST", body: { denominations: den, note: form.note.value || null } });
       toast("✓ تم حفظ العدّ");
       await viewChangeCount();
-      $("#ccAdvice").innerHTML = changeAdvice(saved.rows);
+      if ($("#ccAdvice")) $("#ccAdvice").innerHTML = changeAdvice(saved.rows);
     } catch (err) { toast(err.message, true); btn.disabled = false; }
   });
   $("#ccDays")?.addEventListener("submit", async (e) => {
@@ -14671,6 +14690,7 @@ async function viewEstock() {
 }
 
 async function viewEstockInvoice(kind, id) {
+  if (!isAt(`#/estock/${kind}/${id}`)) return;
   const inv = await api(`/api/estock/invoices/${kind}/${id}`), canRet = ME.permissions.includes("sales.return");
   const cost = inv.lines.some((l) => "cost" in l);
   app.innerHTML = `<section class="panel"><a href="#/estock?kind=${kind}">تاريخ إي ستوك</a>
@@ -14710,7 +14730,8 @@ async function estockReturnForm(id) {
       try {
         const r = await api(`/api/estock/sales/${id}/return`, { method: "POST", body });
         const p = r.parts;
-        $("#esRetBox").innerHTML = "";             // gone at once: a second press cannot send it again (#358 Codex P1)
+        // gone at once: a second press cannot send it again (#358 Codex P1). He may have left the page by now: the return is recorded, and is said so
+        if ($("#esRetBox")) $("#esRetBox").innerHTML = "";
         toast(`✓ اتسجل المرتجع: ${money(r.refund)} ج · من الحساب: ${money(p.account)} ج · نقدي: ${money(p.cash)} ج · فيزا ومحفظة: ${money(p.card)} ج`);
         await viewEstockInvoice("sale", id);
       } catch (err) { toast(err.message, true); }
@@ -14909,6 +14930,7 @@ async function estockPurchasesBelow(box, f, t, supplier, ours) {
 const PAY_M = { drawer: "نقدًا من الخزينة", cash: "نقدًا من خارج الخزينة", bank: "تحويل بنكي", cheque: "شيك", wallet: "إنستاباي / محفظة" };
 const LEDGER_KIND = { opening: "رصيد أول المدة", purchase: "فاتورة شراء", payment: "دفعة", return: "مرتجع", adjustment: "تسوية / إلغاء", discount: "خصم" };
 async function viewSuppliers() {
+  if (!isAt("#/suppliers")) return;
   const list = (await api("/api/suppliers/all")).suppliers, showBal = list.length && "balance" in list[0];
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الموردون</h1>
     ${ME.permissions.includes("suppliers.write") ? `<form id="supNew" class="row"><input name="name" lang="ar" placeholder="اسم المورد" required>
@@ -15165,12 +15187,13 @@ async function viewSupplierReturnInvoice() {
           paid_units: (+typedWhole(tr.querySelector("[data-pu]").value) || 0) * +tr.dataset.ps, bonus_units: (+typedWhole(tr.querySelector("[data-bu]").value) || 0) * +tr.dataset.ps,
           reason: tr.querySelector("[data-rs]").value })).filter((l) => l.paid_units || l.bonus_units);
         if (!lines.length) { toast("اكتب كمية المرتجع", true); return; }
+        const here = pressedHere();
         await withBusy(ev.currentTarget, async () => {
           try {
             const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: sup, invoice_id: d.invoice_id, lines,
               credit_note_no: $("#siCn").value || null, note: $("#siNote").value || null, partial_bonus_reason: $("#siWhy").value || null } });
             toast(`✓ مرتجع رقم ${r.return_no}`);
-            location.hash = `#/supplier-returns/${r.id}`;
+            if (here()) location.hash = `#/supplier-returns/${r.id}`;
           } catch (err) { toast(err.message, true); if (err.code === "bonus_line_whole") $("#siWhy").focus(); }
         });
       });
@@ -15417,6 +15440,7 @@ async function viewAudit() {
 const SH_REASON = { marked: ["b-warn", "⚠ مسجل ناقصًا"], below_min: ["b-warn", "⚠ تحت حد الطلب"], sold_out: ["b-err", "✕ نفد وكان يُباع"] };
 const shPct = (bp) => `${(bp / 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 async function viewShortages() {
+  if (!isAt("#/shortages")) return;
   const items = (await api("/api/shortages")).items;
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
   app.innerHTML = `<section class="panel" id="shRep"><div class="row between"><h1>النواقص (${items.length})</h1><div class="row">${ME.permissions.includes("shortages.book") ? `<a class="btn secondary" href="#/shortage-book">كشكول النواقص</a>` : ""}${reportTools("short")}</div></div>
@@ -15466,6 +15490,7 @@ const sbkItemName = (m) => {
 const sbkPreview = (p) => (p === "image" ? "صورة" : (p || ""));
 
 async function viewShortageBook() {
+  if (!isAt("#/shortage-book")) return;
   const st = await api("/api/shortage-book/settings");
   if (!st.enabled) return viewShortageBookClassic(st);
   app.innerHTML = `<section class="panel" id="sbk">
@@ -16298,7 +16323,8 @@ async function viewCustomers(filter = "") {
     load(); }));
   $("#cuNew")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    try { const r = await api("/api/customers", { method: "POST", body: { name: e.target.name.value, name_alt: e.target.name_alt.value || null, phone: e.target.phone.value || null, phone2: e.target.phone2.value || null, address1: e.target.address1.value || null, credit_limit: toPiasters(e.target.lim.value) || 0 } }); location.hash = `#/customers/${r.id}`; }
+    const here = pressedHere();
+    try { const r = await api("/api/customers", { method: "POST", body: { name: e.target.name.value, name_alt: e.target.name_alt.value || null, phone: e.target.phone.value || null, phone2: e.target.phone2.value || null, address1: e.target.address1.value || null, credit_limit: toPiasters(e.target.lim.value) || 0 } }); openMade(here, `#/customers/${r.id}`); }
     catch (err) { toast(err.message, true); }
   });
   // (د) the list comes back with the same search, the same filter and the same order, then asks the server
@@ -17618,6 +17644,7 @@ function openFeedback() {
   });
 }
 async function viewFeedback() {
+  if (!isAt("#/feedback")) return;
   const items = (await api("/api/feedback")).items, owner = ME.permissions.includes("users.manage");
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشكاوى والمقترحات</h1>
       <div class="row"><button class="btn" id="fbNew">+ ملاحظة جديدة</button>${owner && items.length ? `<button class="btn secondary" id="fbDl">نزّلها (لإرسالها إلى التطوير)</button>` : ""}</div></div>
@@ -17698,6 +17725,7 @@ async function refreshBell() {
 }
 const NSEV = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
 async function viewNotifications() {
+  if (!isAt("#/notifications")) return;
   const r = await api("/api/notifications?limit=100");
   const t = r.today;          // UX-28: today's voids and cash refunds over every shift (owner / manager)
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الإشعارات</h1>
@@ -17915,9 +17943,9 @@ async function viewUsers() {
   document.querySelectorAll("[data-go]").forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/users/${tr.dataset.go}`; }));
   $("#uNew").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
+    const f = Object.fromEntries(new FormData(e.target)), here = pressedHere();
     if (!f.pin) delete f.pin;
-    try { const r = await api("/api/users", { method: "POST", body: f }); toast("تمت الإضافة"); location.hash = `#/users/${r.user.id}`; }
+    try { const r = await api("/api/users", { method: "POST", body: f }); toast("تمت الإضافة"); if (here()) location.hash = `#/users/${r.user.id}`; }
     catch (err) { toast(err.message, true); }
   });
   document.querySelectorAll("[data-rsave]").forEach((b) => b.addEventListener("click", async () => {
@@ -17999,6 +18027,7 @@ async function viewUsers() {
 }
 
 async function viewUser(id) {
+  if (!isAt(`#/users/${id}`)) return;
   if (!ME.permissions.includes("users.manage") && !ME.permissions.includes("users.permissions")) { location.hash = "#/users"; return; }
   const [m, { roles }] = await Promise.all([api(`/api/users/${id}`), api("/api/users")]);
   const u = m.user, owner = u.role === "owner", mine = String(u.id) === String(ME.user.id);
