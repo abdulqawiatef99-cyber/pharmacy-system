@@ -229,9 +229,11 @@ _DASH_PRICE = re.compile(r"[-\u2013]\s*[\d.,٫٬]+\s*(?:ج|l\.?\s*e|egp)", re.I)
 
 _ONE = r"\d+(?:[.,٫]\d+)?"
 # «40-12.5 مجم», «50÷1000 م» and «5-160-12.5 مجم» are combined strengths, as «40/12.5 مجم» is: 169 of 3,556 real names, each read by eye (25/12/2026). Only the last
-# number was read as one. The 10 of «كيو10-240 مجم» and the 3 of «د3-1000» belong to the name
-_COMBINED = re.compile(rf"(?:(?<![\w.,٫])|(?<=[\u0621-\u064a]{{3}})(?<!كيو)(?<!وميجا)|(?<=[a-z]{{3}})(?<!omega)(?<!coq))({_ONE})\s*[-\u2013÷]\s*"
+# number was read as one
+_COMBINED = re.compile(rf"(?:(?<![\w.,٫])|(?<=[\u0621-\u064a]{{3}})|(?<=[a-z]{{3}}))({_ONE})\s*[-\u2013÷]\s*"
                        rf"(?={_ONE}(?:\s*[-\u2013÷]\s*{_ONE})*\s*(?:mc?g|مجم|ملجم|مللجم|مج|مكجم|ميكروجم|ميكروجرام|م)(?![a-z\u0600-\u06ff]))", re.I)
+# but the 10 of «كيو 10-240 مجم», the 3 of «Omega 3-1000 mg» and the 12 of «ب 12-1000 مكجم» belong to the name, joined to it or not
+_OF_THE_NAME = re.compile(r"(?:omega|coq|وميج[اه]|وميغ[اه]|كيو|(?<!\w)(?:[bdkq]|[بدك][يى]?))[\s.-]*(?:[1-35-79]|1[02])$", re.I)
 # what is written beside a name and names nothing: where it is kept, that it is not taken back, and «#وحدة» of a card that is sold by the piece («100 وحدة» is a strength)
 _P_NOTE = re.compile(r" (?:لا ?يرتجع|[تث]لاجه|(?<=[\u0621-\u064a] )وحده)(?= )")
 _P_GRAM = re.compile(r"(?<= )([1-4](?:\.\d+)?|0\.\d+) ج(?= )")                      # «1 ج 14 قرص»: nothing in the box costs a pound
@@ -244,7 +246,7 @@ def parse_name(raw: str) -> ParsedName:
     norm = normalize_text(raw)
     work = f" {norm} "
     if raw and ("-" in raw or "÷" in raw or "\u2013" in raw) and _COMBINED.search(raw):
-        work = f" {normalize_text(_COMBINED.sub(r'\1/', raw))} "
+        work = f" {normalize_text(_COMBINED.sub(lambda m: m[0] if _OF_THE_NAME.search(raw[:m.end(1)]) else m[1] + '/', raw))} "
     if "يرتجع" in work or "لاجه" in work or " وحده" in work:
         work = _P_NOTE.sub("", work)
     if " ج " in work and not _DASH_PRICE.search(raw):

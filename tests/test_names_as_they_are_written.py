@@ -55,6 +55,12 @@ class TestCombinedStrengths(Names):
         for raw, strength in (("زان كيو10-100 مجم 30 كبسولة", "100mg"), ("زانفيت د3-1000 مجم 30 قرص", "1000mg"), ("زان اوميجا3-1000 مجم 30 كبسولة", "1000mg"), ("ZAN COQ10-100 MG 30 CAP", "100mg"),
                               ("ZAN OMEGA3-1000 MG 30 CAP", "1000mg"), ("زانبين 20 قرص 5 مجم -640ج", "5mg"), ("زانشاش 5-10 سم", None), ("زانبين بى12 -30 قرص", None)):
             self.assertEqual(parse_name(raw).strength, strength, raw)
+        for raw, strength, number in (("زان أوميجا 3-1000 مجم 30 كبسولة", "1000mg", "3"), ("ZAN OMEGA-3-1000 MG 30 CAP", "1000mg", "3"), ("زان كو كيو 10-100 مجم 30 كبسولة", "100mg", "10"), ("ZAN CO Q 10-100 MG 30 CAP", "100mg", "q10"),
+                                      ("ZAN B 12-1000 MCG 30 TAB", "1000mcg", "b12"), ("زانفيت ب 12-1000 مكجم 30 قرص", "1000mcg", "12"), ("زانفيت بي 6-50 مجم 30 قرص", "50mg", "6"), ("ZANVIT D 3-125 MCG 30 CAP", "125mcg", "d3"),
+                                      ("زانكو 5-160 مجم 28 قرص", "5/160mg", None), ("ZAN CO 10-160 MG 28 TAB", "10/160mg", None),
+                                      ("زانتان د 40-12.5 مجم 28 قرص", "40/12.5mg", None)):
+            p = parse_name(raw)
+            self.assertEqual((p.strength, number is None or number in p.core_tokens, "/" in p.core), (strength, True, False), raw)
 
 
 class TestWhatStandsBesideTheCount(Names):
