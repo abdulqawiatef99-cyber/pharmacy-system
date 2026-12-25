@@ -154,11 +154,17 @@ const stopped = (code, step, stop, value = "5") => [...code, "Enter"].map((_, cu
   const keys = burst(code, 1000, step).map(([k, t], i) => [k, i >= cut ? t - step + stop : t]);
   const o = run(keys, new Field(value)); return [o.scans.join("+"), o.value, o.passed.includes("Enter")]; });
 Object.assign(out, { stopLong: stopped("6220000000044", 6, 60), stopShort: stopped("70044", 6, 60), stopLonger: stopped("6220000000044", 6, 250), stopSlow: stopped("6220000000044", 20, 60),
-  stopShortLonger: stopped("70044", 6, 250), stopTwice: run([..."6220000000044"].map((c, i) => [c, 1000 + i * 6 + (i >= 4 ? 90 : 0) + (i >= 9 ? 120 : 0)]).concat([["Enter", 1288]]), new Field("5")),
+  stopShortLonger: stopped("70044", 6, 250), stopLongest: stopped("6220000000044", 6, 900), stopShortLongest: stopped("70044", 6, 900), stopTwice: run([..."6220000000044"].map((c, i) => [c, 1000 + i * 6 + (i >= 4 ? 90 : 0) + (i >= 9 ? 120 : 0)]).concat([["Enter", 1288]]), new Field("5")),
   // a person: at 90 ms a key, a pair that rolled off two fingers in the middle, and Enter; three at once, and Enter a moment later
   personQuick: run(typed("1500", 1000, 90), new Field("")), personPair: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["Enter", 1280]], new Field("")),
   personName: run([["م", 1000], ["ح", 1080], ["م", 1090], ["د", 1170], ["ي", 1250], ["ن", 1330], [" ", 1410]], new Field("")), personRoll: run([["1", 1000], ["5", 1028], ["0", 1055], ["Enter", 1140]], new Field("")),
   // two pairs rolled off two fingers in one number; a slower pair, and a key a moment later, which is in the field at once
+  // a keyboard's «000» key sends three zeros at once: by itself, after a figure (how long after, and how long until Enter), and with no Enter
+  zeros: [60, 90, 200].flatMap((after) => [20, 40, 60, 100, 200].map((enter) => { const o = run([["5", 1000], ["0", 1000 + after], ["0", 1001 + after], ["0", 1003 + after], ["Enter", 1003 + after + enter]], new Field("")); return [o.scans.join("+"), o.value, o.passed.includes("Enter")]; })),
+  zerosAlone: run([["0", 1000], ["0", 1001], ["0", 1003]], new Field("5")),
+  // three keys rolled at once, and the rest at a hand's pace; and three figures, then Enter a moment later
+  personStart: run([["1", 1000], ["2", 1009], ["3", 1018], ["4", 1130], ["5", 1250], ["Enter", 1330]], new Field("")), personThree: run([["1", 1000], ["2", 1009], ["3", 1018], ["Enter", 1078]], new Field("")),
+  personPhone: run([["0", 1000], ["1", 1009], ["0", 1018], ..."12345678".split("").map((c, i) => [c, 1130 + i * 110]), ["Enter", 2010]], new Field("")),
   personPairs: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["7", 1200], ["Enter", 1290]], new Field("")), personRollOn: run([["1", 1000], ["5", 1028], ["0", 1100], ["Enter", 1250]], new Field("")) });
 console.log(JSON.stringify(out));
 """
@@ -274,20 +280,29 @@ class TestScanDetector(unittest.TestCase):
         self.assertEqual(self.out["stopTwice"]["scans"], ["6220000000044"])
         # a longer one: whole once three keys have come. Before that the first keys stay in the field, and the rest is a code of nobody's, for it is eleven or twelve digits
         self.assertEqual([o[0] for o in self.out["stopLonger"]], ["220000000044", "20000000044"] + ["6220000000044"] * 11)
+        # and however long it is, up to a second (the independent review, 25/12/2026: at 0.4 s it was another medicine again)
+        self.assertEqual([o[0] for o in self.out["stopLongest"]], ["220000000044", "20000000044"] + ["6220000000044"] * 11)
         # a short one is waited for less at its Enter: a person's Enter comes a moment after his figures
-        self.assertEqual(self.out["stopShortLonger"][-1], ["", "570044", True])
+        for longer in ("stopShortLonger", "stopShortLongest"):
+            self.assertEqual(self.out[longer][2:], [short, short, ["", "570044", True]], longer)
         # a slow scanner: known for one at its eighth key. Before that nothing short is ever read out of it
         self.assertEqual([o[0] for o in self.out["stopSlow"]][7:], ["6220000000044"] * 6)
         self.assertTrue(all(len(o[0]) == 0 or len(o[0]) >= 8 for o in self.out["stopSlow"]), self.out["stopSlow"])
 
     def test_a_person_is_not_a_scanner_that_stops(self):
-        for case, value in (("personQuick", "1500"), ("personPair", "1500"), ("personRoll", "150"), ("personPairs", "15007"), ("personRollOn", "150"), ("personName", "محمدين ")):
+        for case, value in (("personQuick", "1500"), ("personPair", "1500"), ("personRoll", "150"), ("personPairs", "15007"), ("personRollOn", "150"), ("personName", "محمدين "),
+                            ("personStart", "12345"), ("personThree", "123"), ("personPhone", "01012345678")):
             with self.subTest(case):
                 o = self.out[case]
                 self.assertEqual((o["scans"], o["value"]), ([], value))
                 if case != "personName":
                     self.assertIn("Enter", o["passed"])
         self.assertEqual(self.out["personRollOn"]["passed"], ["1", "0", "Enter"])
+
+    def test_a_key_that_sends_three_zeros_is_an_amount(self):
+        """«5», the «000» key and Enter a moment later: «000» was taken for a code, and 5 was left where he had typed 5000 (the independent review, 25/12/2026)."""
+        self.assertEqual(self.out["zeros"], [["", "5000", True]] * 15)
+        self.assertEqual((self.out["zerosAlone"]["scans"], self.out["zerosAlone"]["value"]), ([], "5000"))
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):
