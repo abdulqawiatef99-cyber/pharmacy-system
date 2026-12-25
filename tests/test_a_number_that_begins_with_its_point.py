@@ -1,0 +1,122 @@
+"""«.5 mg» is half a milligram (25/12/2026, found by a review of another request). The point was dropped before anything was compared: a supplier's
+line «.5 MG» was linked by itself to the card of 5 mg, a line «25 MG» to the card «.25 mg», and the check of the items' data offered to write 25 in the
+strength of a card of 0.25. Invented names only."""
+import unittest
+
+from app.catalog import matching, service as cat
+from app.catalog.normalize import normalize_text, parse_name
+from app.catalog.search import POINTS_READ, backfill_search_keys, search
+from app.core.errors import Conflict
+from app.db import new_id
+from app.reports.item_health import item_health
+from tests.test_api import APICase
+
+
+class TestHowItIsRead(unittest.TestCase):
+    def test_a_point_with_nothing_before_it(self):
+        for text, norm, strength in ((".5 mg", "0.5 mg", "0.5mg"), ("Zan .25MG 30TAB", "zan 0.25 mg 30 tab", "0.25mg"), ("زان ٫٥ مجم", "زان 0.5 مجم", "0.5mg"),
+                                     ("Zan (.05%) cream", "zan 0.05% cream", "0.05%"), ("Zan 80/.5 mg", "zan 80/0.5 mg", "80/0.5mg"), ("Zan F.C. .5 gm", "zan f c 0.5 gm", "500mg"),
+                                     ("Zan .125 mg/5ml", "zan 0.125 mg/5 ml", "0.125mg/5ml"),
+                                     # as it was: a point after a letter or a full stop ends a word, and a number before it makes a decimal
+                                     ("Zan tab.20 mg", "zan tab 20 mg", "20mg"), ("زان قرص.20", "زان قرص 20", None), ("Zan 2.5 mg", "zan 2.5 mg", "2.5mg"), ("Zan 0.5mg", "zan 0.5 mg", "0.5mg"),
+                                     ("Zan 0,5 mg", "zan 0.5 mg", "0.5mg"), ("Zan. 5 mg", "zan 5 mg", "5mg"), ("Zan ..5 mg", "zan 5 mg", "5mg"), ("Zan 5. mg", "zan 5 mg", "5mg")):
+            self.assertEqual((normalize_text(text), parse_name(text).strength), (norm, strength), text)
+
+
+class Cards(APICase):
+    def card(self, name, **more):
+        return cat.create_item(self.db, self.ctx, {("name_en" if name.isascii() else "name_ar"): name, "public_price": 1000, **more}, force=True)
+
+    def linked(self, raw, supplier=None):
+        m = matching.match_line(self.db, self.ctx.org_id, supplier_id=supplier, raw_name=raw)
+        return m.item_id if m.status == "auto" else None
+
+
+class TestWhatALineIsLinkedTo(Cards):
+    def test_ten_times_the_strength_is_another_medicine(self):
+        five, half = self.card("Zanpin 5 mg 20 tab"), self.card("Zanpin 0.5 mg 20 tab")
+        quarter = self.card("Zanrol .25 mg 30 tab")
+        self.assertEqual({raw: self.linked(raw) for raw in ("ZANPIN .5 MG 20 TAB", "ZANPIN 0.5MG 20TAB", "ZANPIN 5 MG 20 TAB", "ZANROL .25 MG 30 TAB", "ZANROL 0.25 MG 30 TAB", "ZANROL 25 MG 30 TAB")},
+                         {"ZANPIN .5 MG 20 TAB": half, "ZANPIN 0.5MG 20TAB": half, "ZANPIN 5 MG 20 TAB": five, "ZANROL .25 MG 30 TAB": quarter, "ZANROL 0.25 MG 30 TAB": quarter, "ZANROL 25 MG 30 TAB": None})
+
+    def test_a_card_of_a_half_is_no_double_of_five_and_is_one_of_a_half(self):
+        self.card("Zanpin 5 mg 20 tab")
+        cat.create_item(self.db, self.ctx, {"name_en": "Zanpin .5 mg 20 tab", "public_price": 1000})          # it was «a very similar item»
+        with self.assertRaises(Conflict):
+            cat.create_item(self.db, self.ctx, {"name_en": "Zanpin 0.5 mg 20 tab", "public_price": 1000})
+
+    def test_the_check_of_the_data_says_nothing_false_of_it(self):
+        ids = {self.card("Zanrol .25 mg 30 tab", strength="0.25 mg"), cat.create_item(self.db, self.ctx, {"name_en": "Zanpin .5mg 20tab", "name_ar": "زانبين 0.5 مجم 20 قرص", "public_price": 1000})}
+        self.assertEqual([r["text"] for r in item_health(self.db, self.ctx, limit=100)["rows"] if r["item_id"] in ids and r["key"] in ("strength_field", "names_differ")], [])
+
+
+class TestWhatWasKeptBefore(Cards):
+    """A database of the program before it: the keys as they were written then."""
+
+    def old(self, table, row, **keys):
+        with self.db.transaction():
+            self.db.execute(f"UPDATE {table} SET {', '.join(f'{k}=?' for k in keys)} WHERE id=?", (*keys.values(), row))
+
+    def start(self):
+        backfill_search_keys(self.db)                            # as the program does each time it starts
+
+    def setUp(self):
+        super().setUp()
+        self.sup = self.db.one("SELECT id FROM suppliers")["id"]
+        self.quarter = self.card("Zanrol .25 mg 30 tab", name_ar="زانرول ٫٢٥ مجم 30 قرص")
+        self.old("items", self.quarter, name_norm="zanrol 25 mg 30 tab", name_ar_norm="زانرول 25 مجم 30 قرص", strength_norm="25mg", dedupe_key="zanrol|25mg|tab||30|1")
+        with self.db.transaction():
+            self.db.execute("DELETE FROM org_settings WHERE key=?", (POINTS_READ,))
+        matching.invalidate(self.ctx.org_id)
+
+    def row(self, item):
+        return dict(self.db.one("SELECT * FROM items WHERE id=?", (item,)))
+
+    def test_a_card_is_read_again_once_and_nothing_else_of_it_changes(self):
+        other = self.card("Zanplain 2.5 mg 10 tab")
+        before, plain = self.row(self.quarter), self.row(other)
+        self.assertEqual(self.linked("ZANROL 25 MG 30 TAB"), self.quarter)                     # what it did
+        self.start()
+        after = self.row(self.quarter)
+        self.assertEqual({k: after[k] for k in after if after[k] != before[k]}, {"name_norm": "zanrol 0.25 mg 30 tab", "name_ar_norm": "زانرول 0.25 مجم 30 قرص", "strength_norm": "0.25mg", "dedupe_key": "zanrol|0.25mg|tab||30|1"})
+        self.assertEqual(self.row(other), plain)
+        matching.invalidate(self.ctx.org_id)                                                   # a program that starts has no index yet
+        self.assertEqual((self.linked("ZANROL 25 MG 30 TAB"), self.linked("ZANROL .25 MG 30 TAB")), (None, self.quarter))
+        self.assertEqual([[i["id"] for i in search(self.db, self.ctx, q)["items"]] for q in ("zanrol .25", "zanrol 0.25", "زانرول ٫٢٥")], [[self.quarter]] * 3)
+        self.assertEqual(self.db.one("SELECT value v FROM org_settings WHERE key=?", (POINTS_READ,))["v"], "1")
+        self.old("items", self.quarter, name_norm="again")
+        self.start()
+        self.assertEqual(self.row(self.quarter)["name_norm"], "again")                         # once
+
+    def test_a_strength_written_in_its_own_box(self):
+        said = self.card("Zanfield 30 tab", strength="٫٥ مجم")
+        self.old("items", said, strength_norm="5mg", dedupe_key="zanfield|5mg|tab||30|1")
+        self.start()
+        self.assertEqual([self.row(said)[k] for k in ("strength", "strength_norm", "dedupe_key")], ["٫٥ مجم", "0.5mg", "zanfield|0.5mg|tab||30|1"])
+
+    def test_two_cards_of_one_name_stay_two(self):
+        twin = self.card("Zanrol 0.25 mg 30 tab")
+        self.start()
+        self.assertEqual((self.row(twin)["dedupe_key"], self.row(self.quarter)["dedupe_key"]), ("zanrol|0.25mg|tab||30|1", f"zanrol|0.25mg|tab||30|1|dup:{self.quarter}"))
+
+    def test_the_spellings_and_the_lists_too(self):
+        cat.add_alias(self.db, self.ctx, self.quarter, "ZANRL .25MG", supplier_id=self.sup), cat.add_alias(self.db, self.ctx, self.quarter, "ZNRL .25MG", supplier_id=self.sup)
+        cat.add_alias(self.db, self.ctx, self.quarter, "ZNRL 0.25MG X", supplier_id=self.sup)
+        mine = {r["alias_raw"]: r["id"] for r in self.db.all("SELECT id, alias_raw FROM item_aliases")}
+        self.old("item_aliases", mine["ZANRL .25MG"], alias_norm="zanrl 25 mg"), self.old("item_aliases", mine["ZNRL .25MG"], alias_norm="znrl 25 mg")
+        self.old("item_aliases", mine["ZNRL 0.25MG X"], alias_norm="znrl 0.25 mg")             # the right writing of the second is known too
+        with self.db.transaction():
+            lst = new_id()
+            self.db.execute("INSERT INTO supplier_lists (id, org_id, supplier_id, list_date, file_sha256) VALUES (?,?,?,'2026-12-20','x')", (lst, self.ctx.org_id, self.sup))
+            for n, (raw, status) in enumerate((("ZANROL .25 MG", "auto"), ("ZANROL .25 MG X", "confirmed"), ("ZANPLAIN 2.5 MG", "auto"))):
+                self.db.execute("INSERT INTO supplier_list_lines (id, org_id, list_id, line_no, raw_name, name_norm, match_status, match_method, match_score, item_id) VALUES (?,?,?,?,?,'old',?,'fuzzy',1.0,?)",
+                                (new_id(), self.ctx.org_id, lst, n, raw, status, self.quarter))
+        self.start()
+        self.assertEqual({r["id"]: r["alias_norm"] for r in self.db.all("SELECT id, alias_norm FROM item_aliases")},
+                         {mine["ZANRL .25MG"]: "zanrl 0.25 mg", mine["ZNRL .25MG"]: f"znrl 0.25 mg|{mine['ZNRL .25MG']}", mine["ZNRL 0.25MG X"]: "znrl 0.25 mg"})
+        self.assertEqual([(r["name_norm"], r["match_status"], r["item_id"]) for r in self.db.all("SELECT * FROM supplier_list_lines ORDER BY line_no")],
+                         [("zanrol 0.25 mg", "new", None), ("zanrol 0.25 mg x", "confirmed", self.quarter), ("old", "auto", self.quarter)])      # linked by the program: looked at again; by a person: his
+
+
+if __name__ == "__main__":
+    unittest.main()
