@@ -2086,6 +2086,8 @@ window.I18N_EN = {
 "كبير": "Large",
 "كبير جدًا": "Very large",
 "كشف الحساب": "Statement",
+"وملغاة": "and cancelled:",
+"إشعارات عن الفلوس لم تُفتح بعد": "Notices about money not opened yet",
 "كشف حساب": "Account statement",
 "كشف حساب لفترة": "Statement for a period",
 "كل": "Every",

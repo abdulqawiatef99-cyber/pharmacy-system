@@ -1661,7 +1661,7 @@ const routes = [
   [/^#\/items\/([\w-]+)$/, async (id) => { await viewItem(id); estockPanel("item", id); }],
   [/^#\/categories$/, viewCategories],
   [/^#\/groups$/, viewGroups],
-  [/^#\/shift$/, viewShift],
+  [/^#\/shift(?:\/([\w-]+))?$/, viewShiftAt],
   [/^#\/change-count$/, viewChangeCount],
   [/^#\/money$/, viewMoney],
   [/^#\/money\/([\w-]+)$/, viewMoneyAccount],
@@ -10381,7 +10381,7 @@ async function viewDayReview(day) {
     if (!v) setDmy($("#drDay"), r.day);
     const row = (t, m) => `<tr><td>${t}</td><td class="num">${m == null ? "—" : money(m)}</td></tr>`, s = r.sales, mth = r.by_method;
     $("#drOut").className = "";
-    $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.n}</b></div>
+    $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.standing}</b>${s.voided_count ? `<span>وملغاة <bdi>${s.voided_count}</bdi></span>` : ""}</div>
         <div>الشراء<b>${r.purchases.total == null ? "—" : money(r.purchases.total)}</b></div><div class="${!r.drawer.difference || r.drawer.shifts.every((x) => drawerFits(x.difference)) ? "t-ok" : r.drawer.difference < 0 ? "t-err" : "t-warn"}">فرق الخزينة<b>${money(r.drawer.difference)}</b></div></div>
       <div class="grid2"><table><tbody>
         ${row("المبيعات", s.total)}${row("الخصومات", s.discount)}${s.rounding ? row("تقريب النقدي (مش مبيعات ولا خصم)", s.rounding) : ""}${row("المرتجعات", r.returns.total)}
@@ -13982,6 +13982,14 @@ function walkCount(form, count) {
     next?.focus(); next?.select?.();
   });
 }
+// the door of a shortage: the shift's page at that closing, not at the shift that is open now
+async function viewShiftAt(id) {
+  await viewShift({ closing: id });
+  const row = id && $(`#shHist tr[data-closing="${id}"]`);
+  if (!row) return;
+  row.classList.add("sel");
+  keepInSight(row, "center");
+}
 async function viewShift(opts = {}) {
   if (!routeHash().startsWith("#/shift")) return;
   let sh = null, unbound = "";
@@ -13992,7 +14000,7 @@ async function viewShift(opts = {}) {
   }
   const seeAll = ME.permissions.includes("cash.see_expected"), keeps = ME.permissions.includes("cash.manage");
   const management = ["owner", "manager"].includes(ME.role);
-  const shiftList = seeAll && (!unbound || management) ? await api("/api/cash/shifts") : { shifts: [] };
+  const shiftList = seeAll && (!unbound || management) ? await api(`/api/cash/shifts${opts.closing ? `?closing=${encodeURIComponent(opts.closing)}` : ""}`) : { shifts: [] };
   const recent = shiftList.shifts;
   const accs = await moneyAccounts(true), drawer = accs.find((a) => a.id === "drawer");
   const lastFloat = opts.float ?? drawer?.balance;
@@ -14001,7 +14009,7 @@ async function viewShift(opts = {}) {
     ? `<div class="totals"><div>إجمالي الأدراج<b>${money(shiftList.drawer_totals.balance)} ج</b></div>
       ${shiftList.drawer_totals.registers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : "";
   const hist = recent.length ? `<section class="panel" id="shHist"><div class="row between"><h2>آخر الشيفتات</h2>${reportTools("shifts")}</div>${totals}<table><thead><tr><th>الخزينة</th><th>من</th><th>إلى</th><th>أغلقها</th><th>المتوقع</th><th>المعدود</th><th>النتيجة</th><th></th></tr></thead><tbody>
-    ${recent.map((r) => `<tr><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
+    ${recent.map((r) => `<tr data-closing="${esc(r.id)}"><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
       <td>${esc(r.closed_by_name || "")}</td><td class="num">${r.status === "closed" ? money(r.expected_cash) : ""}</td><td class="num">${r.status === "closed" ? money(r.counted_cash) : ""}</td>
       <td>${r.status !== "closed" ? "" : drawerFits(r.difference) ? `<span class="badge b-ok">✓ مطابق</span>${drawerOdd(r.difference)}` : r.difference < 0 ? `<span class="badge b-err">✕ عجز ${money(-r.difference)}</span>` : `<span class="badge b-warn">⚠ زيادة ${money(r.difference)}</span>`}</td>
       <td>${r.status === "closed" ? `<button type="button" class="btn small secondary" data-print="shift" data-id="${esc(r.id)}">التقرير</button>${!drawerFits(r.difference) ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary" data-slip="${esc(r.id)}">إيصال التسليم</button> <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الخزينة</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
@@ -16941,7 +16949,10 @@ function firstCards(h, diff) {
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
-  supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
+  supplier: `#/suppliers/${n.entity_id}`, cash_shift: `#/shift/${n.entity_id}`, money_account: `#/money/${n.entity_id}`, expense: "#/expenses" })[n.entity_id && n.entity_type] || "#/notifications";
+// what he opened is read: its line leaves the first screen by itself, and he has no need to mark all the rest with it
+const readNotice = (id) => api("/api/notifications/read", { method: "POST", body: { ids: [id] } }).then((x) => setBell(x.unread)).catch(() => { /* it stays, and is opened again */ });
+document.addEventListener("click", (e) => { const told = e.target?.closest?.("a[href]")?.closest("[data-told]"); if (told) readNotice(told.dataset.told); });
 async function viewHome() {
   if (!isAt("#/home")) return;
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
@@ -16969,7 +16980,7 @@ async function viewHome() {
   const line = (level, html) => `<li><span class="badge ${lvl[level][0]}">${lvl[level][1]}</span><div>${html}</div></li>`;
   const open = (a) => (a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>افتح</a>` : "");
   const attention = `<section class="panel mt"><h2>يحتاج إلى انتباهك${waits.length + told.length && h.first ? ` (${waits.length + told.length})` : ""}</h2>
-    <ul class="notes">${told.map((n) => line(n.level, `${esc(n.text)} <span class="muted">· ${n.who ? `<bdi>${esc(n.who)}</bdi> · ` : ""}<bdi>${esc(stamp(n.at))}</bdi>${n.more ? ` · <a href="#/notifications">${n.more} من النوع نفسه</a>` : ""}</span> <a href="${noticePlace(n)}">افتح</a>`)).join("")}
+    <ul class="notes">${told.map((n) => line(n.level, `${esc(n.text)} <span class="muted">· ${n.who ? `<bdi>${esc(n.who)}</bdi> · ` : ""}<bdi>${esc(stamp(n.at))}</bdi>${n.more ? ` · <a href="#/notifications">${n.more} من النوع نفسه</a>` : ""}</span> <a href="${noticePlace(n)}" data-told="${esc(n.id)}">افتح</a>`)).join("")}
       ${waits.map((a) => line(a.level, `${esc(a.text)}${a.amount ? `<span>: <bdi>${money(a.amount)}</bdi> ج · أقدمها <bdi>${esc(dmy(a.oldest))}</bdi></span>` : ""} ${open(a)}`)).join("")}
       ${waits.length + told.length ? "" : `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
     ${know.length || h.first?.prices ? `<p class="mt know"><b>للعلم:</b> ${[h.first.prices ? `<a href="#/owner-reports/prices">${h.first.prices} صنف تغيّر سعره اليوم</a>` : "",
@@ -17651,9 +17662,9 @@ async function viewExpiredReturns() {
 
 // a place in a page whose other parts are still on their way: the reports above it, filled after it, pushed it down out of sight. It is brought back
 // until he moves the page himself, or ten seconds
-function keepInSight(el) {
+function keepInSight(el, block = "start") {
   if (!el) return;
-  const go = () => el.scrollIntoView({ block: "start" }), ro = new ResizeObserver(go), off = new AbortController(), stop = () => { ro.disconnect(); off.abort(); };
+  const go = () => el.scrollIntoView({ block }), ro = new ResizeObserver(go), off = new AbortController(), stop = () => { ro.disconnect(); off.abort(); };
   for (const ev of ["wheel", "touchstart", "pointerdown", "keydown", "hashchange"]) window.addEventListener(ev, stop, { passive: true, signal: off.signal });
   setTimeout(stop, 10000);
   ro.observe(app); go();
@@ -17878,17 +17889,22 @@ async function viewNotifications() {
     ${t ? `<p id="nToday" class="${t.voids || t.cash_refunds ? "" : "muted"}"><b>النهاردة:</b> إلغاء ${t.voids} فاتورة بـ ${money(t.voids_total)} ج · مرتجع نقدي ${t.cash_refunds} بـ ${money(t.cash_refunds_total)} ج</p>` : ""}
     <ul class="notes">${r.items.map((n) => {
       const [cls, ic] = NSEV[n.severity] || NSEV.info;
-      return `<li class="${n.seen ? "" : "new"}"><span class="badge ${cls}">${ic}</span>
+      return `<li ${n.seen ? "" : `class="new" data-told="${esc(n.id)}"`}><span class="badge ${cls}">${ic}</span>
         <div><b>${esc(n.title)}</b>${n.body ? `<div>${esc(n.body)}</div>` : ""}
         <div class="muted">${esc(n.actor || "")}${n.approver ? ` · بموافقة ${esc(n.approver)}` : ""} · ${esc(stamp(n.created_at))}
         ${n.entity_type === "sale" ? ` · <a href="#/sales/${esc(n.entity_id)}">الفاتورة</a>` : ""}
         ${n.entity_type === "purchase_invoice" ? ` · <a href="#/purchases/${esc(n.entity_id)}">الفاتورة</a>` : ""}
         ${n.entity_type === "item" ? ` · <a href="#/items/${esc(n.entity_id)}">بطاقة الصنف</a>` : ""}
+        ${n.entity_type === "cash_shift" ? ` · <a href="#/shift/${esc(n.entity_id)}">الشيفت</a>` : ""}
+        ${n.entity_type === "money_account" && canScreen("money") ? ` · <a href="#/money/${esc(n.entity_id)}">كشف الحساب</a>` : ""}
+        ${n.entity_type === "supplier" && canScreen("suppliers") ? ` · <a href="#/suppliers/${esc(n.entity_id)}">المورد</a>` : ""}
         ${n.entity_type === "report" ? ` · <a href="#/reports" ${n.entity_id === "expiry" ? "data-to-expiry" : ""}>التقارير</a>` : ""}
         ${n.entity_type === "screen" && canScreen(n.entity_id) ? ` · <a href="#/${esc(n.entity_id)}">${esc(SCREENS[n.entity_id][0])}</a>` : ""}
         ${n.entity_type === "expense_schedule" || n.entity_type === "expense" ? ` · <a href="#/expenses">المصروفات</a>` : ""}</div></div></li>`;
     }).join("") || `<li class="muted">لا توجد إشعارات</li>`}</ul></section>`;
-  $("#nRead").addEventListener("click", async () => {
+  $("#nRead").addEventListener("click", async (e) => {
+    const red = r.money_red || [];              // they would leave his first screen unopened: he is told which, and presses again
+    if (red.length && !confirmInline(e.currentTarget)) { toast(`إشعارات عن الفلوس لم تُفتح بعد (${red.length}): ${red.slice(0, 3).join("، ")}`, "warn", 8000); return; }
     const x = await api("/api/notifications/read", { method: "POST", body: {} });
     setBell(x.unread); viewNotifications();
   });
