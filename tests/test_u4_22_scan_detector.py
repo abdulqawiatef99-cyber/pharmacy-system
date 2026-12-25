@@ -168,18 +168,22 @@ Object.assign(out, { stopLong: stopped("6220000000044", 6, 60), stopShort: stopp
   personStartEnd: run([["1", 1000], ["2", 1009], ["3", 1018], ["4", 1130], ["5", 1250], ["Enter", 1259]], new Field("")), personPairEnd: run([["3", 1000], ["1", 1010], ["2", 1100], ["Enter", 1110]], new Field("")),
   personPhone: run([["0", 1000], ["1", 1009], ["0", 1018], ..."12345678".split("").map((c, i) => [c, 1130 + i * 110]), ["Enter", 2010]], new Field("")),
   personPairs: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["7", 1200], ["Enter", 1290]], new Field("")), personRollOn: run([["1", 1000], ["5", 1028], ["0", 1100], ["Enter", 1250]], new Field("")) });
-// the search reads its own scans; a box of the program opens over the screen before the key at `cut` (0-based; the last one is Enter), and the screen is not active behind it unless it is the legal warning
-const opens = (code, cut, { step = 6, behind = true, value = "" } = {}) => {
-  const q = new Field(value), over = new Field("", "button"), scans = []; q.id = "posQ"; let open = false, passed = [];
-  const d = createScanDetector({ onScan: (c) => scans.push([c, open]), active: () => behind || !open, skip: (el) => el.id === "posQ", setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
-  [...code, "Enter"].forEach((key, i) => { if (i === cut) open = true; const target = open ? over : q; let prevented = false;
-    d.keydown({ key, timeStamp: 1000 + i * step, target, preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
-    if (!prevented) { if (key.length === 1 && target === q) q.setRangeText(key, q.selectionStart, q.selectionEnd); else if (target === over) passed.push(key); } });
+// the search reads its own scans; a box of the program opens over the screen before the key at `cut` (Enter is the last one), and the screen is not active behind it unless it is the legal warning
+const opens = (keys, cut, { behind = true, value = "", other = "" } = {}) => {
+  const q = new Field(value), over = new Field(""), scans = []; q.id = "posQ"; over.id = other; let open = false, passed = [];
+  const d = createScanDetector({ onScan: (c) => scans.push(c), active: () => behind || !open, skip: (el) => /Q$/.test(el.id), setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
+  keys.forEach(([key, t, extra = {}], i) => { if (i === cut) open = true; const target = open ? over : q; let prevented = false;
+    d.keydown({ key, timeStamp: t, target, ctrlKey: !!extra.ctrl, repeat: !!extra.repeat, preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
+    if (prevented) return; if (key.length === 1 && !extra.ctrl) target.setRangeText(key, target.selectionStart, target.selectionEnd); if (target === over) passed.push(key); });
   timers.splice(0).forEach((f) => f && f());
-  return [scans.map(([c]) => c).join("+"), q.value, passed.join("")];
+  return [scans.join("+"), q.value, passed.join(""), q.events.includes("input")];
 };
-Object.assign(out, { opensLegal: [..."6220000000044", "Enter"].map((_, i) => i).slice(1).map((cut) => opens("6220000000044", cut)), opensOther: [1, 2, 4, 5].map((cut) => opens("70044", cut, { behind: false })),
-  opensAfterName: opens("6220000000044", 9, { value: "alph" }), opensNever: opens("6220000000044", 99), opensPerson: opens("alph", 2, { step: 100 }) });
+const BOX = burst("6220000000044", 1000, 6), hand = typed("alph", 100).slice(0, -1);
+Object.assign(out, { opensLegal: BOX.map((_, i) => i).slice(1).map((cut) => opens(BOX, cut)), opensOther: [1, 2, 4, 5].map((cut) => opens(burst("70044", 1000, 6), cut, { behind: false })),
+  opensAfterName: opens([...hand, ...BOX], 13), opensNever: opens(BOX, 99), opensPerson: opens([...hand, ["Enter", 700]], 2),
+  // the separator of a square code; the cursor goes to the other search, which reads its own; a key that is held down
+  opensSquare: opens([..."0106221043010359"].map((c, i) => [c, 1000 + i * 4]).concat([["Control", 1066], ["]", 1067, { ctrl: true }], ..."10ABC".split("").map((c, i) => [c, 1070 + i * 4]), ["Enter", 1092]]), 20),
+  opensRoll: opens([["1", 1000], ["5", 1028], ["0", 1036], ["Enter", 1044]], 2), opensOwn: opens(BOX, 9, { other: "exQ" }), opensHeld: opens([["1", 1000], ...Array.from({ length: 11 }, (_, i) => ["1", 1033 + i * 33, { repeat: true }]), ["Enter", 1390]], 10) });
 console.log(JSON.stringify(out));
 """
 
@@ -321,11 +325,14 @@ class TestScanDetector(unittest.TestCase):
 
     def test_a_box_that_opens_in_the_middle_of_a_code_leaves_it_whole(self):
         """25/12/2026: the legal warning of one box opened in the middle of the next one's code, typed in the search. Enter closed it unread, and what was left of the code was another item's."""
-        self.assertEqual(self.out["opensLegal"], [["6220000000044", "", ""]] * 13)
-        self.assertEqual(self.out["opensOther"], [["70044", "", ""]] * 4)
-        self.assertEqual(self.out["opensAfterName"], ["6220000000044", "alph", ""])                 # the letters he had typed there stay
-        self.assertEqual(self.out["opensNever"], ["", "6220000000044", ""])                         # the search reads its own scan, as before
-        self.assertEqual(self.out["opensPerson"], ["", "alph"[:2], "ph" + "Enter"])                 # a hand's keys are where they fell
+        self.assertEqual(self.out["opensLegal"], [["6220000000044", "", "", True]] * 13)           # and the search is told that its box is as it was
+        self.assertEqual(self.out["opensOther"], [["70044", "", "", True]] * 4)
+        self.assertEqual(self.out["opensAfterName"], ["6220000000044", "alph", "", True])          # the letters he had typed there stay
+        self.assertEqual(self.out["opensSquare"], ["010622104301035910ABC", "", "", True])
+        self.assertEqual(self.out["opensNever"], ["", "6220000000044", "", False])                 # the search reads its own scan, as before, and so does the other one
+        self.assertEqual(self.out["opensOwn"], ["", "622000000", "0044Enter", False])
+        self.assertEqual(self.out["opensPerson"], ["", "al", "phEnter", False])                    # a hand's keys are where they fell, and a key that is held down is a hand's
+        self.assertEqual((self.out["opensRoll"], self.out["opensHeld"][0]), (["", "150", "Enter", True], ""))
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):

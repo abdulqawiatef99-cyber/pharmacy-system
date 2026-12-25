@@ -33,11 +33,11 @@ const { chromium } = require('playwright');
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', timestamp: clock, ...e }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', timestamp: clock + 0.001, ...e, text: undefined });
   };
   const scan = async (code, at = -1, then = null) => { for (const [i, k] of [...code, 'Enter'].entries()) { if (i === at) await then(); await press(k, i ? 6 : 0); } };
-  // the answer that puts the first box on the bill waits in the page until it is let go
-  const INIT = () => { if (window.H) return; const ask = window.fetch; window.H = { on: false, go: null }; window.fetch = async (...a) => { const r = await ask(...a); if (H.on && /\/lines$/.test(String(a[0])) && a[1]?.method === 'POST') { H.on = false; await new Promise((ok) => { H.go = ok; }); } return r; }; };
+  // the answers that put these boxes on the bill wait in the page until they are let go, one by one
+  const INIT = () => { if (window.H) return; const ask = window.fetch; window.H = { hold: 0, q: [] }; window.fetch = async (...a) => { const r = await ask(...a); if (H.hold && /\/lines$/.test(String(a[0])) && a[1]?.method === 'POST') { H.hold -= 1; await new Promise((ok) => H.q.push(ok)); } return r; }; };
   await p.addInitScript(INIT); await p.evaluate(INIT);
-  const legal = '#regDlg[open]', held = async (code) => { await p.evaluate(() => { H.go = null; H.on = true; }); await scan(code); await p.waitForFunction(() => !!H.go, null, { timeout: 8000 }); };
-  const opens = async () => { await p.evaluate(() => { const go = H.go; H.go = null; go(); }); await p.waitForSelector(legal, { timeout: 5000 }); await wait(60); };
+  const legal = '#regDlg[open]', waits = () => p.waitForFunction(() => H.q.length > 0, null, { timeout: 8000 }), held = async (...codes) => { await p.evaluate((n) => { H.hold = n; H.q = []; }, codes.length); for (const code of codes) await scan(code); await waits(); };
+  const opens = async () => { await p.evaluate(() => H.q.shift()()); await p.waitForSelector(legal, { timeout: 5000 }); await wait(60); };
   // what stands in the warning when his hand closes it, one after the other until none is open
   const read = async () => { const seen = []; while (await p.waitForSelector(legal, { timeout: 1200 }).then(() => true, () => false)) { await wait(500); seen.push((await p.$$eval('#regDlg h3 bdi', (x) => x.map((b) => b.innerText.trim().split(' ')[0].toUpperCase())))); await p.click('#regDlg button'); await wait(250); } return seen; };
 """
@@ -52,6 +52,8 @@ SALE = HEAD + r"""
   await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
   // the warning opens in the middle of the next box's code: after its first figure, before the end that is another item's code, before its Enter alone
   for (const [code, at] of [[NEXT, 1], [NEXT, 9], [NEXT, 13], [OWN, 1], [OWN, 5]]) await round(async () => { await held(LAW); await wait(200); await scan(code, at, opens); });
+  // two medicines with a legal rule, one right after the other, and a box scanned behind the first warning: the second one's words stand under the first one's, and the box waits for his hand
+  await round(async () => { await held(LAW, LAW2); await wait(200); await opens(); out.first = await p.locator('#regDlg h3').count(); await scan(NEXT); await wait(200); await waits(); await opens(); await wait(500); out.behind = [await names(), await p.locator('#regDlg h3').count()]; });
   // three medicines with a legal rule: the second and the third scanned while the warning of the first is open
   await round(async () => { await scan(LAW); await p.waitForSelector(legal); await wait(200); await scan(LAW2); await wait(200); await scan(LAW3); await wait(200); });
 """ + TAIL
@@ -83,16 +85,18 @@ class EachLegalWarningIsRead(APICase):
     def run_it(self, script):
         out = run_node(self, script, "owner", OWNER_PW, json.dumps([LAW, LAW2, LAW3, NEXT, OWN]))
         self.assertEqual(out["errors"], [])
-        return out["rounds"]
+        return out
 
     def test_at_the_sale(self):
-        rounds = self.run_it(SALE)
-        for got in rounds[:-1]:
+        out = self.run_it(SALE)
+        rounds = out["rounds"]
+        for got in rounds[:-2]:
             self.assertEqual(got, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
+        self.assertEqual((out["first"], out["behind"], rounds[-2]), (1, [["GABATEST", "PREGATEST"], 2], [[["GABATEST", "PREGATEST"]], ["CORVANOL", "GABATEST", "PREGATEST"], ""]))
         seen, names, _ = rounds[-1]
         self.assertEqual((sorted(sum(seen, [])), names), (["GABATEST", "PREGATEST", "TRAMATEST"],) * 2, "each of the three stood in the warning when he closed it")
 
     def test_on_the_exchange(self):
-        first, second = self.run_it(EXCHANGE)
+        first, second = self.run_it(EXCHANGE)["rounds"]
         self.assertEqual(first, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
         self.assertEqual(second, [[["PREGATEST"], ["TRAMATEST"]], ["CORVANOL", "GABATEST", "PREGATEST", "TRAMATEST"], ""])
