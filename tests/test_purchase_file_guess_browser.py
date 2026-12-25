@@ -116,6 +116,28 @@ class TestAFarOneIsAnsweredAfterAPause(Items, APICase):
         self.assertEqual(out["answered"], [1, [True, False, False, False]])
 
 
+TWICE = SCRIPT.split("  if (shot) await")[0] + r"""
+  await p.route('**/api/purchases/*/lines/*', async (r) => { await new Promise((ok) => setTimeout(ok, 800)); await r.continue(); });
+  const all = () => p.locator('[data-purchase-line]').evaluateAll((rs) => rs.map((tr) => !!tr.querySelector('[data-line-item]')));
+  await row(0).locator('[data-link]').click(); await row(1).locator('[data-link]').click(); await p.waitForTimeout(100); out.during = sent.length;
+  await linked(0); await p.waitForTimeout(1200);
+  out.after = [sent.length, await all(), await p.locator('#toast').innerText()];
+  await row(1).locator('[data-link]').click(); await linked(1); out.then = await all();
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestOneSaveAtATime(Items, APICase):
+    def test_a_press_on_the_next_guess_waits_for_the_save_before_it(self):
+        """Sent while the first was on its way it carried the invoice's old version: refused, and the page drawn again under his hand."""
+        self.file()
+        out = run_node(self, TWICE, "owner", OWNER_PW, self.invoice)
+        self.assertEqual((out["during"], out["after"]), (1, [1, [True, False, False, False], ""]))
+        self.assertEqual(out["then"], [True, True, False, False])
+
+
 class TestWhatTheListHolds(Items, DBTestCase):
     def test_the_item_found_by_its_barcode_is_in_the_list(self):
         """Its name is another one, so it is asked for, and the list was made of near names only: nobody could say yes to it."""
