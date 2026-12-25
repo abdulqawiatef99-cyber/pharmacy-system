@@ -8,10 +8,11 @@ from datetime import timedelta
 from decimal import Decimal
 
 from app.catalog import service as cat
+from app.catalog.normalize import normalize_text
 from app.core.clock import local_today
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
-from app.sales.named import Typed
+from app.sales.named import Typed, as_written
 from app.sales.service import Sales
 from tests.helpers import OWNER_PW, needs_browser
 from tests.pos_browser import LOGIN, run_node
@@ -40,6 +41,25 @@ class TestWhatIsNamed(unittest.TestCase):
                 ("vitamol b12", "Vitamol B12 1000 mcg", True), ("cor%nol", "Corvanol 5mg", True), ("%", "Corvanol", False)):
             with self.subTest(query=query, name=name):
                 self.assertEqual(self.rank(query, name) > 0, named)
+
+    def test_a_strength_is_the_one_that_is_written(self):
+        """«Alzolin .5 mg» was read as 5, and «alzolin 5» put it on the bill at the first Enter, with no list (24/12/2026)."""
+        for query, name, named in (
+                ("alzolin 5", "Alzolin .5 mg 30 tab", False), ("alzolin 25", "Alzolin (.25mg) 30 tab", False), ("alzolin 5", "Alzolin.5mg", False), ("الزولين ٥", "ألزولين ٫٥ مجم", False),
+                ("alzolin .5", "Alzolin .5mg", True), ("alzolin 0.5", "Alzolin .5 mg 30 tab", True), ("الزولين ٫٥", "ألزولين ٫٥ مجم", True), ("alzolin .5 30", "Alzolin .5mg 30 tab", True),
+                ("alzolin 1", "Alzolin 1,000 mg", False), ("alzolin 1", "Alzolin 1,200,000 iu", False), ("alzolin 1,000", "Alzolin 1,000 mg", True), ("alzolin 1,000", "Alzolin 1000 mg", True),
+                ("alzolin 2,5", "Alzolin 2,5 mg", True), ("alzolin 125", "Alzolin 0,125 mg", False), ("alzolin 0.125", "Alzolin 0,125 mg", True), ("alzolin 200", "Alzolin 200.000 iu", True),
+                ("corvanol 1", "Corvanol ½ mg", False), ("corvanol 1", "Corvanol 1/2mg", False), ("corvanol 2", "Corvanol 2½ mg", False), ("corvanol 1/2", "Corvanol 2 1/2 mg", False), ("corvanol 2 1/2", "Corvanol 2½ mg", True),
+                ("corvanol 1/2", "Corvanol ½ mg", True), ("corvanol .5", "Corvanol 1/2 mg", True), ("corvanol 1", "Corvanol 1/250 mg", True), ("corvanol 80", "Corvanol 80/12.5", True),
+                ("corvanol 50 2", "Corvanol 50mg 20 cap", False), ("corvanol 50 20", "Corvanol 50mg tab.20", True), ("corvanol 3", "Corvanol 3 cap.20", True)):
+            with self.subTest(query=query, name=name):
+                self.assertEqual(self.rank(query, name) > 0, named)
+                self.assertEqual(self.rank(query, name, name_norm=normalize_text(name)) > 0, named)       # as the search sends it
+
+    def test_a_name_with_nothing_odd_is_read_as_it_was(self):
+        for name in (*(n for row in SHELF for n in row[:2]), "Corvanol 2,5 mg", "Vitamol B12 1000 mcg/2 ml", "Co-Valsamin 160/12.5", "كورفانول ١٠ مجم", "Alzolin 0.05% cream 30 gm", "Insulomar 200.000 i.u."):
+            with self.subTest(name=name):
+                self.assertEqual(as_written(name), normalize_text(name))
 
     def test_the_better_named_of_two(self):
         for query, better, other in (("valsamin", "Valsamin 80", "Co-Valsamin 80/12.5"), ("corbac", "Corbac 5mg", "Corbacmol 5mg"), ("corbac 120", "Corbac 120 mg/5 ml", "Corbacmol 120 mg/5 ml"),
@@ -105,6 +125,18 @@ class TestTheAnswers(Shelf):
         gone, rows = self.find("corvanol 20")
         self.assertEqual((gone, rows[0], ("Corvanol 50mg", True) in rows), ("Corvanol 20mg 14 cap", ("Corvanolex 20mg", False), True))
         self.assertIsNone(self.find("corvanol")[0])                      # some of that name is there: the first of it is marked
+
+    def test_a_strength_with_no_digit_before_its_point(self):
+        """The half is on the shelf beside the fifty and no five: «5» marks neither, «.5» the half."""
+        for name in ("Alzolin .5 mg 30 tab", "Alzolin 50 mg 30 tab", "Kordelan 1,000 mg 10 tab", "Kordelan 10 mg 10 tab"):
+            item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 3000}, force=True)
+            with self.db.transaction():
+                batch = inv.get_or_create_batch(self.db, self.ctx, item, "B1", (local_today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=9, batch_id=batch, movement_type="purchase", unit_cost=Decimal("5"))
+        self.assertEqual(self.find("alzolin 5"), (None, [("Alzolin .5", True), ("Alzolin 50", True)]))
+        self.assertEqual(self.find("alzolin .5"), (None, [("Alzolin .5", False), ("Alzolin 50", True)]))
+        self.assertEqual(self.find("kordelan 1"), (None, [("Kordelan 10", True), ("Kordelan 1,000", True)]))
+        self.assertEqual(self.find("kordelan 1,000"), (None, [("Kordelan 1,000", False)]))
 
     def test_a_scanned_code_is_never_a_guess(self):
         with self.db.transaction():
@@ -190,14 +222,15 @@ class TestAtTheCounter(Shelf):
     def test_a_guess_waits_for_his_choice(self):
         out = run_node(self, GUESS, "owner", OWNER_PW)
         self.assertEqual(out["errors"], [])
-        for typed, chosen in (("voltaren", "VOLEXAN 120MG/5ML"), ("هدى", None), ("corvanol 1", "CORVANOL 10MG"), ("paramolin 1", "PARAMOLIN 120"), ("cetrizan", "LEVOCETRIZAN 5MG"), ("valsamin", "CO-VALSAMIN 80/12.5")):
+        for typed, chosen in (("voltaren", "VOLEXAN 120MG/5ML"), ("corvanol 1", "CORVANOL 10MG"), ("paramolin 1", "PARAMOLIN 120"), ("cetrizan", "LEVOCETRIZAN 5MG"), ("valsamin", "CO-VALSAMIN 80/12.5")):
             with self.subTest(typed=typed):
                 got = out[typed]
                 self.assertEqual((got["marked"], got["bill"], len(got["walked"])), ([], [], 1), got)
                 self.assertIn("اختره بالسهم ↓ أو بالماوس", got["said"])
                 self.assertEqual(len(got["chosen"]), 1, got)                    # the arrow, then Enter: his own choice
-                if chosen:
-                    self.assertEqual(got["chosen"], [chosen + " × 1"])
+                self.assertEqual(got["chosen"], [chosen + " × 1"])
+        got = out["هدى"]                                            # her name is "i]n" on the other keyboard: an i and an n are no name, so no medicine at all
+        self.assertEqual((got["marked"], got["bill"], got["walked"], got["chosen"]), ([], [], [], []), got)
         self.assertIn("ليس منه ما يُباع الآن", out["paramolin 1"]["said"])
         self.assertEqual((out["corvanol 5"]["marked"], out["corvanol 5"]["bill"]), (["CORVANOL 5MG"], ["CORVANOL 5MG × 1"]))
         self.assertEqual(out["corvanol 5"]["said"].count("اختره بالسهم"), 0)
