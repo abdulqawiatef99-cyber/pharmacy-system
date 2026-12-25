@@ -138,11 +138,15 @@ def _by_name(db: Database, org_id: str, q: str, limit: int, category: str | None
     # the name typed in full comes first, then names that start with what was typed: on the sale screen
     # Enter adds the first row, so «صنف ب» typed in full must not offer «صنف أ» above it
     whole = normalize_text(q)
+    # and of two that begin alike, the one in which more of his words stand whole: «زوكا كريم» was answered with «زوكاهيل كريم» when that card's name was the
+    # shorter one, and Enter sold it (25/12/2026). One letter or two are a word he has not finished; a number is that number
+    words = [f" {w} " for w in (p.strip("%") for p in pats) if "%" not in w and (len(w) > 2 or w.isdigit())]
+    standing = " + ".join(["(instr(' ' || name_norm || ' ', ?) > 0 OR instr(' ' || coalesce(name_ar_norm,'') || ' ', ?) > 0)"] * len(words))
     rows = db.all(f"SELECT * FROM items WHERE org_id=? AND status='active' AND {where}{csql}"
                   " ORDER BY (name_norm=? OR coalesce(name_ar_norm,'')=?) DESC,"
                   " (substr(name_norm,1,length(?))=? OR substr(coalesce(name_ar_norm,''),1,length(?))=?) DESC,"
-                  " (name_norm LIKE ? OR coalesce(name_ar_norm,'') LIKE ?) DESC, length(name_norm)"
-                  " LIMIT ?", (org_id, *params, *cparams, whole, whole, whole, whole, whole, whole, first, first, limit))
+                  f" (name_norm LIKE ? OR coalesce(name_ar_norm,'') LIKE ?) DESC, {standing + ' DESC, ' if words else ''}length(name_norm)"
+                  " LIMIT ?", (org_id, *params, *cparams, whole, whole, whole, whole, whole, whole, first, first, *(w for w in words for _ in "12"), limit))
     return [dict(r) for r in rows]
 
 
