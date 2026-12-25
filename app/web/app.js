@@ -972,7 +972,7 @@ async function askApproval(details, message, method, path, operation) {
   let list = [], ownerOnly = false;
   const here = pressedHere();
   try {
-    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`);
+    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`, { settleAfterNavigation: true });
     list = r.approvers; ownerOnly = r.owner_only;
   } catch { /* offline */ }
   if (!here()) return false;                       // he has left meanwhile: no box on another screen, and what waits for this answer hears it (whileHere)
@@ -13344,7 +13344,7 @@ function whileHere(read) {
 // He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
 // and nothing said so (25/12/2026). He is told where he stands
 function leftUnsold(sid) {
-  if (false) return false;
+  if (SALE?.id === sid && $("#posDone")) return false;
   if (SALE?.id === sid && SALE.lines.length) toast("لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى", true);
   return true;
 }
