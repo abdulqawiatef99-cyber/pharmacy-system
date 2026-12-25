@@ -108,6 +108,13 @@ CLAIM = r"""
     ['#/hikma-claim', '/issue', '#hkSave', async () => { await p.fill('#hkF', args[0]); await p.fill('#hkT', args[1]); await p.click('#hkGo'); await p.waitForSelector('#hkOut .totals'); await p.click('#hkSave:not([disabled])'); }],
 """
 
+INVOICE = r"""
+    ['#/sales/' + args[0], '/void', '#vReason', async () => { await p.fill('#vReason', 'تجربة تجربة'); await p.click('#vGo'); await p.click('#vGo'); }],
+    ['#/sales/' + args[1], '/return', '#rReason', async () => {      // the sum is asked for first, and only the return itself waits
+      const held = hold; hold = null; await p.fill('[data-ret]', '1'); await p.fill('#rReason', 'تجربة'); await p.click('#rGo');
+      await p.waitForSelector('#rConfirm[open]'); hold = held; await p.click('#rConfirm [value=ok]'); }],
+"""
+
 
 def script(forms: str, stays: str = "") -> str:
     return SCRIPT.replace("__FORMS__", forms).replace("__STAYS__", stays)
@@ -172,6 +179,24 @@ class TestALateAnswer(APICase):
         self.assertEqual(len(out), 7)
         self.assertEqual(out["/api/purchases/import"][4], "✓ الفاتورة اتقرت: هتلاقيها في «الشراء»")
         self.assertEqual(db.one("SELECT count(*) n FROM purchase_invoices")["n"], 3)      # read, begun by hand, and the one he stayed for
+
+
+@needs_browser
+class TestALateAnswerOnAnInvoice(APICase):
+    def test_an_invoice_cancelled_or_given_back_leaves_the_sale_alone(self):
+        db, ctx, sales = self.db, self.ctx, Sales(self.db)
+        item = cat.create_item(db, ctx, {"name_en": "Probe Zeta 500 mg 20 tab", "public_price": 4000})
+        with db.transaction():
+            inv.post_movement(db, ctx, item_id=item, qty_delta=40, batch_id=inv.get_or_create_batch(db, ctx, item, "Z", "2030-01-01", "month"), movement_type="opening", ref_type="test", ref_id="t")
+        CashDrawer(db).open(ctx, 100_000)
+        sold = []
+        for _ in range(2):
+            sold.append(sales.create(ctx))
+            sales.complete(ctx, sold[-1], paid_cash=sales.add_line(ctx, sold[-1], item, units=2)["total"], safety_decisions={})
+        out = run_node(self, script(INVOICE), OWNER_PW, *sold)
+        self.assertNotIn("errors", out)
+        self.assertEqual({k: v[:4] for k, v in out.items()}, {"/void": HE_STAYS_ON_THE_SALE, "/return": HE_STAYS_ON_THE_SALE})
+        self.assertTrue(out["/void"][4].startswith("تم إلغاء الفاتورة") and out["/return"][4].startswith("تم تسجيل المرتجع"), out)
 
 
 class TestALateAnswerOfAnOldInvoice(ApiBase):

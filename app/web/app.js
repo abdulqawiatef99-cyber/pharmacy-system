@@ -9370,6 +9370,7 @@ const lotsOf = (rows) => [...rows.reduce((lots, a) => {
 }, new Map()).values()];
 
 async function viewSale(id) {
+  if (!isAt(`#/sales/${id}`)) return;
   const s = await api(`/api/sales/${id}`);
   const can = (p) => ME?.permissions?.includes(p);
   const wallets = [...new Map(s.payments.filter((p) => p.method === "transfer").map((p) => [p.channel_id, p.channel])).entries()];
