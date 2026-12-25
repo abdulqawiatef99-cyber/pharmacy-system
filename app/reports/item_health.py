@@ -29,7 +29,7 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 
-from ..catalog import item_fixes, merge_items
+from ..catalog import item_fixes
 from ..catalog.normalize import pack_question, parse_name
 from ..core.permissions import Context
 from ..dataimport.estock_parts import sold_in_parts
@@ -120,7 +120,6 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
         dup_names.setdefault(item_fixes.one_name(it["name_en"] or it["name_ar"] or ""), []).append(it)
     codes = {r["code"]: r["id"] for r in items if r["code"]}
     by_id = {r["id"]: r for r in items}
-    may_merge = merge_items.on(db, org)           # two cards made one from the item's own card (ships switched off)
     bc_rows = db.all("SELECT barcode, item_id FROM item_barcodes WHERE org_id=?", (org,))
     out: list[dict] = []
     credit: dict[str, int] | None = None              # review g8: one grouped query, only once a pack problem shows
@@ -170,9 +169,9 @@ def item_health(db: Database, ctx: Context, *, key: str | None = None, limit: in
             out.append(_row(it, "stock_no_expiry", "warn", f"{it['no_exp']} {it['base_unit_name']} في المخزون من غير تاريخ صلاحية"))
     for norm, group in dup_names.items():
         if len(group) > 1:
-            names = "، ".join(filter(None, (g["code"] or g["name_en"] for g in group)))
+            names = "، ".join((g["code"] or g["name_en"] or "") for g in group)
             for g in group:
-                out.append(_row(g, "duplicate_name", "warn", f"الاسم ده متسجل {len(group)} مرات{f' ({names})' if names else ''} — ادمجهم أو فرّق الاسم", merge=may_merge))
+                out.append(_row(g, "duplicate_name", "warn", f"الاسم ده متسجل {len(group)} مرات ({names}) — ادمجهم أو فرّق الاسم"))
     for b in bc_rows:
         other = codes.get(b["barcode"])
         if other and other != b["item_id"]:
