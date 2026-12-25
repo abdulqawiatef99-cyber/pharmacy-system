@@ -13332,6 +13332,13 @@ function currentPayments() {
 const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");
 // a box of the invoice with the cursor in it saves what he typed when the cursor leaves it: opening another invoice does that too, for the same boxes as complete()
 const saveTyped = (el = document.activeElement) => { if (el?.dataset?.dl || el?.dataset?.pa || el?.closest?.("[data-qline], [data-qty]") || isDiscField(el)) el.blur(); };
+// He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
+// and nothing said so (25/12/2026). He is told where he stands
+function leftUnsold(sid) {
+  if (SALE?.id === sid && $("#posDone")) return false;
+  if (SALE?.id === sid && SALE.lines.length) toast("لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى", true);
+  return true;
+}
 async function complete(findings = null) {
   if (!SALE || !$("#posDone")) return;
   // A press while the last one is still working is kept, not thrown away. A refusal reloads the invoice and the
@@ -13383,7 +13390,7 @@ async function complete(findings = null) {
       toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
       return;
     }
-    if (SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) { POS.again = false; return; }
+    if (leftUnsold(sid) || !SALE.lines.length) { POS.again = false; return; }
     while (await finishSale(findings, sid)) { /* retry with the reason the cashier entered */ }
   } catch (er) { toast(er.message, true); }
   finally {
@@ -13426,7 +13433,7 @@ async function complete(findings = null) {
 async function finishSale(findings, sid) {
   app.inert = true;
   const saved = await POS.saving;
-  if (SALE?.id !== sid || !$("#posDone")) return;
+  if (leftUnsold(sid)) return;
   if (saved === false) {                                // a field not saved: no sale at the old total (Codex #400), and the press says so
     const why = String(POS.refused || "آخر تعديل لم يُحفظ").replace(/[\s.،,]+$/u, "");
     POS.saving = POS.refused = null;
@@ -13453,7 +13460,7 @@ async function finishSale(findings, sid) {
   const payments = currentPayments();
   if (!findings) {
     const r = await api(`/api/sales/${sid}/check`, { method: "POST", body: {} });
-    if (SALE?.id !== sid || !$("#posDone")) return;
+    if (leftUnsold(sid)) return;
     const blocking = r.findings.filter((f) => ["override", "block", "acknowledge", "confirm", "forbid"].includes(f.requires));
     // launch day 21/11 (owner): only a real risk stops the sale; «no data» notes (no active ingredient, no
     // interaction list) and look-alike hints never ask for a click
