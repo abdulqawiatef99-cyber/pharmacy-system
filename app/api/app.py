@@ -849,6 +849,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return None
         return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
 
+    def _shown(req: Request, ctx) -> tuple[str, int] | None:
+        """The sale or the purchase this write is about, and its version now. Read before the words of the box: the approval holds
+        for that one, and an invoice changed since is asked about again (`Context.still_as_shown`)."""
+        table = next((t for start, t in (("/api/sales/", "sales"), ("/api/purchases/", "purchase_invoices"))
+                      if req.url.path.startswith(start)), None)
+        ref = req.path_params.get("id")
+        r = db.one(f"SELECT version FROM {table} WHERE id=? AND org_id=?", (ref, ctx.org_id)) if table and ref else None
+        return (ref, r["version"]) if r else None
+
     async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
         """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
         summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
@@ -1053,7 +1062,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                         if before is not None:
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
-                            approvals.challenge, ctx, req.state.session_token, action, permission, intent)
+                            approvals.challenge, ctx, req.state.session_token, action, permission, intent,
+                            await run_in_threadpool(_shown, req, ctx))
                         details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message

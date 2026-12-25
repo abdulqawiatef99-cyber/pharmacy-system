@@ -425,6 +425,7 @@ class TestTheRequest(Expired):
         self.assertIsNone(self.db.one("SELECT 1 FROM expired_register WHERE taken_base IS NOT NULL"))
 
     def test_a_letter_for_the_supplier_who_is_late(self):
+        self.expire(self.it, days=20), self.expire(self.two, days=20)                  # a request is not older than the expiry it speaks of
         q = self.ask(requested_on=(TODAY - timedelta(days=16)).isoformat())
         paper = er.paper(self.db, self.ctx, q["id"])
         self.assertEqual(paper["days_left"], -1)

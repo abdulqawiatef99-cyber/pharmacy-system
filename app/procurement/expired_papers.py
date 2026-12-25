@@ -89,10 +89,17 @@ def early_page(org: dict, supplier: str, rows: list[dict], today: str) -> str:
         f'<tbody>{body}</tbody></table><div class="sign"><p>ختم الصيدلية وتوقيعها: ................</p><p>رد المورد (الاسم والتوقيع والتاريخ): ................</p></div></main>'))
 
 
+def _left(r: dict) -> str:
+    """What the supplier left of a row: put apart again it has a row of its own, and the two read as more boxes than the lot held."""
+    if not r["received_on"] or r["taken_base"] is None or r["taken_base"] >= r["qty_base"]:
+        return ""
+    return f"، استلم المورد منها {qty_words(r['taken_base'], r)}" if r["taken_base"] else "، ولم يستلم المورد منها شيئًا"
+
+
 def register_page(org: dict, rows: list[dict], date_from: str, date_to: str) -> str:
     body = "".join(
         f"<tr><td>{n}</td><td class='n'>{_dmy(r['day'])}</td><td>{_name(r)}</td><td><bdi>{e(r['box_batch'])}</bdi></td><td class='n'>{_box_dmy(r['expiry_date'])}</td>"
-        f"<td>{e(qty_words(r['qty_base'], r))}</td><td>{e(r['supplier'] or 'غير معروف')}</td><td><bdi>{e(r['invoice_no'] or '—')}</bdi></td>"
+        f"<td>{e(qty_words(r['qty_base'], r))}{e(_left(r))}</td><td>{e(r['supplier'] or 'غير معروف')}</td><td><bdi>{e(r['invoice_no'] or '—')}</bdi></td>"
         f"<td>{r['request_no'] or '—'}{' في ' + _dmy(r['requested_on']) if r['request_no'] else ''}</td>"
         f"<td><bdi>{e(r['receipt_no'] or '—')}</bdi>{' في ' + _dmy(r['received_on']) if r['receipt_no'] else ''}</td><td>{e(r['by_name'] or '')}</td></tr>"
         for n, r in enumerate(rows, 1))
