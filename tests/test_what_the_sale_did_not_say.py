@@ -50,8 +50,11 @@ class TestTheServerSaysIt(Shelf):
         self.assertEqual(find("panadexa extra", 8)["more"], 0)
         got = self.c.get("/api/items", params={"q": "panadexa", "limit": 8, "meta": 1, "stock": "first"}, headers=H).json()      # «اعرض كمان» is on: the finished one is no «more»
         self.assertEqual((len(got["items"]), got["more"]), (8, 4))
-        got = find("panadexa 24", 2)                                                # three hold the number he typed; the nine others are near, and are no «more» of it
-        self.assertEqual(([r["guess"] for r in got["items"]], got["more"]), ([False, False], 1))
+        self.assertEqual(find("panadexa 24", 2)["more"], 1)                          # three hold the number he typed
+        for name in ("Zinadexol 10mg 20 tab", "Levozinadexol 5mg 20 tab"):
+            self.item(name)
+        got = [find("zinadexol", n) for n in (1, 8)]                                 # another medicine whose name holds the one he typed is a guess, and no «more» of it
+        self.assertEqual([(len(g["items"]), g["more"]) for g in got], [(1, 0), (2, 0)])
         with self.db.transaction():                                                 # the last of them is stopped, with its stock on the shelf: it cannot be sold, so it is not promised
             self.db.execute("UPDATE items SET status='inactive' WHERE id=?", (find("panadexa", 60)["items"][-1]["id"],))
         self.assertEqual(find("panadexa", 8)["more"], 3)
