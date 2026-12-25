@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..core.permissions import Context
 from ..db import Database
+from ..inventory.service import no_cost
 from ..sales.estock_returns import day_returns
 from ..sales.service import line_fixed, line_gross_as_sold, retail_value
 from . import sales_split
@@ -436,7 +437,7 @@ def unsold_items(db: Database, ctx: Context, date_from: str, date_to: str) -> di
         d["price_value"] = retail_value(d["qty"], d["public_price"] or 0, d["pack_size"])   # the sale's own rule
         cost = d.pop("avg_cost")
         if show_cost:
-            d["cost_value"] = int((Decimal(cost) * d["qty"] * 100).to_integral_value(ROUND_HALF_UP)) if cost is not None else None
+            d["cost_value"] = None if no_cost(cost) else int((Decimal(cost) * d["qty"] * 100).to_integral_value(ROUND_HALF_UP))
         rows.append(d)
     by_id = {d["item_id"]: d for d in rows}
     ids = list(by_id)
