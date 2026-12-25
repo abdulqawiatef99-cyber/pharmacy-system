@@ -1,5 +1,5 @@
 """The rule of `test_a_late_answer_and_the_screen_he_went_to_browser` for the pages that are not money's: he presses «احفظ» and goes to the sale before the answer
-has come, and the page he left draws itself over the sale no more. Every page that draws itself again after a save is asked by name, three of them through their
+has come, and the page he left draws itself over the sale no more. Every page that draws itself again after a save is asked by name, four of them through their
 own forms, and each still opens at its own address. Synthetic data only."""
 from app.catalog import service as cat
 from app.inventory.counting import Counting
@@ -38,7 +38,7 @@ const { chromium } = require('playwright');
     out.opens[name] = await p.waitForFunction((at) => location.hash === at && !document.querySelector('#posQ') && document.querySelector('#app h1, #app h2'), at, { timeout: 8000 }).then(() => true).catch(() => false);
     await p.waitForTimeout(150);
   }
-  // three of them by hand: the form is sent, he stands on the sale and types, and the answer comes
+  // four of them by hand: the form is sent, he stands on the sale and types, and the answer comes
   let hold = null;
   await p.route('**/api/**', async (r) => {
     const q = r.request(); if (!hold || q.method() !== 'POST' || !q.url().endsWith(hold.path)) return r.continue();
@@ -48,12 +48,14 @@ const { chromium } = require('playwright');
     ['#/categories', '/api/categories', async () => { await p.fill('#catNew [name=name]', 'قسم تجربة'); await p.press('#catNew [name=name]', 'Enter'); }],
     ['#/items/' + item + '/edit', '/barcode', async () => { await p.fill('#bcNew', '6221025099990'); await p.click('#bcAdd'); }],
     ['#/suppliers', '/api/suppliers', async () => { await p.fill('#supNew [name=name]', 'مورد آخر'); await p.press('#supNew [name=name]', 'Enter'); }],
+    ['#/change-count', '/api/cash/change-count', async () => { for (const box of await p.locator('#ccForm [data-cc]').all()) await box.fill('1'); await p.click('#ccForm button'); }],
   ]) {
     await p.goto(base + '/#/home'); await p.goto(base + '/' + at); await p.reload(); await p.waitForSelector('#app form, #bcNew');
     let go; hold = { path, until: new Promise((x) => { go = x; }) };
     const mine = (r) => r.request().method() === 'POST' && r.url().endsWith(path), sent = p.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(path)), answer = p.waitForResponse(mine);
     await fill(); await sent; await p.click('nav a[data-nav=pos]'); await p.waitForSelector('#posQ'); await p.fill('#posQ', 'zz'); go(); hold = null;
-    const status = (await answer).status(); await p.waitForTimeout(500); out.forms[path] = [status < 300, ...await sale()];
+    const status = (await answer).status(); await p.waitForTimeout(500); const said = await p.locator('#toast').innerText();
+    out.forms[path] = [status < 300, ...await sale(), /[a-z]{4}/i.test(said) ? said : ''];                       // told in his words, and no complaint of a box that is not on this screen
   }
   console.log(JSON.stringify(out)); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -72,4 +74,4 @@ class TestTheOtherPages(APICase):
         self.assertNotIn("errors", out)
         self.assertEqual(out["over"], {})
         self.assertEqual({k for k, ok in out["opens"].items() if not ok}, set())
-        self.assertEqual(out["forms"], {path: [True, "#/pos", "zz"] for path in ("/api/categories", "/barcode", "/api/suppliers")})
+        self.assertEqual(out["forms"], {path: [True, "#/pos", "zz", ""] for path in ("/api/categories", "/barcode", "/api/suppliers", "/api/cash/change-count")})
