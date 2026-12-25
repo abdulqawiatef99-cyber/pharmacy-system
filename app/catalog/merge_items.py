@@ -312,9 +312,19 @@ def _another_pack(kept, gone, moved: dict) -> str | None:
     return None
 
 
+def _came_since(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str) -> int:
+    """The units that came to a lot of the card that stayed after this merge, from anywhere else: bought, found in a count, brought by another merge. What was
+    cancelled of them is not there; and a box that a customer gives back had been there."""
+    rows = db.all("SELECT sum(qty_delta) n FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=? AND coalesce(ref_type,'')<>'pack_fix'"
+                  " AND NOT (coalesce(ref_type,'')=? AND ref_id=?) AND rowid>(SELECT min(rowid) FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=? AND item_id=?)"
+                  " AND (movement_type IN ('purchase','purchase_reversal','opening','adjustment','transfer_in','transfer_out') OR ref_type='estock_sale_return')"
+                  " GROUP BY replace(replace(movement_type,'_reversal',''),'_out','_in')", (org_id, branch, kept, lot, REF, run, org_id, REF, run, kept))
+    return sum(max(r["n"], 0) for r in rows)
+
+
 def undo(db: Database, ctx: Context, run) -> dict:
-    """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed. The switch does not
-    hold it back: a merge that was done can always be undone."""
+    """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed, and what was bought since stays on its shelf: the
+    units of a lot leave it in the order they came. The switch does not hold it back: a merge that was done can always be undone."""
     for right in RIGHTS:
         ctx.require(right)
     from ..inventory import service as inv
@@ -331,7 +341,7 @@ def undo(db: Database, ctx: Context, run) -> dict:
         # said first: what this merge brought is then none of the costs that the card's own units came in at (`inventory._came_at`)
         db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND org_id=?", (ctx.user_id, run, ctx.org_id))
         for branch, src, dst, qty, cost in moved["lots"]:
-            n = min(qty, max(inv.batch_qty(db, ctx.org_id, branch, kept, dst or None), 0))
+            n = max(min(qty, inv.batch_qty(db, ctx.org_id, branch, kept, dst or None) - _came_since(db, ctx.org_id, run, branch, kept, dst)), 0)
             if n:
                 _move(db, ctx, run, kept, gone, branch, dst, src, n, cost)
             back, units = back + n, units + qty
