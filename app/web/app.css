@@ -1286,11 +1286,15 @@ th[data-sort]::after { content: " " attr(data-dir); }
      dotted underline is the hint; the press itself asks for the width (app.js renderCart). */
   #posCart .cart td button[data-pos-card] { display: none; }
   #posCart .cart .name-line[data-name-card] {
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-    min-block-size: 44px; max-block-size: 44px; cursor: pointer;
-    font-size: var(--table-small); line-height: 1.2;
+    display: flex; flex-direction: column; justify-content: center; min-block-size: 44px; cursor: pointer;
+    font-size: var(--table-small); line-height: 1.2; overflow-wrap: anywhere;
     text-decoration: underline dotted; text-underline-offset: 3px;
   }
+  /* a medicine's name is read whole, whatever its length: three lines of it are the 44px, and a longer one makes its own card longer. The words of a
+     discount stood before it in the same narrow box, and «IBUPROFEN 600» was read «OFEN 600» (25/12/2026): the discount has its own boxes on the card */
+  #posCart .cart .name-line .line-disc { display: none; }
+  #posCart .cart .name-line .iname-ar { font-size: inherit; }
+  #posCart .cart tbody tr > td.c-name .line-stock { display: inline-block; max-inline-size: 5.5rem; white-space: normal; }
   /* the two rows above the cart that the phone does not need: the sort note (the tab above already says how many
      lines the invoice has) and the tabs' own padding. Measured at 390x650, they cost a whole line its room. */
   #posCart > p.muted.small { display: none; }
