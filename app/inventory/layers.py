@@ -32,6 +32,7 @@ OFF, KEPT, ON = "off", "kept", "on"                       # not written; written
 INVOICE, OLD, ESTIMATE = "invoice", "old", "estimate"     # where a layer's cost is from
 COST_Q = Decimal("0.000001")
 PACK_FIX = "pack_fix"
+MERGE = "item_merge"                                      # two cards of one item made one (catalog/merge_items.py)
 _BEGUN = "settings.cost_per_lot_begun"
 
 
@@ -241,6 +242,8 @@ def _move(lot: _Lot, m: Move) -> None:
             lot.add(n, m.cost, INVOICE)
         elif m.kind == "opening" or m.ref_type == "estock_sale_return":                    # the old program's own price
             lot.add(n, m.cost, OLD)
+        elif m.ref_type == MERGE:                                  # from the item's other card, arrival by arrival (`parts`), each as it was
+            lot.add(n, m.cost, m.line or ESTIMATE)
         else:                                                                             # found on the shelf
             last = lot.last_cost()
             lot.add(n, last if last is not None else m.cost, ESTIMATE)
@@ -317,6 +320,11 @@ class _Stored(_Lot):
             " AND batch_key=? AND qty_left>0 ORDER BY id", self.key)]
 
     def named(self, m):
+        if m.ref_type == MERGE:                          # taken back: what this very merge had brought, before the lot's own
+            return [self._layer(r) for r in self.db.all(
+                "SELECT l.id, l.qty, l.qty_left, l.unit_cost, l.basis FROM stock_movements s JOIN cost_layers l ON l.movement_id=s.id"
+                " WHERE s.ref_type=? AND s.ref_id=? AND l.org_id=? AND l.branch_id=? AND l.item_id=? AND l.batch_key=? AND l.qty_left>0"
+                " ORDER BY l.id", (MERGE, m.ref_id, *self.key))]
         if m.kind not in ("purchase_reversal", "supplier_return") or not m.bought_on:
             return []
         return [self._layer(r) for r in self.db.all(
@@ -384,6 +392,13 @@ def prepare(db: Database, org_id: str, branch_id: str, item_id: str, batch_id: s
     return lot
 
 
+def parts(db: Database, org_id: str, branch_id: str, item_id: str, batch_id: str | None, qty: int, run: str) -> list[tuple[int, Decimal | None, str]]:
+    """The arrivals that `qty` units of a lot would leave from, if the merge `run` moved them now: [(units, EGP a unit, where the cost is from)].
+    Each is moved by a movement of its own, so it is on the other card what it was on this one. Nothing is written."""
+    lot = prepare(db, org_id, branch_id, item_id, batch_id, qty=-qty, kind="transfer_out", ref_type=MERGE, ref_id=run, line=None, cost=None)
+    return [(t.qty, t.layer.cost, t.layer.basis) for t in lot.took]
+
+
 def would_be(db: Database, org_id: str, branch_id: str, item_id: str, parts: list[tuple[str | None, int]],
              average: Decimal) -> Decimal | None:
     """What these units ([(lot, units)], below zero when they leave) would be worth, EGP, exact and with their sign, if they left the
@@ -409,6 +424,7 @@ class _Replayed(_Lot):
         self._first = 0                                  # every layer before it is empty
         self._out: dict[str, list[list]] = {}            # sale -> [line, layer, units still out, cost, estimated]
         self._line: dict[str, Layer] = {}
+        self._merged: dict[str, list[Layer]] = {}        # merge -> what it brought here
 
     def open(self):
         while self._first < len(self.layers) and not self.layers[self._first].left:
@@ -416,6 +432,8 @@ class _Replayed(_Lot):
         return [l for l in self.layers[self._first:] if l.left]
 
     def named(self, m):
+        if m.ref_type == MERGE:
+            return [l for l in self._merged.get(m.ref_id, ()) if l.left]
         l = self._line.get(m.bought_on) if m.kind in ("purchase_reversal", "supplier_return") else None
         return [l] if l is not None and l.left else []
 
@@ -442,6 +460,8 @@ class _Replayed(_Lot):
             self._out, self._line = {}, {}
         if m.kind == "purchase" and m.line:
             self._line[m.line] = self.made[0]
+        if m.ref_type == MERGE and m.qty > 0:
+            self._merged.setdefault(m.ref_id, []).extend(self.made)
         if m.ref_type in ("sale", "sale_void"):
             for t in self.took:
                 rows = self._out.setdefault(m.ref_id, [])

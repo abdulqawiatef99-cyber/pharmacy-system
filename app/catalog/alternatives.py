@@ -57,6 +57,9 @@ def rank(db: Database, ctx: Context, rows: list[dict], today: date | None = None
                         (day, day, ctx.org_id, ctx.branch_id, *ids)):
             gone[s["item_id"]] = s["x"] or 0
             stock[s["item_id"]], expiry[s["item_id"]] = (s["q"] or 0) - gone[s["item_id"]], s["e"]
+        from ..recalls.service import held_back
+        for i, held in held_back(db, ctx, ctx.branch_id, ids).items():        # nor is one whose boxes are under a recall
+            stock[i], expiry[i] = stock[i] - held["units"], held["next_expiry"]
         for c in db.all(f"SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id IN ({marks})",
                         (ctx.org_id, ctx.branch_id, *ids)):
             if c["avg_cost"] is not None:

@@ -46,6 +46,17 @@ class TestTheNameOfANewCard(FromAFile):
                           ("زانبين 20 قرص - ٦٤٠ ج", "زانبين 20 قرص"), ("زانجيل 20 قرص", "زانجيل 20 قرص")):
             self.assertEqual(new_card_name(raw), {"name_ar": name}, raw)
 
+    def test_the_size_never_leaves_with_the_price(self):
+        for raw, name in (("زانفوس كريم 30 جم 30ج", "زانفوس كريم 30 جم"), ("زانفوس كريم 30جم -30 ج.م", "زانفوس كريم 30جم"), ("زانبين 20 قرص 640 ج م", "زانبين 20 قرص"),
+                          # no word but «ج»: the grams of a tin, or its price. With a dash, or another size beside it, it is the price
+                          ("زانلاك بودرة 400ج", "زانلاك بودرة 400ج"), ("زانلاك 1 لبن 400ج", "زانلاك 1 لبن 400ج"), ("زانلاك لبن 900ج -640ج", "زانلاك لبن 900ج"), ("زانلاك بودرة 400 جم 395ج", "زانلاك بودرة 400 جم"),
+                          ("زانفلاج نقط 43ج", "زانفلاج نقط"), ("زانفلاج شراب 55ج", "زانفلاج شراب"),
+                          # the brackets leave with what was in them, and only then
+                          ("زانبين 5 مجم (640ج) 20 قرص", "زانبين 5 مجم 20 قرص"), ("زانبين [640 ج] 20 قرص", "زانبين 20 قرص"), ("زانبين (مستورد) 20 قرص 640ج", "زانبين (مستورد) 20 قرص"), ("زانبين () 20 قرص", "زانبين () 20 قرص"),
+                          # a line that is a price alone is no empty name
+                          ("640ج", "640ج"), ("- 640 ج", "- 640 ج")):
+            self.assertEqual(new_card_name(raw), {"name_ar": name}, raw)
+
 
 SCREEN = r"""
 const { chromium } = require('playwright');

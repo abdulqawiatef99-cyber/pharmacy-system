@@ -158,18 +158,18 @@ class TestWhatWasKeptBefore(Cards):
         mine = lambda: {r["alias_raw"]: r["id"] for r in self.db.all("SELECT id, alias_raw FROM item_aliases")}      # noqa: E731
         self.old("item_aliases", mine()["ZANRL .25MG"], alias_norm="zanrl 25 mg"), self.old("item_aliases", mine()["ZNRL .25MG"], alias_norm="znrl 25 mg")
         cat.add_alias(self.db, self.ctx, self.quarter, "ZNRL 0.25 MG", supplier_id=self.sup)   # the right writing of the second is known too
-        mine = mine()
+        mine, plain = mine(), self.card("Zanplain 2.5 mg")
         with self.db.transaction():
             lst = new_id()
             self.db.execute("INSERT INTO supplier_lists (id, org_id, supplier_id, list_date, file_sha256) VALUES (?,?,?,'2026-12-20','x')", (lst, self.ctx.org_id, self.sup))
             for n, (raw, norm, status) in enumerate((("ZANROL .25 MG", "zanrol 25 mg", "auto"), ("ZANROL .25 MG X", "zanrol 25 mg x", "confirmed"), ("ZANPLAIN 2.5 MG", "zanplain 2.5 mg", "auto"), ("ZANPLAIN 1,000 MG", "zanplain 1.000 mg", "auto"))):
                 self.db.execute("INSERT INTO supplier_list_lines (id, org_id, list_id, line_no, raw_name, name_norm, match_status, match_method, match_score, item_id) VALUES (?,?,?,?,?,?,?,'fuzzy',1.0,?)",
-                                (new_id(), self.ctx.org_id, lst, n, raw, norm, status, self.quarter))
+                                (new_id(), self.ctx.org_id, lst, n, raw, norm, status, plain if n == 2 else self.quarter))
         self.start()
         self.assertEqual({r["id"]: r["alias_norm"] for r in self.db.all("SELECT id, alias_norm FROM item_aliases")},
                          {mine["ZANRL .25MG"]: "zanrl 0.25 mg", mine["ZNRL .25MG"]: f"znrl 0.25 mg|{mine['ZNRL .25MG']}", mine["ZNRL 0.25 MG"]: "znrl 0.25 mg"})
         self.assertEqual([(r["name_norm"], r["match_status"], r["item_id"]) for r in self.db.all("SELECT * FROM supplier_list_lines ORDER BY line_no")],
-                         [("zanrol 0.25 mg", "new", None), ("zanrol 0.25 mg x", "confirmed", self.quarter), ("zanplain 2.5 mg", "auto", self.quarter), ("zanplain 1000 mg", "new", None)])      # linked by the program: looked at again; by a person: his
+                         [("zanrol 0.25 mg", "new", None), ("zanrol 0.25 mg x", "confirmed", self.quarter), ("zanplain 2.5 mg", "auto", plain), ("zanplain 1000 mg", "new", None)])      # linked by the program: looked at again; by a person: his
 
 
 if __name__ == "__main__":
