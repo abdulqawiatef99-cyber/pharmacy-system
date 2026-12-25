@@ -112,6 +112,7 @@ class ParsedName:
     content: str | None = None    # pack content: '100ml', '15g'
     modifiers: frozenset[str] = frozenset()
     skeleton: str = ""
+    price: str | None = None          # written inside the name by a supplier («... 20 قرص 532ج»)
 
 
 _N_THOUSAND = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")       # «1,000» is a thousand, as the sale reads it (app/sales/named.py)
@@ -209,6 +210,8 @@ _CONTENT_FORMS = {"cream", "oint", "gel", "lotion", "shampoo", "spray"}
 _P_SLASH = re.compile(r"(?<=[a-z\u0600-\u06ff])/(?=[a-z\u0600-\u06ff])")
 _P_SR = re.compile(r"(?<![a-z])([sxemc]) r(?![a-z])")
 _P_FC = re.compile(r"(?<![a-z])f c(?![a-z])")
+# «Zanpin 5 mg 20 tab 532ج», «... -532 ج», «... 45.5 L.E»: the price, which many a supplier writes inside the name. Under 5 it may be a gram («1ج»)
+_P_PRICE = re.compile(r"(?<= )([5-9]|\d{2,6})(\.\d+)? (?:ج(?: م)?|جنيه|le|l e|egp)(?= )")
 
 
 def parse_name(raw: str) -> ParsedName:
@@ -221,6 +224,9 @@ def parse_name(raw: str) -> ParsedName:
         work = _P_SR.sub(r"\1r", work)
     if "f c" in work:
         work = _P_FC.sub("fc", work)     # F.C. = film coated (noise)
+    paid = _P_PRICE.search(work) if " ج " in work or " le " in work or " l e " in work or " egp " in work or " جنيه " in work else None
+    if paid:
+        work = f"{work[:paid.start()]} {work[paid.end():]}"
 
     form = None
     for rx, code, needles in _FORM_CHECKS:
@@ -242,6 +248,8 @@ def parse_name(raw: str) -> ParsedName:
         else:
             strengths.append(value)
     work = _STRENGTH_RE.sub(" ", work)
+    if paid and form in _CONTENT_FORMS and not contents and "-" not in raw:
+        work, paid = f"{work} {paid[1]} ", None          # «... cream 30ج» may be thirty grams: it stays a number that nobody explains, and is asked about
 
     pack = None
     m = _COUNT_RE.search(work)
@@ -265,7 +273,7 @@ def parse_name(raw: str) -> ParsedName:
         raw=raw, norm=norm, core=" ".join(sorted(core_tokens)), core_tokens=core_tokens,
         strength="+".join(strengths) if strengths else None, form=form, pack_count=pack,
         content="+".join(contents) if contents else None,
-        modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)))
+        modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)), price=paid and paid[1] + (paid[2] or ""))
 
 
 # ---------------------------------------------------------------------------

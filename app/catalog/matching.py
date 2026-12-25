@@ -60,6 +60,7 @@ class _IndexedItem:
     modifiers: frozenset
     grams: tuple = ()          # per parsed name: (word groups, skeleton groups) of `_grams`, for the shortlist
     numbers: tuple = ()        # per parsed name: the numbers that belong to the name (`_numbers`)
+    price: str | None = None   # the price a card carries in its name, if one does
 
 
 def _grams(p: ParsedName) -> tuple[frozenset, frozenset]:
@@ -193,6 +194,7 @@ def _parse_item(row, primary: ParsedName | None = None) -> _IndexedItem | None:
         pack_count=next((p.pack_count for p in parsed if p.pack_count), None),
         modifiers=frozenset().union(*(p.modifiers for p in parsed)),
         grams=tuple(_grams(p) for p in parsed), numbers=tuple(_numbers(p) for p in parsed),
+        price=next((p.price for p in parsed if p.price), None),
     )
 
 
@@ -449,19 +451,22 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
     if (qn or any(inn)) and qn not in inn:
         score *= 0.35
         reasons.append("name_number_mismatch")
+    if q.price and it.price and q.price != it.price:          # two cards of one item, each with its price in its name: the line's own first
+        score *= 0.94
+        reasons.append("price_differs")
     return Candidate(it.item_id, it.label, round(score, 4), reasons)
 
 
 def _asked(q: ParsedName) -> tuple:
     """What `_factor` needs of a query, worked out once."""
-    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form
+    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form, q.price
 
 
 def _factor(asked: tuple, it: _IndexedItem) -> float:
     """What score_item multiplies the name similarity by for this item: exactly its strength, form, pack
     content, pack count, modifier and name-number rules, without the name comparison (which is the cost)."""
-    qs, qf, qc, qp, qm, qn, shape = asked
-    f = 0.94 if _another_shape(shape, it.form) else 1.0
+    qs, qf, qc, qp, qm, qn, shape, price = asked
+    f = (0.94 if _another_shape(shape, it.form) else 1.0) * (0.94 if price and it.price and price != it.price else 1.0)
     for qv, iv, miss in ((qs, it.strength, 0.35), (qf, FORM_GROUP.get(it.form or "", it.form), 0.6),
                          (qc, it.content, 0.6), (qp, it.pack_count, 0.6)):
         if qv and iv:
