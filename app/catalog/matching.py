@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 from ..db import Database
-from .normalize import FORM_GROUP, ParsedName, _fmt_num, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
+from .normalize import _DASH_PRICE, FORM_GROUP, ParsedName, _fmt_num, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
 
 AUTO_FUZZY_MIN = 0.97
 SUGGEST_MIN = 0.55
@@ -732,6 +732,7 @@ def _one_name(q: ParsedName, p: ParsedName) -> bool:
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _BARE_M = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?) م(?= |$)")
 _STRIPS = re.compile(r"(\d+) (?:شرا?يط|strips?)(?= |$)")
+_WEIGHED = re.compile(r"\d (?:جم|جرام|gm|g|gr|grams?)(?= |$)")
 _BY_ITS_SIZE = frozenset(("topical", "liquid", "drops", "spray"))              # a number beside such a shape is its size; beside a tablet it is the count, and «م» a milligram
 
 
@@ -741,6 +742,8 @@ def _a_number_of_its_own(q: ParsedName, it: _IndexedItem) -> bool:
     loose = {t for t in q.core_tokens if _NUMBER.fullmatch(t)}
     if FORM_GROUP.get(q.form or it.form or "") in _BY_ITS_SIZE:
         loose.update(_BARE_M.findall(q.norm), [str(q.pack_count)] if q.pack_count else [])
+    elif q.price and not (q.strength or q.content) and (q.form or it.form) in (None, "powder") and any(_WEIGHED.search(p.norm) for p in it.parsed) and not _DASH_PRICE.search(q.raw):
+        loose.add(q.price)                                                      # «زانلاك لبن 400ج» under the barcode of the tin of 800 grams: pounds, or grams
     loose.difference_update(_STRIPS.findall(q.norm))
     card = set(_NUMBER.findall(" ".join([it.strength or "", *(p.norm for p in it.parsed)])))
     return bool(loose - card) and bool(card.difference(_NUMBER.findall(q.norm)))
