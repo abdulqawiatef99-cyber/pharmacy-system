@@ -749,6 +749,11 @@ def _a_number_of_its_own(q: ParsedName, it: _IndexedItem) -> bool:
     return bool(loose - card) and bool(card.difference(_NUMBER.findall(q.norm)))
 
 
+def _point_agrees(raw_name: str, it: _IndexedItem) -> bool:
+    """«Zanopril.5mg» beside «Zanopril 5 mg»: five or a half, a person reads the box, whatever led to the card. A card written the same way is its own."""
+    return point_unclear(raw_name) == any(point_unclear(p.raw) for p in it.parsed)
+
+
 def _denied(db: Database, org_id: str, raw_name: str, item_id: str, supplier_id: str | None) -> bool:
     """A barcode or a supplier's code leads to this card, and the paper's own name says another box. A barcode typed wrong in a supplier's file linked «10 mg»
     to the card of 5 mg with no question, and again after a person had corrected it; and a box that is new to the pharmacy went to whatever card its barcode
@@ -759,10 +764,33 @@ def _denied(db: Database, org_id: str, raw_name: str, item_id: str, supplier_id:
     q = parse_name(raw_name)
     numbers = _numbers(q)
     if (not _DENIALS.isdisjoint(score_item(q, it).reasons) or bool(numbers) and any(it.numbers) and numbers not in it.numbers      # B12 and B6
-            or _a_number_of_its_own(q, it)):
+            or _a_number_of_its_own(q, it) or not _point_agrees(raw_name, it)):
         return True
     return not any(_one_name(q, p) for p in it.parsed) and not any(_one_name(q, parse_name(a["alias_raw"])) for a in db.all(
         "SELECT alias_raw FROM item_aliases WHERE org_id=? AND item_id=? AND supplier_key IN (?, '')", (org_id, item_id, supplier_id or "")))
+
+
+def _said(db: Database, org_id: str, raw_name: str, supplier_id: str | None):
+    """The card a person has said that this very writing is, his word for this supplier before his word for all."""
+    norm = normalize_text(raw_name)
+    return db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
+                  " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
+                  " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1", (org_id, norm, supplier_id or "")) if norm else None
+
+
+def still_linked(db: Database, org_id: str, *, raw_name: str, item_id: str, method: str | None, supplier_id: str | None) -> bool:
+    """Would the program link this line to this card by itself today? Asked of what an earlier release linked: the ointment that went to the cream, a box that
+    went to the card of its wrong barcode. It looks at the two alone, and not for another card that fits better."""
+    said = _said(db, org_id, raw_name, supplier_id)
+    if said:
+        return said["item_id"] == item_id
+    if method in ("barcode", "supplier_code"):
+        return not _denied(db, org_id, raw_name, item_id, supplier_id)
+    it = _index(db, org_id).items.get(item_id)
+    if it is None:
+        return False
+    card = score_item(parse_name(raw_name), it)
+    return card.score >= AUTO_FUZZY_MIN and not card.reasons and _point_agrees(raw_name, it)
 
 
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
@@ -773,10 +801,7 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     # 0.92 up may be missing from what the decision looks at (SURE_FROM, the default, is below that)
     cands = fuzzy_candidates(db, org_id, raw_name, limit) if raw_name else []
 
-    norm = normalize_text(raw_name)
-    said = db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
-                  " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
-                  " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1", (org_id, norm, supplier_id or "")) if norm else None
+    said = _said(db, org_id, raw_name, supplier_id)
 
     def result(item_id: str, method: str, score: float, status: str) -> MatchResult:
         label = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=?", (item_id,))["n"]
@@ -827,9 +852,9 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     second = cands[1].score if len(cands) > 1 else 0.0
     clean = not best.reasons
     if best.score >= AUTO_FUZZY_MIN and clean and best.score - second >= 0.05:
-        if point_unclear(raw_name) == any(point_unclear(p.raw) for p in _index(db, org_id).items[best.item_id].parsed):
+        if _point_agrees(raw_name, _index(db, org_id).items[best.item_id]):
             return MatchResult(best.item_id, "fuzzy", best.score, "auto", cands)
-        warnings.append("strength_unclear")         # «Zanopril.5mg» beside «Zanopril 5 mg»: five or a half, a person reads the box
+        warnings.append("strength_unclear")
     if second and best.score - second < 0.05:
         warnings.append("ambiguous")
     return MatchResult(best.item_id, "fuzzy", best.score, "suggested", cands, warnings)
