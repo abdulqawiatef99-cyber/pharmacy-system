@@ -116,6 +116,7 @@ class ParsedName:
 
 _N_COMMA = re.compile(r"(?<=\d),(?=\d)")
 _N_PUNCT = re.compile(r"[^\w\s.%/']")
+_N_POINT = re.compile(r"(?<![\w.])\.(?=\d)")       # «.5 mg», «(.05%)»; the point of «tab.20» stands after a letter and ends a word
 _N_DOT = re.compile(r"(?<!\d)\.|\.(?!\d)")
 _N_DIGLET = re.compile(r"(\d)([a-z\u0600-\u06ff])")
 _N_LETDIG = re.compile(r"(?<![a-z\u0600-\u06ff])([a-wyz])\s?(\d{1,2})(?![\d.])")
@@ -131,7 +132,9 @@ def normalize_text(s: str | None) -> str:
     s = _TASHKEEL.sub("", s).lower()
     s = _N_COMMA.sub(".", s)                          # 2,5 -> 2.5
     s = _N_PUNCT.sub(" ", s)
-    s = _N_DOT.sub(" ", s)                              # keep decimal points only
+    if "." in s:
+        s = _N_POINT.sub("0.", s)                       # .5 -> 0.5: without its point half a milligram was read as five
+        s = _N_DOT.sub(" ", s)                          # keep decimal points only
     s = _N_DIGLET.sub(r"\1 \2", s)                     # 500mg -> 500 mg
     # letter->digit split ("x20", "tab14") except name codes such as vitamin
     # B12 / D3 / K2 / Q10 and Omega-3, which must stay distinct from B6 / Omega-6
@@ -155,6 +158,14 @@ def spelling_sql(col: str) -> str:
     for ch in "اأإآٱوؤيىئ":                 # works on raw text too (customer names): the variants drop with them
         expr = f"replace({expr},'{ch}','')"
     return f"lower(replace({expr},'ة','ه'))"
+
+
+def letters_sql(col: str) -> str:
+    """A name as it is read, in SQLite: one alef, one ya, ه for ة, every other letter where it stands (`normalize_text` of the letters)."""
+    expr = col
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ٱ", "ا"), ("ى", "ي"), ("ة", "ه"), ("ؤ", "و"), ("ئ", "ي")):
+        expr = f"replace({expr},'{a}','{b}')"
+    return f"lower({expr})"
 
 
 def _fmt_num(x: float) -> str:

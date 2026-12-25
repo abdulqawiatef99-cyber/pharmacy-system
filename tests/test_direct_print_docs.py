@@ -191,15 +191,34 @@ class TestEveryPrintablePageCanBeFramed(DocCase):
     """The «اطبع في صفحة» button loads the page in a hidden frame of the program. A page whose headers forbid
     framing prints nothing, silently (the supplier-return slip was missing from PRINT_PAGES)."""
 
+    def made_expired_request(self) -> dict:
+        """The papers of decision 715: one lot that ended and was asked for, and one that ends in two months."""
+        from datetime import timedelta
+        from app.core.clock import local_today
+        from app.inventory import service as inv
+        from app.procurement import expired_returns as er
+        today, sup = local_today(), cat.create_supplier(self.db, self.ctx, name="مورد الورق")
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Paper Expired Tab", "pack_size": 1, "public_price": 1000})
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, item, "B9", (today - timedelta(days=2)).isoformat())
+            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=1, batch_id=lot, movement_type="opening")
+        er.set_enabled(self.db, self.ctx, True)
+        rows = er.set_aside(self.db, self.ctx, [{"batch_id": lot, "qty_base": 1, "line_id": None, "supplier_id": sup, "box_batch": "MK1"}])["rows"]
+        near = {"supplier_id": sup, "supplier": "مورد الورق", "name_en": "Paper Early Tab", "name_ar": None, "box_batch": "", "expiry_date": today.isoformat(), "packs": 1,
+                "invoice_no": None, "invoice_date": None}
+        early = mock.patch.object(er, "early", return_value=[near])
+        early.start(), self.addCleanup(early.stop)
+        return {"/expired-request/": er.ask(self.db, self.ctx, sup, rows)["id"], "/expired-register": f"?from={today}&to={today}", "/early-request": f"?supplier={sup}"}
+
     def test_every_printable_route_allows_the_program_to_frame_it(self):
         from app.api.app import PRINT_PAGES
         sale, rid = self.made_sale_and_return()
         shift = self.closed_shift()
         ids = {"/receipt/": sale["id"], "/return-receipt/": rid, "/shift-report/": shift, "/shift-slip/": shift,
-               "/supplier-return/": self.made_supplier_return(), "/labels": ""}
+               "/supplier-return/": self.made_supplier_return(), "/labels": "", **self.made_expired_request()}
         self.assertEqual(set(ids), set(PRINT_PAGES), "a printable page was added without a test id here")
         for prefix, ident in ids.items():
-            url = prefix + ident if ident else f"/labels?items={self.pan}:1"
+            url = (prefix + ident) if ident else f"/labels?items={self.pan}:1"
             r = self.c.get(url, headers=H)
             self.assertEqual(r.status_code, 200, (url, r.text[:200]))
             self.assertIn("frame-ancestors 'self'", r.headers["content-security-policy"], url)

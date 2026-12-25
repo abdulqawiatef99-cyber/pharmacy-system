@@ -10,7 +10,12 @@ this program must never do that. This file is the map of how stock changes and h
 - `stock_balances` is a cache: one row per (branch, item, batch) holding the sum of that key's movements.
   `item_costs` holds the moving average cost. It is reweighed by every addition of a known cost: a purchase
   layer, opening stock, a purchase reversal, and the units a customer return or a void puts back, at the cost
-  they left the shelf with (owner 05/12/2026).
+  they left the shelf with (owner 05/12/2026). A cancelled purchase of an item that nothing else gave a cost leaves it
+  as it was before that purchase: 0.00 where the old program's stock came at 0.00, and no row where there was none.
+- `cost_layers` and `cost_takes` (ADR-032, switched off as they ship) say what each unit of a lot cost and which movement
+  took it. They are read out of the ledger, written only by `app/inventory/layers.py` when `post_movement` asks it to, and
+  can be made again from the ledger at any time (`layers.fill`). While they are kept, `manage.py verify` compares the units
+  left in the layers of each lot with its balance.
 - The only code that writes any of the three tables is `inventory.service.post_movement()` (and its helper
   `_update_avg_cost`). It inserts the movement and adds the same quantity to the balance in the same
   statement sequence, inside the caller's `db.transaction()` (`BEGIN IMMEDIATE`), so either the business

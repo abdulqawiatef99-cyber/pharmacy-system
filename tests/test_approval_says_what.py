@@ -8,6 +8,7 @@ screen that sent it. The figures of a return write nothing, so they are read und
 invoice, and so is the page drawn again after it; the money still moves only on a PIN of its own, with everything the
 return does in front of whoever types it. Synthetic data only."""
 import json
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -80,6 +81,12 @@ class Box(APICase):
         self.assertTrue(d["challenge"])
         return d
 
+    @staticmethod
+    def told(d):
+        """All that a refusal says, without its ids, its ticket and its moments: three digits stand in one of them by chance now
+        and then, and the suite was red for it twice in a night (24/12/2026)."""
+        return re.sub(r'"challenge": "[^"]*"|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:.]+Z?', "", json.dumps(d, ensure_ascii=False))
+
     def approve(self, d):
         """The owner types his PIN for exactly what the server says is asked."""
         r = self.a.post("/api/approvals/check", headers={**H, "X-Approver": self.owner, "X-Approver-Pin": "9753"},
@@ -126,7 +133,7 @@ class TestWhatIsApproved(Box):
         self.assertEqual(d["summary"]["title"], "فتح فاتورة باعها شخص آخر")
         self.assertEqual(self.said(d), [("رقم الفاتورة", str(s["sale_no"])), ("البائع", "هاني"), ("وقت البيع", s["completed_at"])])
         for hidden in ("450", "Tenprilex", "عميل زميله"):
-            self.assertNotIn(hidden, json.dumps(d, ensure_ascii=False))
+            self.assertNotIn(hidden, self.told(d))
 
     def test_the_drawer_handed_over_says_how_much_and_from_whom(self):
         body = {"counted_cash": 100000, "float_left": 40000, "handover": True, "shift_id": self.open_shift_id(),
@@ -144,6 +151,148 @@ class TestWhatIsApproved(Box):
         self.s.update_line(self.ctx, sid, line, discount_bp=1000)                        # given by the owner, for two
         d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"qty_base": 5}), "discount")
         self.assertEqual(self.said(d), [("الصنف", "Tenprilex 5mg cream · 5 وحدة")])     # what is asked, not the value of the two
+
+    def two_lots(self):
+        """A box of three strips: one lot at 90.00 that ends first, one at 100.00 that ends after it. An open invoice of the
+        assistant with one box: (the later lot, the invoice, its line, the words of both dates)."""
+        item, lots = cat.create_item(self.db, self.ctx, {"name_en": "Two Lots 30 tab", "public_price": 9000, "pack_size": 3}), []
+        with self.db.transaction():
+            for no, days, price in (("A", 200, 9000), ("B", 400, 10000)):
+                day = (T + timedelta(days=days)).isoformat()
+                b = inv.get_or_create_batch(self.db, self.ctx, item, no, day)
+                self.db.execute("UPDATE batches SET public_price=? WHERE id=?", (price, b))
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=30, batch_id=b, movement_type="purchase", unit_cost=Decimal("5"))
+                lots.append((b, f"{day[5:7]}/{day[:4]}"))
+        sid = self.s.create(self.actx)
+        return lots[1][0], sid, self.s.add_line(self.actx, sid, item, packs=1)["lines"][0]["id"], (lots[0][1], lots[1][1])
+
+    def test_a_price_inside_the_invoice_is_said_beside_the_registered_one(self):
+        _, sid, line = self.two_lots()[:3]
+        path, name = f"/api/sales/{sid}/lines/{line}", "Two Lots 30 tab"
+        d = self.refused(self.send("PATCH", path, {"price": 6500}), "sales.price")
+        self.assertEqual(self.said(d), [("الصنف", f"{name} · 1 علبة"), ("السعر المسجل", "90.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")])
+        done = self.send("PATCH", path, {"price": 6500}, key=f"k{self.n}", token=self.approve(d)["token"])
+        self.assertEqual((done.status_code, done.json()["total"]), (200, 6500), done.text)
+        # more boxes of it go at the same price: the box says both, not only how many
+        d = self.refused(self.send("PATCH", path, {"qty_base": 6}), "sales.price")
+        self.assertEqual(self.said(d), [("الصنف", f"{name} · 2 علبة"), ("السعر المسجل", "90.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")])
+        d = self.refused(self.send("PATCH", path, {"price": 9900, "price_note": "سعر جديد"}), "sales.price")
+        self.assertEqual(self.said(d)[1:], [("السعر المسجل", "90.00 ج"), ("السعر في هذه الفاتورة", "99.00 ج"), ("السبب", "سعر جديد")])
+        d = self.refused(self.send("PATCH", path, {"price": None}, lang="en"), "sales.price")                # the registered one again
+        self.assertEqual(self.said(d)[1:], [("Registered price", "90.00 ج"), ("Price in this invoice", "90.00 ج")])
+        d = self.refused(self.send("PATCH", path, {"discount_bp": 500}), "discount")                          # a discount is told as before
+        self.assertEqual(self.said(d)[1:], [("القيمة قبل الخصم", "65.00 ج")])
+
+    def test_a_chosen_expiry_is_said_beside_the_nearest(self):
+        later, sid, line, (near, far) = self.two_lots()
+        d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"lot": later}), "sales.pick_lot")
+        self.assertEqual(self.said(d), [("الصنف", "Two Lots 30 tab · 1 علبة"), ("الصلاحية المختارة", far), ("الأقرب صلاحية", near)])
+        for lot in ("x", ["x"], 5):                              # no lot of this item: nothing is made up for it
+            r = self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"lot": lot})
+            self.assertNotIn("الصلاحية المختارة", [label for label, _ in self.said(self.refused(r, "sales.pick_lot"))])
+        item = self.s.get(self.ctx, sid)["lines"][0]["item_id"]                  # a new line sold from the expiry he chose
+        d = self.refused(self.send("POST", f"/api/sales/{sid}/lines", {"item_id": item, "packs": 2, "units": 1, "lot": later}), "sales.pick_lot")
+        self.assertEqual(self.said(d), [("الصنف", "Two Lots 30 tab · 2 علبة + 1 وحدة"), ("الصلاحية المختارة", far), ("الأقرب صلاحية", near)])
+
+    def test_what_he_chose_before_his_right_was_closed_is_said_at_the_payment(self):
+        later, sid, line, (near, far) = self.two_lots()
+        for right, change, told in (("sales.price", {"price": 6500}, [("السعر المسجل", "Two Lots 30 tab · 90.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")]),
+                                    ("sales.pick_lot", {"price": None, "lot": later}, [("الصلاحية المختارة", f"Two Lots 30 tab · {far}"), ("الأقرب صلاحية", near)])):
+            for r in ("sales.price", "sales.pick_lot"):
+                people.set_exception(self.db, self.ctx, self.asst, r, "grant")
+            draft = self.send("PATCH", f"/api/sales/{sid}/lines/{line}", change).json()
+            people.set_exception(self.db, self.ctx, self.asst, right, "deny")
+            d = self.refused(self.send("POST", f"/api/sales/{sid}/complete", {"payments": [{"method": "cash", "amount": draft["cash_total"]}],
+                                                                              "version": draft["version"], "request_id": right}), right)
+            self.assertEqual(self.said(d), [("إجمالي الفاتورة", f"{draft['total'] // 100}.00 ج"), *told])
+
+    def test_the_prices_are_those_of_the_units_he_asks_for_and_not_of_the_ones_on_the_line_now(self):
+        """Codex on 989: more units reach the next lot, at another price; the box says what will be sold, and that is what is sold."""
+        later, sid, line, _ = self.two_lots()                    # ten boxes at 90.00, then ten at 100.00
+        path, both = f"/api/sales/{sid}/lines/{line}", "90.00 ج / 100.00 ج"
+        prices = lambda d: dict(self.said(d)[1:])
+        self.s.update_line(self.ctx, sid, line, price=6500)
+        for body, listed, here in (({"qty_base": 33}, both, "65.00 ج"),
+                                   ({"qty_base": 33, "price": None}, both, both),
+                                   ({"qty_base": 30, "price": None}, "90.00 ج", "90.00 ج"),
+                                   ({"qty_base": 99}, "90.00 ج", "65.00 ج")):      # more than there is: refused later, the lots of now
+            with self.subTest(body):
+                self.assertEqual(prices(self.refused(self.send("PATCH", path, body), "sales.price")),
+                                 {"السعر المسجل": listed, "السعر في هذه الفاتورة": here})
+        people.set_exception(self.db, self.ctx, self.asst, "sales.pick_lot", "grant")
+        self.assertEqual(prices(self.refused(self.send("PATCH", path, {"lot": later, "price": 9000}), "sales.price")),
+                         {"السعر المسجل": "100.00 ج", "السعر في هذه الفاتورة": "90.00 ج"})
+        # the eleventh box is not in the lot he chose: it stays at the price the line has already, and the box says that one too
+        body = {"qty_base": 33, "lot": later, "rest": True, "price": 9000}
+        d = self.refused(self.send("PATCH", path, body), "sales.price")
+        self.assertEqual(prices(d), {"السعر المسجل": both, "السعر في هذه الفاتورة": "65.00 ج / 90.00 ج"})
+        done = self.send("PATCH", path, body, key=f"k{self.n}", token=self.approve(d)["token"])
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(sorted((l["qty_base"], l["price_set"]) for l in done.json()["lines"]), [(3, 6500), (30, 9000)])
+
+    def test_the_other_lines_of_the_item_take_their_units_first(self):
+        later, sid, line, (near, far) = self.two_lots()
+        item = self.s.get(self.ctx, sid)["lines"][0]["item_id"]
+        nearest = self.s.lots(self.ctx, sid, line)["lots"][0]["key"]
+        second = self.s.add_line(self.ctx, sid, item, packs=10, lot=nearest)      # all ten of the nearest are tied to another line
+        self.assertEqual(len(second["lines"]), 2)
+        d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"price": 6500}), "sales.price")
+        self.assertEqual(self.said(d)[1:], [("السعر المسجل", "100.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")])
+        d = self.refused(self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"lot": later}), "sales.pick_lot")
+        self.assertEqual(self.said(d)[1:], [("الصلاحية المختارة", far), ("الأقرب صلاحية", far)])
+
+    def test_what_is_written_in_the_payment_does_not_change_what_the_box_says(self):
+        later, sid, line, (near, far) = self.two_lots()
+        nearest = self.s.lots(self.ctx, sid, line)["lots"][0]["key"]
+        for right in ("sales.price", "sales.pick_lot"):
+            people.set_exception(self.db, self.ctx, self.asst, right, "grant")
+        draft = self.send("PATCH", f"/api/sales/{sid}/lines/{line}", {"price": 6500, "lot": later}).json()
+        pay = {"payments": [{"method": "cash", "amount": draft["cash_total"]}], "version": draft["version"], "price": 10000, "lot": nearest, "qty_base": 1}
+        for right, told in (("sales.price", [("السعر المسجل", "Two Lots 30 tab · 100.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")]),
+                            ("sales.pick_lot", [("الصلاحية المختارة", f"Two Lots 30 tab · {far}"), ("الأقرب صلاحية", near)])):
+            people.set_exception(self.db, self.ctx, self.asst, right, "deny")
+            d = self.refused(self.send("POST", f"/api/sales/{sid}/complete", {**pay, "request_id": right}), right)
+            self.assertEqual(self.said(d)[1:], told)
+            people.set_exception(self.db, self.ctx, self.asst, right, "grant")
+
+    def test_at_the_payment_only_what_he_chose_himself_is_told(self):
+        """Codex on 989: the owner's own six stood first and filled the box; the one that asks for the approval was not in it."""
+        sid = self.s.create(self.actx)
+        lines = [self.s.add_line(self.actx, sid, self.item(f"Row {n} syrup", 10000), units=1)["lines"] for n in range(9)][-1]
+        plain, *owners = sorted(lines, key=lambda l: l["line_no"])[:7]                      # the first is sold at its own price
+        for l in owners:
+            lot = self.s.lots(self.ctx, sid, l["id"])["lots"][0]["key"]
+            self.s.update_line(self.ctx, sid, l["id"], price=9500, lot=lot)
+
+        def box(right, mine, change):
+            people.set_exception(self.db, self.ctx, self.asst, right, "grant")
+            for l in mine:
+                draft = self.send("PATCH", f"/api/sales/{sid}/lines/{l['id']}", change(l)).json()
+            people.set_exception(self.db, self.ctx, self.asst, right, "deny")
+            return self.said(self.refused(self.send("POST", f"/api/sales/{sid}/complete", {
+                "payments": [{"method": "cash", "amount": draft["cash_total"]}], "version": draft["version"], "request_id": f"{right}{len(mine)}"}), right))[1:]
+        last = max(lines, key=lambda l: l["line_no"])
+        self.assertEqual(box("sales.price", [last], lambda l: {"price": 6500}), [("السعر المسجل", "Row 8 syrup · 100.00 ج"), ("السعر في هذه الفاتورة", "65.00 ج")])
+        told = box("sales.price", [last, *owners, plain][:7], lambda l: {"price": 6600})     # now seven are his: six by name, and one more
+        self.assertEqual((len(told), told[-1]), (13, ("وأصناف أخرى", "1")))
+        self.send("PATCH", f"/api/sales/{sid}/lines/{last['id']}", {"price": None})
+        with self.db.transaction():
+            self.db.execute("UPDATE sale_lines SET price_by=? WHERE sale_id=?", (self.owner, sid))
+        told = box("sales.pick_lot", [last], lambda l: {"lot": self.s.lots(self.ctx, sid, l["id"])["lots"][0]["key"]})
+        self.assertEqual([label for label, _ in told], ["الصلاحية المختارة", "الأقرب صلاحية"])
+        self.assertIn("Row 8 syrup", told[0][1])
+
+    def test_a_new_line_names_no_item_that_is_not_his_to_see(self):
+        """Another pharmacy's item, or a hidden one: the sale refuses it, and the words name nothing by themselves either."""
+        from app.core import approval_words
+        _, octx = self.second_tenant()
+        strange, hidden = cat.create_item(self.db, octx, {"name_en": "STRANGER item", "public_price": 7700}), self.item("Hidden Thing", 5000)
+        with self.db.transaction():
+            self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (hidden,))
+        sid = self.s.create(self.actx)
+        for item in (strange, hidden, None, 5):
+            self.assertEqual(approval_words.describe(self.db, self.actx, "POST", f"/api/sales/{sid}/lines", {"item_id": item, "packs": 1, "lot": "x"},
+                                                     {"permission": "sales.pick_lot"}), {}, item)
 
     def test_a_purchase_a_price_and_a_payment(self):
         self.http_login()
@@ -255,7 +404,7 @@ class TestOneReturn(Box):
             r = self.send("POST", f"/api/sales/{sid}/exchange", {"preview": True, "lines": {l: 1}, "new_sale_id": other,
                                                                 "refund_method": "cash"}, token=t)
             self.assertEqual(r.status_code, 403, r.text)
-            self.assertNotIn("987", r.text)
+            self.assertNotIn("987", self.told(r.json()))
         new = self.s.create(self.actx)
         self.s.add_line(self.actx, new, self.cream, units=1)
         r = self.send("POST", f"/api/sales/{theirs}/exchange", {"preview": True, "lines": {their_line: 1}, "new_sale_id": new,
@@ -266,7 +415,7 @@ class TestOneReturn(Box):
         sid, line = self.sell(self.pctx)
         d = self.refused(self.send("POST", f"/api/sales/{sid}/return", self.back(sid, line)[0]), "sales.return_others")
         self.assertEqual((d["summary"]["method"], d["summary"]["target"]), ("GET", f"/api/sales/{sid}"))   # what a PIN here opens
-        self.assertNotIn("450", json.dumps(d))
+        self.assertNotIn("450", self.told(d))
 
     def test_a_late_return_shows_its_figures_and_asks_once_at_the_save(self):
         sid, line = self.sell(self.actx, days_ago=30)
@@ -318,6 +467,78 @@ class TestOneReturn(Box):
         own = self.s.return_items(self.ctx, self.sell(self.pctx)[0], {self.db.one(
             "SELECT id FROM sale_lines ORDER BY rowid DESC LIMIT 1")["id"]: 1}, refund_method="cash", reason="المالك سجّله")
         self.assertEqual(self.a.get(f"/return-receipt/{own['return_id']}", headers=H).status_code, 403)    # not his: as before
+
+
+class TestTheBoxAndTheActionReadOneRequest(Box):
+    """However a request writes a figure, the box says the one the action will take; a figure the action is not held to is told as
+    not written. The screens of the program always write them the plain way."""
+
+    def money_back(self, body, lang=None, **headers):
+        """A return of a colleague's sale of two boxes: (its goods and its money in the box, what was given back by it)."""
+        sid, line = self.sell(self.pctx, units=2)
+        body = {"lines": {line: 2}, "refund_method": "cash", "reason": "رجعها", **{k: {line: 2 if v is None else v} if k == "lines" else v for k, v in body.items()}}
+        self.n += 1
+        sent = {**H, "Idempotency-Key": f"m{self.n}", "Content-Type": "application/json", **({"X-UI-Lang": lang} if lang else {}), **headers}
+        ask = lambda **more: self.a.post(f"/api/sales/{sid}/return", content=json.dumps(body), headers={**sent, **more})      # noqa: E731
+        d = self.refused(ask(), "sales.return_others")
+        done = ask(**{"X-Approval": self.approve(d)["token"]})
+        self.assertEqual(done.status_code, 200, done.text)
+        told = dict(self.said(d))
+        return [told.get(x) for x in (("Back to stock", "Refund to the customer") if lang else ("يرجع للمخزون", "يُرد للعميل"))], done.json()["refund"]
+
+    def test_a_return(self):
+        two, all_of_it, not_said = "Tenprilex 5mg cream · 2 وحدة", "900.00 ج", "غير مكتوب في الطلب"
+        for body, headers, said in (({"expected_refund": 90000}, {}, [two, all_of_it]),
+                                    ({"expected_refund": "90000", "lines": "2"}, {}, [two, all_of_it]),
+                                    ({"expected_refund": 90000.0, "lines": 2.0}, {}, [two, all_of_it]),
+                                    ({"expected_refund": "٩٠٠٠٠", "lines": " ٢ "}, {}, [two, all_of_it]),
+                                    ({"expected_refund": 90000}, {"Content-Type": "text/plain"}, [two, all_of_it]),
+                                    ({}, {}, [two, not_said]),
+                                    ({"expected_refund_due": [{"method": "cash", "amount": 1000}]}, {}, [two, not_said])):     # an exchange's field
+            with self.subTest(body, **headers):
+                self.assertEqual(self.money_back(body, **headers), (said, 90000))
+        self.assertEqual(self.money_back({}, lang="en")[0][1], "not written in the request")
+
+    def test_an_exchange(self):
+        sid, line = self.sell(self.pctx, units=2)
+        new = self.s.create(self.actx)
+        self.s.add_line(self.actx, new, self.cream, units=1)
+        body = {"lines": {line: 2}, "new_sale_id": new, "refund_method": "cash", "reason": "بدّلها"}
+        money = lambda more: [dict(self.said(self.refused(self.send("POST", f"/api/sales/{sid}/exchange", {**body, **more}), "sales.return_others"))).get(x)      # noqa: E731
+                              for x in ("فاتورة الاستبدال", "يُرد للعميل")]
+        self.assertEqual(money({"expected_new_total": "45000", "expected_refund_due": [{"method": "cash", "amount": 45000}]}), ["450.00 ج", "450.00 ج"])
+        self.assertEqual(money({"expected_refund": 1000}), ["غير مكتوب في الطلب"] * 2)
+
+    def test_money_in_and_out_and_the_stock(self):
+        c = self.s.create_customer(self.ctx, name="عميل الدفعة", credit_limit=500000)
+        sid = self.s.create(self.actx, c)
+        self.s.add_line(self.actx, sid, self.cream, units=1)
+        for method, path, body, right, said in (
+                ("POST", f"/api/customers/{c}/payments", {"amount": "150000", "method": "cash"}, "customers.manage", ("المبلغ", "1,500.00 ج")),
+                ("POST", f"/api/customers/{c}/payments", {"method": "cash"}, "customers.manage", ("المبلغ", "غير مكتوب في الطلب")),
+                ("POST", f"/api/sales/{sid}/complete", {"on_credit": "45000"}, "sales.credit", ("آجل على حسابه", "450.00 ج")),
+                ("POST", "/api/cash/movements", {"kind": "payout", "amount": "5000", "note": "شاي"}, "cash.manage", ("يخرج من الخزينة", "50.00 ج")),
+                ("POST", "/api/cash/movements", {"kind": "deposit", "amount": 5000, "note": "فكة"}, "cash.manage", ("يدخل الخزينة", "50.00 ج")),
+                ("POST", f"/api/items/{self.cream}/adjust", {"qty_delta": "-5", "reason": "damaged"}, "inventory.adjust", ("تغيير الرصيد", "- 5 وحدة")),
+                ("POST", f"/api/items/{self.cream}/adjust", {"set_to": 0, "qty_delta": 5, "reason": "missing"}, "inventory.adjust", ("تغيير الرصيد", "يصبح 0")),
+                ("PATCH", f"/api/items/{self.cream}", {"public_price": "51000"}, "items.write", ("السعر الجديد", "510.00 ج"))):
+            with self.subTest(path, **body):
+                self.assertIn(said, self.said(self.refused(self.send(method, path, body), right)))
+
+    def test_the_goods_of_an_old_invoice_and_the_reason_of_a_warning(self):
+        from unittest import mock
+
+        from app.core import approval_words
+        told = lambda path, body, **refusal: [(f["label"], f.get("item"), f.get("value")) for f in approval_words.describe(      # noqa: E731
+            self.db, self.actx, "POST", path, body, refusal).get("facts", [])]
+        rows = [{"line_key": n, "item": f"Old {n}"} for n in range(1, 9)]
+        with mock.patch("app.sales.estock_returns.invoice_lines", return_value=rows):
+            out = told("/api/estock/sales/77/return", {"lines": {str(n): f" {n} " for n in range(1, 9)}, "reason": "قديمة"})
+        self.assertEqual((out[1], out[6], out[7]), (("يرجع للمخزون", "Old 1", "1 وحدة"), ("يرجع للمخزون", "Old 6", "6 وحدة"), ("وأصناف أخرى", None, "2")))
+        sid = self.s.create(self.actx)
+        self.s.add_line(self.actx, sid, self.cream, units=1)
+        self.assertIn(("السبب", None, "الدكتور عارف"), told(f"/api/sales/{sid}/complete", {"safety_decisions": {"٠": "الدكتور عارف"}},
+                                                             findings=[{"requires": "override", "message": "تعارض"}]))
 
 
 SCRIPT = r"""

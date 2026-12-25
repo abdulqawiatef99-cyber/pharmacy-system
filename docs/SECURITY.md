@@ -11,7 +11,7 @@
 | Cookie | HttpOnly, SameSite=Strict, Secure when `PHARM_COOKIE_SECURE=1` | `test_login_sets_httponly_cookie_and_headers` |
 | CSRF | cookie-auth writes need `X-Requested-With: pharm`, logout included (#140) | `test_csrf_header_required_for_cookie_writes` |
 | PIN sign-in | Same browser origin and JSON checks as password sign-in. Assistants and pharmacists get cashier permissions only. A PIN change revokes PIN sessions. | `test_pin_sign_in_applies_browser_origin_admission`, `test_pin_session_stays_bounded_and_pin_change_revokes_it` |
-| Write approvals | The box says what the request does, in the server's words (`core/approval_words.py`): whose invoice, the goods, the money, what the customer will owe, the reason; and nothing the person signed in may not see already. The grant is bound to the exact write and reserved before execution. An authorized retry may replay a recorded result. | `test_approval_says_what.py`, `test_approval_checks_the_intent_before_the_action_starts`, `test_approved_response_replays_only_to_a_currently_authorized_request` |
+| Write approvals | The box says what the request does, in the server's words (`core/approval_words.py`): whose invoice, the goods, the money, what the customer will owe, the reason; and nothing the person signed in may not see already. The grant is bound to the exact write, and to the open sale or draft purchase as its box told of it: changed since, it is asked for again. It is reserved before execution. An authorized retry may replay a recorded result. | `test_approval_says_what.py`, `test_approval_as_shown.py`, `test_approval_checks_the_intent_before_the_action_starts`, `test_approved_response_replays_only_to_a_currently_authorized_request` |
 | Read approvals | Bound to the method, the path, the permission and the session, for 90 seconds. An invoice someone else sold stays open to that session for ten minutes, with the figures of its return (they write nothing); the return itself always takes a PIN of its own. | `test_rv_d2_read_approval_bound.py`, `test_approval_says_what.py` |
 | What an approval lends | Never settings, people, staff rights or payroll (`PASSWORD_SESSION_PERMISSIONS`): those answer 403 «sign in with the password» and no box opens. The owner's own money decision (`OWNER_DECISION`: an amount over the manager's limit, money from outside the accounts) is asked for by itself and lends none of his rights. The box offers only who holds what is asked; for a discount, only a limit that covers it. | `test_approver_pin_limits.py` |
 | Wrong approver PINs | 20 a minute, and 20 a day (the pharmacy's day) for one approver: the box then stays closed for him, also for a right PIN and after a restart, until he signs in with his password. Counted from the audit log; the owner and managers get one notice. His account, his password and the quick PIN sign-in are never locked (owner 02/12). | `test_approver_pin_limits.py` |
@@ -161,6 +161,19 @@ choice can be made later without repeating the analysis.
   from the shop network (a phone cannot delete the Secure cookie of the other connection, so an old one would
   come back with the old person's rights); this PC's own sessions stay. No HSTS is sent: a year on an address that may be a name
   would block going back to plain, and this program has to switch both ways.
+- **Opening by a code (23/12/2026):** the network screen shows a square code; the phone's own camera opens
+  `http://<PC>:8000/phone?k=<ticket>`. That page and its two files are the only thing the shop network gets in plain
+  while https is on: no sign-in, no cookie, nothing of the pharmacy. The certificate is handed over there with a ticket
+  only: 128 random bits, a quarter of an hour, in memory, made for whoever may change these settings while the screen is
+  open; without it 404 (`app/core/phone_link.py`, `tests/test_open_by_code.py`). Not solved, and true of every authority
+  of one's own: the phone takes the certificate over the shop's Wi-Fi before it can check anything, so somebody who
+  already sits inside that network and rewrites its traffic in that minute could hand it another one. Whoever fears
+  that copies the file by cable (the same screen, «التفاصيل»). The PC's own name (`<name>.local`, which Windows answers
+  for since 1703) is in the certificate and in the Host check beside the addresses, and the page prefers it when the
+  phone can find it, so a router that gives the PC another number changes nothing for that phone; for the others the
+  certificate is made again for the new address within a minute, from the same authority, without a restart.
+  «اسمح للهواتف» asks Windows (its own question, on the PC's screen, from this PC only) for one inbound rule: these two
+  TCP ports, `remoteip=localsubnet`.
 - **What the authority may sign for (21/12/2026, review):** the root carries a **critical** NameConstraints
   extension: DNS `localhost` and `.local` only, and the addresses of the shop's own network — 10.0.0.0/8,
   172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, fe80::/10 and ::1/128, the same ranges

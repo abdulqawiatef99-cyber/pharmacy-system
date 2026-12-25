@@ -40,6 +40,19 @@ class Search(DBTestCase):
         self.assertNotEqual(self.ids("3%")[:1], ["c3350"])                   # % and _ are not wildcards (review)
         self.assertNotIn("c335", self.ids("33_"))
 
+    def test_the_letters_as_typed_come_before_a_name_spelled_near_it(self):
+        for n, name in enumerate(("محمد جمعة", "محمد سعيد", "محمد فتحي", "محمود جمعة", "د. محمود علي", "أ. محمود سامي", "حسن محمود", "أحمد جمعه", "إيمان محمد", "ايمن محمد")):
+            add(self.db, self.ctx, f"n{n}", name)
+        names = {r["id"]: r["name"] for r in cu.listing(self.db, self.ctx, "")}
+        got = [names[i] for i in self.ids("محمود")]
+        self.assertEqual(set(got[:2]), {"محمود جمعة", "د. محمود علي"})
+        self.assertEqual(set(got[2:4]), {"أ. محمود سامي", "حسن محمود"})
+        self.assertTrue(all("محمد" in x for x in got[4:]) and len(got) >= 9, got)            # the near ones are still found, after
+        self.assertEqual([names[i] for i in self.ids("محمود جمعه")][:2], ["محمود جمعة", "محمد جمعة"])       # ه typed for ة
+        self.assertEqual([names[i] for i in self.ids("احمد جمعة")][0], "أحمد جمعه")
+        self.assertEqual([names[i] for i in self.ids("ايمان")][0], "إيمان محمد")
+        self.assertEqual([names[i] for i in self.ids("محمد جمعة")][0], "محمد جمعة")
+
     def test_nobody_is_hidden(self):
         # owner 21/11 20:34 / 20:59: «الشربيني» and his mobile found nothing: E-Stock flags never hide a customer
         self.assertIn("off", self.ids("الشربيني"))

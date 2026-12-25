@@ -59,6 +59,8 @@ PERMISSIONS: dict[str, str] = {
     "sales.credit": "البيع الآجل على حساب العميل",
     "sales.delivery_to_credit": "تصحيح فاتورة توصيل محفوظة نقدي إلى آجل على حساب العميل (بسبب مكتوب)",
     "sales.below_cost": "خصم يوصّل الصنف لسعر التكلفة بالضبط (بسبب مكتوب؛ تحت التكلفة ممنوع لأي حد)",
+    "sales.pick_lot": "اختيار الصلاحية التي يُباع منها الصنف (بدل الأقرب)",
+    "sales.price": "تغيير سعر صنف داخل فاتورة البيع (لهذه الفاتورة وحدها)",
     "sales.void": "إلغاء فاتورة بيع",
     "sales.return": "مرتجع فاتورة باعها بنفسه",
     "sales.return_others": "مرتجع فاتورة باعها شخص آخر",
@@ -84,7 +86,7 @@ PERMISSIONS: dict[str, str] = {
 
 # Permission groups, in the order the users screen shows them.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
+    ("البيع", ["sales.create", "sales.credit", "sales.delivery_to_credit", "sales.read", "sales.below_cost", "sales.pick_lot", "sales.price", "sales.void", "customers.manage", "customers.credit_only", "contracts.manage"]),
     ("المرتجع", ["sales.return", "sales.return_others", "sales.return_late", "sales.return_restricted", "sales.refund_other_method"]),
     ("ما يراه", ["sales.totals", "costs.read", "cash.see_expected", "notifications.read", "audit.read"]),
     ("الشراء والأصناف", ["purchases.create", "purchases.read", "purchases.edit", "purchases.approve",
@@ -124,6 +126,7 @@ PIN_LOGIN_ROLES = ("assistant", "pharmacist")
 PIN_SESSION_PERMISSIONS = frozenset({
     "items.read", "inventory.read", "safety.read", "sales.read", "sales.create", "sales.return", "cash.close",
     "sales.credit",      # kept only when the person has it (role or per-person grant): Codex P2 on #525
+    "sales.pick_lot",    # the same: given to a person, it is used at the counter, where he signs in with his PIN
     "shortages.book",    # the notebook is the staff's own: a PIN login keeps it (converting an item does not)
     "staff.messages",    # a task must reach the assistant however he signs in
 })
@@ -133,7 +136,7 @@ PASSWORD_SESSION_PERMISSIONS = frozenset({"settings.manage", "users.manage", "us
 # decision, never his rights.
 OWNER_DECISION = "owner"
 # bump when DEFAULT_ROLES changes: system roles of existing pharmacies are re-synced once
-ROLES_VERSION = "2026-12-22-staff-messages"
+ROLES_VERSION = "2026-12-23-line-price"
 
 
 def password_only(perm: str) -> Forbidden:
@@ -163,6 +166,8 @@ class Context:
     register_legacy_local: bool = False
     # rights the person has but a PIN sign-in does not carry (accounts.resolve_session); empty for a password session
     pin_cut: frozenset[str] = field(default_factory=frozenset)
+    # the open invoice the approval box told of, and its version then (`still_as_shown`)
+    approved_on: tuple[str, int] | None = None
 
     @property
     def is_owner(self) -> bool:
@@ -174,6 +179,13 @@ class Context:
 
     def allowed(self, perm: str) -> bool:
         return perm in self.permissions or perm in self.approver_permissions
+
+    def still_as_shown(self, invoice: str, version: int) -> None:
+        """Called under the write lock by whoever changes an open invoice: an approval is for the invoice as its box told of it.
+        Changed since, by this screen or another, it is asked for again (OWASP Transaction Authorization 2.6 and 2.8)."""
+        if self.approved_on is not None and self.approved_on[0] == invoice and self.approved_on[1] != version:
+            from .messages import msg
+            raise Forbidden(msg("approval.changed_since"), code="approval_mismatch")
 
     @property
     def discount_limit_bp(self) -> int:

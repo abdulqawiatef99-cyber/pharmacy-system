@@ -101,22 +101,51 @@ async function loadBundled() {
 }
 
 // One frame as ImageData. A phone camera hands over a video at its own size: reading it at that size keeps a
-// small dense DataMatrix readable, so nothing is scaled down here.
-function frameOf(source) {
+// small dense DataMatrix readable, so nothing is scaled down here. `part` = {x, y, w, h} of the source: only what the
+// person sees of the picture is read, so a box behind the one in his hand is not sold, and there is less to read.
+function frameOf(source, part) {
   if (!source) return null;
   if (typeof ImageData !== "undefined" && source instanceof ImageData) return source;
   const w = source.videoWidth || source.naturalWidth || source.width || 0;
   const h = source.videoHeight || source.naturalHeight || source.height || 0;
   if (!w || !h || typeof document === "undefined") return source;   // already pixels, or nothing to draw on
+  const at = part && part.w > 0 && part.h > 0 ? part : { x: 0, y: 0, w, h };
   const canvas = document.createElement("canvas");
-  canvas.width = w; canvas.height = h;
+  canvas.width = Math.round(at.w); canvas.height = Math.round(at.h);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(source, 0, 0, w, h);
-  return ctx.getImageData(0, 0, w, h);
+  ctx.drawImage(source, at.x, at.y, at.w, at.h, 0, 0, canvas.width, canvas.height);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-const results = (list) => (list || []).filter((r) => r.isValid !== false)
-  .map((r) => ({ raw: r.text, format: FROM_ZXING[r.format] || r.format }));
+// The same picture with its light and its dark turned over. Some boxes print their code white on black, or white on blue: the
+// reader inside an Android phone knows none of them, and the bundled one knows the square ones but not the lines.
+function turnedOver(frame) {
+  if (!frame || !frame.data) return frame;                         // nothing to turn: a stand-in of a test
+  const data = frame.data.slice(), dots = new Uint32Array(data.buffer, 0, data.length >> 2);
+  for (let i = 0; i < dots.length; i += 1) dots[i] ^= 0x00ffffff;  // red, green and blue; the fourth byte is not a colour
+  return typeof ImageData !== "undefined" ? new ImageData(data, frame.width, frame.height)
+    : { data, width: frame.width, height: frame.height };
+}
+// What is believed of a picture turned over: the codes that check themselves. A cut piece of any print reads as an ITF or a
+// Codabar now and then, and a picture turned over is one more chance for it.
+const ON_DARK = ["ean_13", "upc_a", "code_128", "qr_code", "data_matrix", "aztec"];
+
+// What a code says, the same from both readers: the separator of a GS1 code is one character (the bundled reader writes it
+// «<GS>» in a code that does not say it is GS1), and the mark some readers put before the first field is not part of it.
+const said = (text) => String(text ?? "").replaceAll("<GS>", "\x1d").replace(/^\x1d+/, "");
+
+// where a code stands in the picture and how long it is (null when the decoder does not say), and how far from the middle:
+// a code of no known place counts as the middle
+const placed = (points, frame) => {
+  const p = (points || []).filter((c) => c && Number.isFinite(c.x) && Number.isFinite(c.y));
+  if (!p.length || !frame || !frame.width) return { at: null, off: 0 };
+  const x = p.reduce((t, c) => t + c.x, 0) / p.length, y = p.reduce((t, c) => t + c.y, 0) / p.length;
+  return { at: { x, y, long: Math.max(...p.map((c) => Math.hypot(c.x - p[0].x, c.y - p[0].y))) },
+    off: Math.hypot(x - frame.width / 2, y - frame.height / 2) };
+};
+const results = (list, frame) => (list || []).filter((r) => r.isValid !== false)
+  .map((r) => ({ raw: said(r.text), format: FROM_ZXING[r.format] || r.format, ...placed(r.position && Object.values(r.position), frame) }));
+const plain = (codes) => codes.map(({ raw, format }) => ({ raw, format }));
 
 // The reader for one format list: a native detector or the bundled module, created once and reused for every
 // frame (a new detector per frame would cost more than the read itself).
@@ -140,24 +169,33 @@ async function reader(formats = FORMATS) {
   return readerCache;
 }
 
-// Reads every code in one frame. Never guesses: a frame with no readable code answers with an empty list.
-async function detectFrame(source, formats = FORMATS) {
+// Reads every code in one frame, and one with nothing in it once more turned over. Never guesses: a frame with no readable
+// code answers with an empty list.
+const detectFrame = async (source, formats = FORMATS) => {
+  const codes = await readFrame(source, formats);
+  return plain(codes.length ? codes : await readFrame(source, formats, undefined, true));
+};
+// the same for one way of reading, with the distance of each code from the middle, the nearest first. onDark: the picture turned over
+async function readFrame(source, formats, part, onDark = false) {
   const r = await reader(formats);
+  let codes;
   if (r.engine === "native") {
     try {
-      const codes = await r.det.detect(frameOf(source));
-      return (codes || []).map((c) => ({ raw: c.rawValue, format: c.format }));
+      const frame = onDark ? turnedOver(frameOf(source, part)) : frameOf(source, part);
+      codes = ((await r.det.detect(frame)) || []).map((c) => ({ raw: said(c.rawValue), format: c.format, ...placed(c.cornerPoints, frame) }));
     } catch (err) {
       lastError = err;                                   // trap 3: the native read failed; the bundled one takes over
       chosen = Promise.resolve({ engine: "bundled", formats: [...formats] });
       readerCache = null;
-      return detectFrame(source, formats);
+      return readFrame(source, formats, part, onDark);
     }
+  } else {
+    const input = onDark ? turnedOver(frameOf(source, part)) : frameOf(source, part);
+    if (!input) return [];
+    codes = results(await r.mod.readBarcodes(input, {
+      formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 }), input);
   }
-  const input = frameOf(source);
-  if (!input) return [];
-  return results(await r.mod.readBarcodes(input, {
-    formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 }));
+  return (onDark ? codes.filter((c) => ON_DARK.includes(c.format)) : codes).sort((a, b) => a.off - b.off);
 }
 
 // A still picture (a file, a Blob, the bytes of a PNG): for a one-off read and for the tests. The bundled reader
@@ -167,10 +205,28 @@ async function detectImage(source, formats = FORMATS) {
   if (r.engine === "native") {
     const bitmap = typeof Blob !== "undefined" && source instanceof Blob ? await createImageBitmap(source) : source;
     const codes = await r.det.detect(bitmap);
-    return (codes || []).map((c) => ({ raw: c.rawValue, format: c.format }));
+    return (codes || []).map((c) => ({ raw: said(c.rawValue), format: c.format }));
   }
-  return results(await r.mod.readBarcodes(source, {
-    formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 }));
+  return plain(results(await r.mod.readBarcodes(source, {
+    formats: r.formats.map((f) => TO_ZXING[f]).filter(Boolean), maxNumberOfSymbols: 4 })));
+}
+
+// The box a code stands on: a medicine box carries its number twice, in lines (EAN-13) and in the square code (a GS1
+// code with the same number inside), and the two are one box. Anything else is itself.
+function boxOf(raw) {
+  const s = String(raw == null ? "" : raw).trim();
+  const gtin = (s.match(/\(01\)(\d{14})/) || s.match(/^(?:\](?:d2|Q3|C1))?01(\d{14})/) || s.match(/^(\d{8,14})$/) || [])[1];
+  return gtin ? gtin.replace(/^0+/, "") : s;
+}
+
+// Of the codes of one number in sight (the nearest the middle first), the one to take: the square one printed beside the
+// lines, which knows the expiry and the batch too. Two boxes of one item may stand side by side with two expiries: when two
+// codes of a kind are seen, or the square one is farther than such a print is, the code in the middle speaks for itself.
+function ofOneBox(codes) {
+  const squares = codes.filter((c) => c.format === "data_matrix"), lines = codes.filter((c) => c.format !== "data_matrix");
+  if (squares.length !== 1 || lines.length > 1) return codes[0];
+  const [s] = squares, [l] = lines;
+  return l && l.at && s.at && Math.hypot(l.at.x - s.at.x, l.at.y - s.at.y) > 1.5 * l.at.long ? codes[0] : s;
 }
 
 // Is this what a code should look like, before anything is searched for it? A number is a barcode only at a
@@ -191,8 +247,22 @@ function plausible(raw, format = "") {
 // Watches a playing <video> until the first code, then stops by itself. The screen owns the stream: it opens the
 // camera, and closes it when this stop() is called. Nothing here keeps trying for ever: with no code by
 // timeoutMs the reader stops and says so, so a camera that cannot see the code never freezes the screen.
-async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, formats = FORMATS, everyMs = 150 } = {}) {
-  let stopped = false, timer = null, deadline = null;
+//   many: one box after another without stopping. A box held before the camera is one box however long it is held: its
+//   code is taken again only after the camera has been without it for againMs. A box that stood beside it (on the counter
+//   behind, when the hand shakes) waits too: it is taken when the one before it has been away that long and it is the one
+//   in the middle. The time limit starts again at each code.
+//   held: the code read just before this reading began: the same box, still before the camera, is not a new one.
+//   A code printed white on a dark box: of three pictures with nothing in them the third is read turned over, and a code found that
+//   way goes on being read that way. Never while a box he has just sold may still be in his hand (againMs): it is read as it was, for a
+//   picture spent on the other way is a moment without it, and a box missed for long enough is sold twice.
+//   A box held from the reading before is looked for both ways until it is seen: white on dark, it would be missed the same way.
+//   part: () => {x, y, w, h}, what the person sees of the picture.
+async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, formats = FORMATS, everyMs = 150,
+  many = false, againMs = 1200, held = null, part } = {}) {
+  let stopped = false, timer = null, deadline = null, onDark = false, empty = 0;
+  const seen = new Map(), beside = new Set();            // the boxes handed over, and when each was seen last; those that only stood beside one
+  let unmet = held ? boxOf(held) : null, looks = 0;       // the held box until this reading has seen it: how it is printed is not known yet
+  if (held) seen.set(unmet, Date.now());
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -201,18 +271,36 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
     timer = deadline = null;
   };
   const fail = (err) => { lastError = err; stop(); if (onError) onError(err); };
-  deadline = setTimeout(() => { if (!stopped) { stop(); if (onUnreadable) onUnreadable(); } }, timeoutMs);
+  const limit = () => {
+    if (deadline) clearTimeout(deadline);
+    deadline = setTimeout(() => { if (!stopped) { stop(); if (onUnreadable) onUnreadable(); } }, timeoutMs);
+  };
+  limit();
   const tick = async () => {
     if (stopped) return;
     try {
-      const codes = await detectFrame(video, formats);
+      const codes = await readFrame(video, formats, part && part(), onDark);
       if (stopped) return;
-      if (codes.length) {
-        const code = codes[0];
-        stop();
-        try { navigator.vibrate?.(30); } catch { /* a phone that does not vibrate still reads the code */ }
-        if (onCode) onCode(code.raw, code.format);
-        return;
+      const now = Date.now();
+      if (unmet) {                                          // it is not away before it was looked for both ways, however slow the phone is
+        if (looks < 3) seen.set(unmet, now);
+        looks += 1;
+        if (codes.some((c) => boxOf(c.raw) === unmet)) unmet = null;
+      }
+      const here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
+      if (!codes.length) { if (!(many && [...seen.keys()].some((box) => box !== unmet && here(box)))) { empty += 1; onDark = empty % 3 === 2; } } else {
+        empty = 0;
+        const mine = boxOf(codes[0].raw), code = ofOneBox(codes.filter((c) => boxOf(c.raw) === mine));      // the box nearest the middle
+        const again = many && (here(mine) || (beside.has(mine) && [...seen.keys()].some(here)));
+        for (const box of new Set(codes.map((c) => boxOf(c.raw)))) {
+          if (here(box) || (box === mine && !again)) { seen.set(box, now); beside.delete(box); } else { seen.delete(box); beside.add(box); }
+        }
+        if (!again) {
+          if (many) limit(); else stop();
+          try { navigator.vibrate?.(30); } catch { /* a phone that does not vibrate still reads the code */ }
+          if (onCode) onCode(code.raw, code.format);
+        }
+        if (!many) return;
       }
     } catch (err) {
       if (!stopped) fail(err);        // the reading already ended (time limit, or the screen closed): it was told once
@@ -225,7 +313,7 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
 }
 
 // The whole engine, as the screens and the tests see it.
-globalThis.PharmBarcode = { FORMATS, CODE_LENGTHS, plan, detectFrame, detectImage, plausible, watch,
+globalThis.PharmBarcode = { FORMATS, CODE_LENGTHS, plan, detectFrame, detectImage, plausible, boxOf, watch,
   get lastError() { return lastError; },
   // a test (or a reload after an update) starts from a clean sheet: nothing is decided or loaded yet
   reset() { chosen = null; bundled = null; readerCache = null; lastError = null; } };

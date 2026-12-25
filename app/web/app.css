@@ -118,6 +118,14 @@ input.ai { border-color: var(--ai); }
 .stale-bar { display: block; width: 100%; padding: 10px 16px; border: 0; background: var(--warn-bg); color: var(--warn);
   border-bottom: 2px solid var(--warn); font: inherit; font-weight: 700; text-align: center; cursor: pointer; }
 .stale-bar[hidden] { display: none; }
+/* the PC does not answer: over the top bar, whose links open nothing then, so that nothing under it moves */
+.link-bar { position: fixed; inset: 0 0 auto; z-index: 45; padding: 10px 16px; padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  background: var(--warn-bg); color: var(--ink); border-bottom: 3px solid var(--warn); font-weight: 700; text-align: center; }
+.link-bar[hidden] { display: none; }
+/* the bar stands elsewhere: the words take a line of their own above the screen instead of covering its first one */
+body:is([data-topbar="bottom"], [data-topbar="left"], [data-topbar="right"]) .link-bar { position: sticky; }
+#farPc .steps, #phoneApp .steps { padding-inline-start: 1.4em; }
+#farPc .steps li, #phoneApp .steps li { margin-block: 8px; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
 .stock-alert[hidden] { display: none; }
 /* «الجديد في التحديث»: in the page's own column (main: 1500px, 16px inside), above the screen */
@@ -218,6 +226,24 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .scan-box h3 { margin: 0; font-size: 1rem; }
 .scan-box video { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; display: block; margin-top: 8px; }
 .scan-hint { margin: 8px 0 0; font-weight: 600; }
+/* one box after another: the camera stands over what is above the invoice, and the invoice stays under the thumb */
+.scan-dialog.many { position: fixed; inset: 0 0 auto; margin: 0; inline-size: 100%; max-inline-size: none; block-size: var(--cam-h, 300px); max-block-size: 60dvh;
+  padding: 0; border: 0; border-radius: 0 0 12px 12px; z-index: 40; overflow: hidden; background: #000; color: #fff; }
+.scan-dialog.many[hidden] { display: none; }
+.scan-dialog.many .scan-box { position: relative; block-size: 100%; }
+.scan-dialog.many video { position: absolute; inset: 0; block-size: 100%; max-block-size: none; margin: 0; border-radius: 0; object-fit: cover; }
+.scan-dialog.many .row.between { position: relative; z-index: 1; flex-wrap: nowrap; align-items: center; gap: 6px; padding: 6px; }
+.scan-dialog.many h3 { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 3px #000; }
+.scan-dialog.many .btn { flex: none; min-block-size: 44px; min-inline-size: 44px; }
+.scan-dialog [data-light][aria-pressed="true"] { background: #ffd54a; color: #000; }
+.scan-dialog.many :is(.scan-last, .scan-hint) { position: absolute; inset-inline: 0; inset-block-end: 0; margin: 0; padding: 6px 10px; background: rgb(0 0 0 / .72); }
+.scan-last { display: flex; flex-direction: column; line-height: 1.25; }
+.scan-last b { font-size: 1.35rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.scan-last span { font-size: 1.15rem; font-weight: 700; }
+.scan-last:not([hidden]) + .scan-hint { inset-block-end: auto; inset-block-start: 56px; inline-size: fit-content; margin-inline: auto; border-radius: 8px; font-size: .8125rem; }
+.scan-last.new { animation: scan-new .5s; }
+@keyframes scan-new { from { background: var(--ok, #1f7a4d); } }
+.scan-dialog.many [data-actions]:not([hidden]) { position: absolute; inset-inline: 0; inset-block-start: 40%; justify-content: center; }
 /* the count screen's own list of items: it scrolls inside a bounded box (the sticky header stays put) instead of
    growing the page with every item, so 379 items or 30,000 leave the page the same length; the variance box still
    sits below it on the page, as it did before */
@@ -233,6 +259,8 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .cnt-steps li.done b::before { content: "✓ "; color: var(--ok); }
 .cnt-steps li.now { border: 2px solid var(--brand); background: var(--brand-soft); }
 .cnt-now { font-weight: 600; margin: 0 0 10px; }
+.cnt-twice { display: grid; gap: 10px; }
+.cnt-twice h2:focus { outline: 0; }          /* the cursor rests there: nothing of it is pressed */
 @media (max-width: 700px) { .cnt-steps { grid-template-columns: 1fr 1fr; } }
 /* the differences first: a line that matches is shown on request, and always on the printed report */
 @media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
@@ -250,6 +278,7 @@ tr.clickable { cursor: pointer; }
 tr.clickable:hover { background: rgba(0, 0, 0, .04); }
 tr.detail > td { background: rgba(0, 0, 0, .025); }
 table.sub { width: auto; min-width: 320px; }
+#cplItems td:last-child { min-width: 21rem; }   /* a box is one line on a phone too: the table moves sideways, not down */
 .totals > div > span { display: block; }
 details > summary { cursor: pointer; padding: 4px 0; }
 input.narrow { width: 80px; }
@@ -388,6 +417,18 @@ a { color: var(--brand); }
 .topbar .more .menu a:hover { background: var(--brand-soft); }
 .topbar .more .menu a.active { background: var(--brand-soft); color: var(--brand); }
 @media (max-width: 700px) { .more .menu { position: fixed; inset-inline: 10px; top: auto; } }
+/* «المزيد» in groups: three columns on the pharmacy's screen, two on a phone, one in between; a group is never cut in two */
+.menu-g { break-inside: avoid; padding-block-end: 6px; }
+.menu-g:not(:has(a:not([hidden]))) { display: none; }
+.menu-h { margin: 0; padding: 6px 12px 2px; font-size: .8rem; font-weight: 700; color: var(--brand); }
+.topbar .more .menu-g a:not([hidden]) { display: block; }
+@media (max-width: 700px) { .menu-cols { columns: 2; column-gap: 6px; }
+  .topbar .more .menu-g a { white-space: normal; font-size: .9rem; min-block-size: 44px; padding-inline: 8px; } .menu-h { padding-inline: 8px; } }
+@media (min-width: 1000px) {
+  body:not([data-topbar="right"], [data-topbar="left"]) .menu-cols { columns: 2; column-gap: 6px; inline-size: 440px; }
+  body:not([data-topbar="right"], [data-topbar="left"]) .topbar .menu-g a { padding: 7px 12px; }
+}
+@media (min-width: 1200px) { body:not([data-topbar="right"], [data-topbar="left"]) .menu-cols { columns: 3; inline-size: 660px; } }
 /* 701-800px: hung off the start edge of the "more" button the dropdown can run off the side of the window,
    so in that band it opens to the other side instead; it stays a 240px dropdown and stays inside the window */
 @media (min-width: 701px) and (max-width: 800px) { .more .menu { inset-inline-start: auto; inset-inline-end: 0; } }
@@ -429,7 +470,7 @@ input.big { min-height: 54px; font-size: 1.25rem; border: 2px solid var(--brand)
 .results { display: flex; flex-direction: column; gap: 6px; }
 .res { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .res.out { background: var(--err-bg); }
-.res.on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
+.res.on, #qaRes .on { background: var(--info-bg); outline: 2px solid var(--brand); outline-offset: -2px; }       /* the one Enter takes */
 #posCustRes .on { background: var(--brand); color: var(--brand-ink); }
 .res .price { font-size: 1.1rem; white-space: nowrap; }
 .last-price { color: var(--muted); }
@@ -509,6 +550,14 @@ th.big { font-size: 1.5rem; }
 .fb { font-size: .875rem; }
 textarea { width: 100%; padding: 8px 12px; border: 1px solid #c9c5bc; border-radius: 10px; font: inherit; background: var(--panel); color: var(--ink); }
 .lan-url { font-size: 1.6rem; font-weight: 700; color: var(--brand); text-align: center; background: var(--brand-soft); border-radius: 12px; padding: 10px; }
+/* the phone on the pharmacy's network: the steps at the PC, and the square code */
+.lan-steps { margin: 0; padding-inline-start: 1.6em; }
+.lan-steps > li { margin-block: 14px; }
+.lan-steps > li::marker { font-weight: 700; color: var(--brand); }
+.lan-steps p { margin-block: 6px; }
+.lan-codes { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-block: 8px; }
+.lan-codes figure { margin: 0; text-align: center; }
+.qr { display: block; inline-size: 260px; max-inline-size: 100%; block-size: auto; border: 1px solid var(--line); border-radius: 8px; }
 
 /* invoice lines: entry number + the line just added (lines may be sorted A→Z) */
 .cart .lno { display: inline-block; min-width: 1.8em; color: var(--muted); font-size: .8em; }
@@ -608,6 +657,30 @@ table.inv tfoot td { font-weight: 700; border-top: 2px solid var(--ink); backgro
 .legend .lg.inv-void::before { background: var(--err-bg); } .legend .lg.inv-draft::before { background: var(--zebra); }
 .inv-print { break-inside: avoid; margin-bottom: 10px; } .inv-print h3 { font-size: .9rem; margin: 6px 0; }
 @media print { table.inv tr td { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+/* the date in a sale line opens the lots on the shelf (owner 23/12/2026) */
+.lotpick { cursor: pointer; font-family: inherit; }
+.lotpick::after { content: "▾"; }
+.lotpick.tied { border-color: currentColor; }
+/* the price in a sale line, for who may change it for this invoice alone */
+.pricepick { border: 1px dashed transparent; border-radius: 8px; background: none; color: inherit; font: inherit; padding: 0 3px; margin-inline: -4px; white-space: nowrap; cursor: pointer; }
+.pricepick:hover, .pricepick:focus-visible { border-color: var(--brand); background: var(--brand-soft); }
+.pricepick.changed { border: 1px solid var(--warn); background: var(--warn-bg); color: var(--warn); font-weight: 700; }
+.pricedlg { min-width: min(430px, 94vw); }
+.pricedlg .row { align-items: center; }
+@media (max-width: 700px) {
+  #app #posCart .pricepick { min-block-size: 44px; min-inline-size: 44px; margin-block: -11px; padding-block: 11px; background-clip: content-box; border-color: transparent; }
+  #app #posCart .pricepick.changed { text-decoration: underline; }
+}
+.lotdlg { min-width: min(460px, 94vw); }
+.lotbtn { display: grid; grid-template-columns: 5.5em 1fr auto minmax(4.5em, auto); gap: 12px; align-items: center; width: 100%; min-height: 44px; margin-block: 4px;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); text-align: start; cursor: pointer; }
+.lotbtn:hover, .lotbtn:focus-visible { background: var(--brand-soft); border-color: var(--brand); }
+/* on a phone the thumb has its 44 px around the date, and the card of the line does not grow for it */
+@media (max-width: 700px) {
+  #app #posCart .lotpick { min-block-size: 44px; min-inline-size: 44px; margin-block: -12px; padding-block: 12px; background-clip: content-box; border-color: transparent; }
+  #app #posCart .lotpick.tied { text-decoration: underline; }
+}
 
 /* help line, help button, column chooser, customize */
 .helpline { margin: 2px 0 10px; padding: 6px 10px; border-inline-start: 3px solid var(--info); background: var(--info-bg); color: var(--ink); border-radius: 6px; font-size: .8125rem; }
@@ -732,7 +805,14 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media (max-width: 700px) { .pos-book { display: none; } }
 .pos-work #posQ { min-height: 44px; padding-block: 5px; }
 .pos-work #posRes { flex: none; max-block-size: 24dvh; overflow: auto; }
-.pos-work #posRes:empty, #posSafety:empty, #qaErr:empty { display: none; }
+.pos-work #posRes .res-more { position: sticky; inset-block-end: 0; margin: 0; padding: 6px 10px; background: var(--panel); border-block-start: 1px solid var(--line); font-weight: 600; }
+.price-or { font-size: var(--table-small); font-weight: 600; color: var(--warn, #9a4a00); white-space: nowrap; }
+.pos-work #posRes:empty, #posSafety:empty, #qaErr:empty, #posMissed:empty { display: none; }
+/* what a scan did not add: a line each, over the bill, until he closes it; more than three are scrolled */
+#posMissed { flex: none; max-block-size: 7rem; overflow: auto; display: grid; gap: 4px; }
+#posMissed .badge { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 0; padding-block: 2px; white-space: normal; }
+#posMissed .btn { margin-inline-start: auto; }
+@media (pointer: fine) { #posMissed .btn { min-block-size: 28px; padding-block: 0; } }
 #posCart { display: flex; flex-direction: column; min-block-size: 100px; margin: 0; padding: 8px; }
 #posCart .cart { min-inline-size: 740px; }
 #posCart .line-note { display: flex; flex-wrap: wrap; gap: 2px 6px; white-space: normal; }
@@ -740,6 +820,66 @@ th[data-sort]::after { content: " " attr(data-dir); }
    and it is the first thing on the row, so the pane edge never cuts it (review on PR657) */
 #posCart .name-line .line-disc { margin-inline-end: 6px; }
 #posCart > p { flex: none; margin: 0 0 4px; font-size: var(--table-small); }
+#posCart :is(.nline, .line-more, .qcell) { display: contents; }
+#posCart .strip-only { display: none; }
+/* The counter: one text row for each item (owner 23/12/2026: «فاتورة المبيعات تستوعب عدد اصناف اكتر»). What else is known of a
+   line (its card, balance, cost, lots, another open invoice, the question about its pack) stands in one strip under the rows, for
+   the line he is on, and the strip keeps its place whichever line it is. Warnings and refusals stay in the row itself. */
+@media screen and (min-width: 1001px) and (min-height: 651px) {
+  .pos-entry { position: relative; }
+  .pos-entry > label.small { position: absolute; inset-block-start: 0; inset-inline-end: 0; margin: 0; line-height: 18px; }
+  .pos-entry > label.small input { inline-size: 16px; block-size: 16px; min-block-size: 0; margin: 0; vertical-align: middle; }
+  .pos-work #posRes { position: absolute; inset-block-start: calc(100% + 4px); inset-inline: 0; z-index: 5; max-block-size: calc(100dvh - var(--res-top, 250px) - max(12px, var(--alertbar-h, 0px)));
+    padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 28px rgba(0, 0, 0, .22); }
+  .pos-work #posRes .res { padding: 4px 10px; }
+  .pos-work #posRes .iname-ar { display: inline; margin-inline-start: 8px; }
+  #posCart { position: relative; }
+  #posCart > p.muted.small { display: none; }
+  #posCart { padding-block: 6px; }
+  #posCart .invoice-lines { margin-block-end: 40px; }
+  #posCart .cart :is(th, td) { padding-inline: 5px; }
+  #posCart .cart th:first-child { text-align: start; }
+  #posCart .cart td { padding-block: 0; }
+  #posCart .nline { display: flex; align-items: center; gap: 6px; }
+  #posCart .nline > .lno { flex: none; }
+  /* the name is never cut (its strength stands at its end): the Arabic one beside it gives way first, then the marks, never a refusal */
+  #posCart .nline > .name-line { flex: 1 0 auto; min-inline-size: 0; max-inline-size: calc(100% - 2.2rem); display: flex; align-items: baseline; gap: 6px; }
+  #posCart .nline > .name-line:not(:last-child) { max-inline-size: calc(100% - 7rem); }             /* room for two marks */
+  #posCart .nline > :is(.badge, .chip) { flex: 0 100 auto; min-inline-size: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #posCart .nline > .refusal { flex: none; }
+  #posCart :is(.has-err, .last-month) .nline { flex-wrap: wrap; gap: 0 6px; }              /* a refused line may take a second text line: its reason is read whole */
+  #posCart .nline > .row-note { display: none; }                         /* in the strip, whole */
+  #posCart .name-line > b { flex: 1 1 auto; min-inline-size: 0; display: flex; align-items: baseline; gap: 8px; }
+  #posCart .name-line .iname-ar { flex: 1 1 0; inline-size: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body[data-estock] #posCart .name-line .iname-ar { display: none; }     /* its ten columns leave no room: the strip has it */
+  body[data-estock] #posCart .nline { flex-wrap: wrap; max-inline-size: 13rem; }
+  body:not([data-estock]) #posCart .cart td.c-name { inline-size: 100%; max-inline-size: 0; }
+  body:not([data-estock]) #posCart .cart td:not(.c-name) { white-space: nowrap; }
+  body:not([data-estock]) #posCart .qcell { display: flex; align-items: center; gap: 4px; }
+  body:not([data-estock]) #posCart .qcell > .qty:not(.mix) { gap: 4px; }
+  body:not([data-estock]) #posCart .qcell.packed > .qty:not(.mix) { display: contents; }
+  body:not([data-estock]) #posCart .qcell.packed > .qty > b { display: none; }
+  body:not([data-estock]) #posCart .qcell .qty.mix { order: 1; margin: 0; }
+  body:not([data-estock]) #posCart .qcell .qty [data-plus] { order: 2; }
+  body:not([data-estock]) #posCart .qty .btn { min-inline-size: 30px; }
+  body:not([data-estock]) #posCart .disc2 { flex-wrap: nowrap; gap: 4px; }
+  body:not([data-estock]) #posCart .disc2 .dfield input { inline-size: 3.2em; }
+  body:not([data-estock]) #posCart .qcell.packed .qn { inline-size: 2.6em; }
+  body:not([data-estock]) #posCart :is(.c-disc > .muted.small, .price-was) { display: inline; }
+  #posCart .line-more { display: none; }
+  #posCart .in-strip .line-more {
+    display: flex; align-items: center; gap: 12px; position: absolute; inset-inline: 8px; inset-block-end: 4px; block-size: 38px; padding-inline: 6px;
+    white-space: nowrap; overflow: auto hidden; background: var(--panel); border-block-start: 1px solid var(--line);
+  }
+  #posCart .in-strip .line-more::before { content: attr(data-of); font-weight: 700; }
+  #posCart .in-strip .strip-only { display: inline-block; }
+  #posCart .in-strip .line-cost { display: inline; }                     /* the strip has room for the owner's figures at every width */
+  #posCart .in-strip .cost-hint { display: none; }
+  #posCart .line-more .line-note { flex-wrap: nowrap; white-space: nowrap; }
+  #posCart .in-strip.asks .line-more { padding-inline-end: 150px; }      /* the question about its pack stands at the strip's end */
+  #posCart [data-cart-pack] { display: none; }
+  #posCart .in-strip [data-cart-pack] { display: inline-flex; position: absolute; inset-inline-end: 14px; inset-block-end: 7px; z-index: 1; }
+}
 #posCart .dnotes { flex: none; max-block-size: 20dvh; overflow: auto; display: block; }
 .pos-side { block-size: max(120px, var(--invoice-space)); }
 .pos-side .invoice-side-scroll { flex: 1 1 auto; }
@@ -879,6 +1019,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-lines-panel .lines input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .purchase-lines-panel .lines td.name > :is(.raw, .raw + div, [data-line-item-info]) { display: inline; margin-inline-end: 6px; }
   .purchase-lines-panel .lines td.name > .raw.pu-same, .purchase-lines-panel .pu-sure { display: none; }
+  #app .purchase-lines-panel [data-pick] { font-size: .875rem; padding: 1px 6px; max-inline-size: 100%; }      /* the guess and its «✓ هو ده» beside the paper's name, on one line of text */
   .purchase-lines-panel .lines [data-chosen] { outline: 2px solid var(--brand); outline-offset: -2px; }
   .purchase-lines-panel .lines [data-chosen] > td { background: var(--brand-soft); }
   #app .purchase-lines-panel .lines td:is(:first-child, .name) { padding-block-start: 4px; }
@@ -983,13 +1124,13 @@ th[data-sort]::after { content: " " attr(data-dir); }
      row keeps its height so whole rows fit the cart pane, and the discount is written first so the part cut off at
      the end of the line is a batch, never the money (owner: the cashier device is the small screen) */
   #posCart .cart td { padding-block: 2px; }
-  #posCart .cart td > .muted.small { display: inline; }
+  #posCart .cart :is(td, .line-more) > .muted.small { display: inline; }
   #posCart .line-notes { display: inline; white-space: nowrap; }
   #posCart .line-notes:empty { display: none; }
   #posCart .line-note { display: inline; white-space: nowrap; margin-inline-start: 6px; }
   #posCart .name-line .line-disc { display: inline; margin-inline-start: 0; line-height: 1.2; }
   #posCart .cart td .btn.small { padding-block: 0; min-block-size: 0; line-height: 1.2; }
-  #posCart .cart td > .badge { line-height: 1.2; }
+  #posCart .cart :is(td, .nline, .line-more) > .badge { line-height: 1.2; }
   #posCart .line-note .badge { padding: 0; border: 0; background: none; line-height: 1.2; }
   #posCart .line-notes * { line-height: 1.2; }
   /* the same rule as the narrow tall window above, and the same mark on the line: on the compact layout the figures
@@ -1008,6 +1149,9 @@ th[data-sort]::after { content: " " attr(data-dir); }
      it was a column of 88px beside it, 660px long, on a screen that does not scroll (23/12/2026: no receipt from a phone) */
   #saleDone { grid-area: lines; align-self: start; z-index: 3; margin: 0; max-block-size: 100%; overflow: auto; }
   #posSafety > .panel { margin: 0; }
+  /* over the foot of the invoice; its last line is still scrolled clear of it */
+  #posMissed:not(:empty) { grid-area: lines; align-self: end; z-index: 2; margin: 6px; max-block-size: 45%; }
+  .pos-work:has(#posMissed:not(:empty)) #posCart .invoice-lines { padding-block-end: max(4rem, calc(var(--missed, 0px) + 12px)); }
   .pos-details:not(.on) { display: none; }
   .pos-bar {
     grid-area: pay; position: sticky; inset-block-end: 0; display: grid; align-items: center; column-gap: 6px;
@@ -1103,8 +1247,16 @@ th[data-sort]::after { content: " " attr(data-dir); }
   /* the name band is one 44px row: the line's name (clamped to two lines) and the stock figure beside it, never on a
      line of its own - that second line was what made a long Arabic name's card 157px instead of 137px. */
   #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
-  #posCart .cart tbody tr > td.c-name > .name-line { flex: 1 1 auto; min-inline-size: 0; }
-  #posCart .cart tbody tr > td.c-name > .muted.small { flex: none; white-space: nowrap; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 auto; min-inline-size: 0; }
+  #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: none; white-space: nowrap; }
+  /* the marks and notes of a line stand under its name, never beside it: they took the width, and the dots covered the strength («2.5 mg» was
+     read «…5 mg», 24/12/2026) */
+  #posCart .cart .other-price { display: inline-block; }              /* said here in words; the price's own cell has no room for a second one */
+  #posCart .cart .price-or { display: none; }
+  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price)) { flex-wrap: wrap; }
+  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price))::after { content: ""; flex-basis: 100%; order: 1; }
+  #posCart .cart tbody tr > td.c-name :is(.nline, .line-more) > :is(.badge, .chip) { order: 2; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex-basis: 8rem; }
   #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   #posCart .cart tbody tr > td.c-price { grid-area: price; }
   #posCart .cart tbody tr > td.c-exp { grid-area: exp; }
@@ -1185,22 +1337,50 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media screen and (max-width: 600px) {
   body:has(.pos.invoice-workspace) #toast, body:has(.purchase-workspace) #toast { inset-block: calc(var(--dhikr-h, 0px) + 6px) auto; }
 }
-/* a table read as cards (app.js tableCards): what decides first (the mark), then the figures by twos, each with the name of
-   its column, and what is pressed or typed on a row of its own. The rights of one person: the right and his own answer;
-   the four roles' columns are for a wide screen */
+/* a table read as cards (app.js tableCards): the name of the thing on a line of its own, then what decides (the mark), then the
+   figures by twos, each with the name of its column, and what is pressed or typed on a row of its own. A tick at the head of a
+   row stands beside its card, and of the table's head only what is pressed stays («اختر الكل», a column that sorts). The rights
+   of one person: the right and his own answer; the four roles' columns are for a wide screen */
 @media screen and (max-width: 700px) {
-  #app table.cards, #app table.cards tbody { display: block; }
-  #app table.cards thead { display: none; }
-  #app table.cards tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
+  #app table.cards, #app table.cards :is(tbody, tfoot) { display: block; }
+  #app table.cards thead:not(:has(input, select, button, .clickable)) { display: none; }
+  #app table.cards :is(thead, thead tr) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+  #app table.cards thead th { position: static; display: inline-flex; align-items: center; min-block-size: 44px; padding: 0 8px; border: 0; }
+  #app table.cards thead th:not(.clickable, :has(input, select, button)) { display: none; }
+  #app table.cards thead th.clickable { text-decoration: underline; }
+  #app table.cards thead th[data-label]::after { content: attr(data-label); padding-inline-start: 8px; }
+  #app table.cards :is(tbody, tfoot) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
   #app table.cards tbody tr:nth-child(even) { background: var(--zebra); }
-  #app table.cards tbody tr:nth-child(even) > td { background: none; }
-  #app table.cards td { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; text-align: start; overflow-wrap: anywhere; }
-  #app table.cards td[data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; }
-  #app table.cards td:has(.badge) { order: -1; }
-  #app table.cards td:is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  #app table.cards td:empty { display: none; }
+  #app table.cards :is(tbody, tfoot) tr > :is(td, th) { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; background: none; outline: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+  #app table.cards :where(tbody, tfoot) tr > [data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; font-weight: 400; }
+  /* a figure is read from the left whatever stands before it: the name of its column on its right, «−» on its left */
+  #app table.cards tr > .num { direction: ltr; display: flex; flex-flow: row-reverse wrap; align-items: baseline; gap: 0 4px; }
+  #app table.cards tr > .num::before { direction: rtl; }
+  [dir="ltr"] #app table.cards tr > .num { flex-direction: row; }
+  [dir="ltr"] #app table.cards tr > .num::before { direction: ltr; }
+  #app table.cards tr > .card-wide { grid-column: 1 / -1; }
+  #app table.cards tr > .card-name { order: -2; grid-column: 1 / -1; color: var(--ink); font-size: 1rem; font-weight: 600; }
+  #app table.cards td:has(.badge):where(:not(.card-name)) { order: -1; }
+  #app table.cards tbody td:not(.card-name):is(:has(button, .btn, input, select), [colspan]:not([colspan="1"])) { order: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #app table.cards tfoot [colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
+  #app table.cards tfoot th { color: var(--ink); font-size: 1rem; }
+  #app table.cards tr:has(> td:first-child > input[type=checkbox]:only-child) { position: relative; padding-inline-start: 44px; }
+  #app table.cards td:first-child:has(> input[type=checkbox]:only-child):not(.card-name) { position: absolute; grid-column: auto; inset-block-start: 4px; inset-inline-start: 0; display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0; }
+  #app table.cards :is(td:first-child, th) > input[type=checkbox]:only-child { inline-size: 24px; block-size: 24px; }
+  #app table.cards tbody tr:is(.has-err, .inv-void) { background: var(--err-bg); }
+  #app table.cards tbody tr.inv-ret { background: var(--warn-bg); }
+  #app table.cards tbody tr.inv-disc { background: var(--info-bg); }
+  #app table.cards tr.open { outline: 2px solid var(--brand); outline-offset: -2px; }
+  #app table.cards :is(tr, td, th)[hidden], #app table.cards :is(td, th):empty, #app table.cards:not(.all) tr.same, #app table.cards.all tr.allsame { display: none; }
   #app table.cards :is(button, .btn, input:not([type=checkbox], [type=radio]), select) { min-block-size: 44px; }
   #app table.perms :is(th, td):nth-child(n + 2):nth-child(-n + 5):not([colspan]) { display: none; }
+  /* the list of invoices: the number and what was paid first, when and by whom under them. What it was before a discount and
+     what is left after a return are said where there was one; anywhere else they are the same figure again */
+  #app #iTable.cards tr[data-i] { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(2), :nth-child(10)) { order: -3; font-size: 1.0625rem; }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(3), :nth-child(5)) { order: -2; font-size: .875rem; }
+  #app #iTable.cards tr[data-i] > :is(:nth-child(2), :nth-child(3), :nth-child(5), :nth-child(10))::before { content: none; }
+  #app #iTable.cards tr[data-i]:not(.inv-disc, .inv-ret) > :nth-child(7), #app #iTable.cards tr[data-i]:not(.inv-ret) > :nth-child(12) { display: none; }
 }
 @media screen and (max-width: 700px) and (pointer: coarse) { #posDone kbd, #tabNew kbd { display: none; } }      /* no such keys under a thumb */
 
@@ -1219,6 +1399,29 @@ th[data-sort]::after { content: " " attr(data-dir); }
      inside its own box (at 390px it made the page 796px wide) */
   #app:has(.cnt-steps) :is(button, .btn) { min-block-size: 44px; min-inline-size: 44px; }     /* the four steps: whoever counts sees them, with or without the form */
   #cntVarBox { overflow-x: auto; }
+  /* a count that takes entries: the box he scans in stands first, the camera beside it, then the answers or the item with its numbers and «حفظ» in one row,
+     all of it over the keyboard; the box stood at 662 px of 844 and its answers at 825. The four steps, the words and «إلغاء الجرد» are under them */
+  .cnt-work { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
+  .cnt-work > .cnt-head, .cnt-work > .cnt-head > .row { display: contents; }
+  .cnt-work > *, .cnt-work > .cnt-head > *, .cnt-work > .cnt-head > .row > * { grid-column: 1 / -1; order: 5; margin-block: 0; }
+  .cnt-work > .cnt-head > h1 { grid-column: 1; order: 0; font-size: 1.125rem; }
+  .cnt-work > .cnt-head > .row > a { grid-column: 2; order: 0; }
+  .cnt-work > .cnt-head > .tourbtn { justify-self: start; }
+  .cnt-work > .cnt-head > .row > button { order: 6; justify-self: start; margin-block-start: 12px; }
+  .cnt-work > :is(.cnt-scan, #cntVideo) { order: 1; }
+  .cnt-work > :is(#cntPick, #cntItem) { order: 2; scroll-margin-block-start: 220px; }
+  .cnt-work > .cnt-prog { order: 3; padding-block: 6px; }
+  .cnt-scan { flex-wrap: nowrap; align-items: end; }
+  .cnt-scan > label { min-inline-size: 0; }
+  .cnt-form { margin: 0; padding: 10px; }
+  .cnt-form > .row.mt { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: end; gap: 6px 8px; margin-block-start: 6px; }
+  .cnt-form > .row.mt > label:has(#cntQty) { grid-column: 1 / -2; }
+  .cnt-form > .row.mt > .plus ~ label:has(#cntQty) { grid-column: auto; }
+  .cnt-form > .row.mt > #cntSave { grid-column: -2; }
+  .cnt-form > .row.mt > :is(#cntMixOut, #cntFound, label:has(#cntAdd)) { grid-column: 1 / -1; order: 1; }
+  .cnt-form > .row.mt > label:has(#cntLoc) { grid-column: 1 / -1; order: 1; }
+  .cnt-form > .row.mt > label:has(#cntAdd) { flex-direction: row; align-items: center; gap: 10px; }
+  .cnt-form > .row.mt > #cntMixOut:empty { display: none; }
   /* a counted item's name wraps inside its cell instead of being cut by the column */
   .cnt-list table { inline-size: 100%; table-layout: fixed; }
   .cnt-list td, .cnt-list th { white-space: normal; overflow-wrap: anywhere; }
@@ -1272,6 +1475,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media screen and (max-width: 600px) {
   #app .purchase-workspace :is(input:not([type=checkbox], [type=radio], .spHide), select, button, .btn, summary) { min-block-size: 44px; }
   #app .purchase-workspace :is(button, .btn) { min-inline-size: 44px; }
+  #app .purchase-fields > label { flex: 1 1 calc(50% - 5px); }      /* two across the glass: a third of it stood empty, and an hour was cut to «:00» */
+  .purchase-fields > label > input[readonly] { padding-inline: 6px; font-size: .8125rem; }
 }
 
 @media print {
@@ -1351,7 +1556,7 @@ body[data-topbar="left"] .invoice-workspace { --invoice-header: 0px; }
 body[data-topbar="bottom"] .invoice-workspace {
   --invoice-bottom: calc(max(12px, var(--alertbar-h, 0px)) + var(--topbar-size, 0px));
 }
-@media (max-width: 700px) { body[data-topbar="bottom"] .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
+@media (max-width: 700px) { body[data-topbar="bottom"] .topbar .more .menu { bottom: calc(var(--topbar-size, 0px) + 10px); } }
 
 /* one number for the bar's width, not two: the column is this wide and everything that steps aside for it reads the
    same variable. app.js measures the bar and writes the same value back (P3-2, review of v3). */
@@ -1407,9 +1612,15 @@ body[data-topbar="right"] .topbar { box-shadow: -1px 0 0 rgba(0,0,0,.10); }
 body[data-topbar="left"] .topbar { box-shadow: 1px 0 0 rgba(0,0,0,.10); }
 
 /* owner 10/12/2026: the two legal dispensing warnings, impossible to miss */
-.reg-dlg { inline-size: min(760px, 96vw); border: 6px solid #c62828; border-radius: 14px; padding: 1.2rem; background: #fff5f5; color: #3b0000; }
+.reg-dlg { inline-size: min(760px, 96vw); max-inline-size: none; border: 6px solid #c62828; border-radius: 14px; padding: 1.2rem; background: #fff5f5; color: #3b0000; }
 .reg-dlg::backdrop { background: rgb(120 0 0 / .55); }
 .reg-dlg h2 { color: #b71c1c; font-size: 1.6rem; margin-block: 0 .6rem; }
+/* the title, every medicine's name and «فهمت» stay in sight; what the law says of each scrolls between them when it is long */
+.reg-dlg form { display: flex; flex-direction: column; align-items: start; max-block-size: calc(100dvh - 5.5rem); }
+.reg-dlg .reg-notes { overflow-y: auto; min-block-size: 0; inline-size: 100%; }
+.reg-dlg .reg-names { font-size: 1.15rem; font-weight: 700; margin-block: 0 .4rem; }
+.reg-dlg .reg-names bdi { display: inline-block; }      /* a name is never cut in two among the others */
+.reg-dlg .reg-note + .reg-note { border-block-start: 2px solid #c62828; }
 .reg-dlg h3 { font-size: 1.25rem; margin-block: .4rem; }
 .reg-dlg li { font-size: 1.15rem; margin-block: .25rem; }
 .reg-dlg .reg-ban { background: #c62828; color: #fff; padding: .5rem .8rem; border-radius: 8px; font-size: 1.2rem; font-weight: 700; }
@@ -1541,6 +1752,7 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
 .slQty { width: 5em; min-width: 0; }
 #slReview { scroll-margin-top: 130px; }
+#rExpBox, #erBody h2 { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
 
 /* «عرض التصريف»: number boxes that fit a phone */
 .clQty, .clNum { width: 6em; min-width: 0; }
@@ -1599,10 +1811,35 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
   #app :is(button, summary):where(:not(.btn)), #app .btn:where(.small), #app table :is(button, .btn) { min-block-size: 40px; }
   #app .helpline .link { margin-block: -8px; }
   #app .tourbtn { margin-block-end: 6px; }
+  .phone-rows, .phone-rows tbody { display: block; }
   .phone-rows thead { display: none; }
   .phone-rows tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: 8px; border-block-end: 1px solid var(--line); }
   .phone-rows tbody tr:nth-child(even) > td { background: none; }
   .phone-rows td { border: 0; }
   .phone-rows td:nth-child(n + 3) { grid-column: 1 / -1; }
   .phone-rows textarea { inline-size: 100%; min-inline-size: 0; }
+  .phone-rows tr[hidden] { display: none; }
+  .on-phone { display: block; margin-block-end: 3px; color: var(--muted); font-size: .8125rem; }
 }
+@media (min-width: 701px) { .on-phone { display: none; } }      /* the name of a box whose column has no head on a phone */
+#erBody td :is(select, input:not([type=checkbox])) { inline-size: 100%; }
+/* a ready correction is a sentence on a button, and the message of an order takes the whole width (no style attribute: the page's own policy drops it) */
+#ihOut [data-take] { text-align: start; }
+#prMsgText { inline-size: 100%; }
+/* the owner's first screen: a figure's box is its door. The day, the drawer, yesterday and the backup in one row; on a phone the first two side by side,
+   the others as wide as the glass, so that the money stands on the first look */
+.glance { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.glance > div { position: relative; display: flex; flex-wrap: wrap; align-content: start; column-gap: 14px; }        /* the small figures stand on one line where there is room */
+.glance > div > a, .glance > div > b { flex: 1 0 100%; }
+.glance > div > a { color: var(--muted); text-decoration: none; }
+.glance > div > a::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+.glance > div:hover > a, .glance > div > a:focus-visible { text-decoration: underline; }
+.glance > div:last-child { display: block; }          /* the backup: a sentence with its link */
+.glance .peek { position: relative; z-index: 1; }
+.glance b { text-align: -webkit-match-parent; text-align: match-parent; }          /* under its name in English too */
+.totals b.words { direction: inherit; }       /* words, or a day with «ص / م» after it: read from the right, like the rest */
+.peek { font: inherit; font-size: .875rem; padding: 0 10px; min-height: 28px; border: 1px dashed var(--brand); border-radius: 8px; background: none; color: var(--brand); cursor: pointer; }
+.t-bad { color: var(--err); } .t-low { color: var(--warn); } .t-good { color: var(--ok); }
+.know { line-height: 2; }
+@media (max-width: 900px) { .glance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .glance > div:nth-child(n + 3) { grid-column: 1 / -1; } }

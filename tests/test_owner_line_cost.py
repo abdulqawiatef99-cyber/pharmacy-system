@@ -200,8 +200,10 @@ const { chromium } = require('playwright');
       const rect = pane.getBoundingClientRect(), head = document.querySelector('#topbar').getBoundingClientRect().bottom;
       const top = Math.max(head, rect.top, t.tHead.rows[0].cells[0].getBoundingClientRect().bottom);
       const rows = [...t.tBodies[0].rows];
-      const drawn = (sel) => [...rows[1].querySelectorAll(sel)].some((el) => el.getBoundingClientRect().height > 0);
-      const bal = rows[1].querySelector('td .muted.small');
+      // owner 23/12/2026: one text row for each item, and what else is known of a line stands in the strip under the rows
+      const said = t.querySelector('tbody tr.in-strip') || rows[1];
+      const drawn = (sel) => [...said.querySelectorAll(sel)].some((el) => el.getBoundingClientRect().height > 0);
+      const bal = said.querySelector('td .muted.small');
       return {
         visible: rows.filter((row) => { const r = row.getBoundingClientRect();
           return r.top >= top && r.bottom <= Math.min(rect.bottom, innerHeight); }).length,
@@ -268,13 +270,11 @@ class TestTheFiguresCostTheCashierNoRow(APICase):
                     self.assertTrue(got["hintDrawn"], f"the figures are hidden and nothing says so at {size}: {got}")
                     self.assertNotIn("·  ·", got["balance"], f"a dangling separator at {size}: {got}")
                     self.assertFalse(got["balance"].rstrip().endswith("·"), f"a dangling separator at {size}: {got}")
-        # the cashier's real screen keeps the figures; the two sizes the review measured now show what they showed
-        # before 858 (3 rows), with the figures hidden and the line saying so
-        self.assertTrue(out["1366x768"]["costDrawn"], out["1366x768"])
-        for size in ("1200x768", "1024x768"):
-            self.assertFalse(out[size]["costDrawn"], out[size])
-            self.assertGreaterEqual(out[size]["visible"], 3, out[size])
-            self.assertIn("مخفية", out[size]["balance"], out[size])
+        # the strip under the rows (owner 23/12/2026) has room for the figures at every width of the counter: at the two
+        # narrow sizes of the review they had been hidden, because each row paid for them (3 rows were seen there)
+        for size in ("1366x768", "1200x768", "1024x768"):
+            self.assertTrue(out[size]["costDrawn"], out[size])
+            self.assertGreaterEqual(out[size]["visible"], 7, out[size])
         self.assertFalse(out["1024x600"]["costDrawn"], out["1024x600"])      # the compact layout, as before
 
 

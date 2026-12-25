@@ -14,8 +14,10 @@ from ..core.expiry_rules import LAST_DAY
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
+from . import layers
 
 COST_Q = Decimal("0.000001")
+HALF_PIASTER = Decimal("0.005")          # EGP: less than this no screen can show
 
 # A hospital-owned lot is not the pharmacy's (migration 0039): a figure or move for the pharmacy's own shelf
 # leaves it out (review b7; independent review 03/12 item 4). SQL fragment; expects aliases sb + b as below.
@@ -25,6 +27,12 @@ PHARMACY_OWNED = " AND coalesce(b.owner,'pharmacy')='pharmacy'"
 def _now() -> str:
     from ..core.accounts import iso, utcnow
     return iso(utcnow())
+
+
+def no_cost(unit_cost: str | Decimal | None) -> bool:
+    """No cost on record for these units: nothing stored, or the 0.00 that the move from the old program writes for stock it accepted
+    without one (owner 05/12/2026). Whoever counts what has no cost asks this, so that every screen counts the same."""
+    return unit_cost is None or Decimal(unit_cost) <= 0
 
 
 def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str | None,
@@ -153,6 +161,18 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
                        details={"item_id": item_id, "available": current_batch,
                                 "requested": -qty_delta})
     item_qty_before = _item_qty(db, ctx.org_id, branch_id, item_id)
+    # the cost of the box that left (owner 23/12/2026, ADR-032): `kept` is None unless the owner opened the switch, and
+    # then nothing below differs from the moving average; the hospital's lots have their own cost and stay out of it
+    chosen = layers.setting(db, ctx.org_id)
+    per_lot, kept = layers.state_of(chosen), None
+    if per_lot != layers.OFF and not _hospital_lot(db, ctx.org_id, batch_id):
+        if per_lot == layers.ON and not chosen.get("begun"):
+            layers.begin(db, ctx.org_id, lambda branch, item, mean: _update_avg_cost(
+                db, ctx.org_id, branch, item, 0, 0, mean, exact=True))
+        kept = layers.prepare(db, ctx.org_id, branch_id, item_id, batch_id, qty=qty_delta, kind=movement_type,
+                              ref_type=ref_type, ref_id=ref_id, line=ref_line_id, cost=unit_cost)
+        if per_lot == layers.ON and movement_type in ("damage", "adjustment", "supplier_return") and ref_type != layers.PACK_FIX:
+            unit_cost = kept.unit_cost()           # callers pass the average; what each layer gave is in cost_takes
 
     mid = new_id()
     cost_str = str(unit_cost.quantize(COST_Q, ROUND_HALF_UP)) if unit_cost is not None else None
@@ -172,6 +192,14 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
     if _ever_used_column(db):
         db.execute("UPDATE items SET ever_used=1 WHERE id=? AND org_id=? AND ever_used=0", (item_id, ctx.org_id))
 
+    if kept:
+        kept.save(mid)
+        if per_lot == layers.ON:                   # the shelf's cost is what its boxes cost, each its own
+            mean = layers.mean(db, ctx.org_id, branch_id, item_id)
+            if mean is not None:
+                _update_avg_cost(db, ctx.org_id, branch_id, item_id, 0, 0, mean, exact=True)
+            if mean is not None or movement_type != "purchase_reversal":
+                return mid                         # a cancelled purchase and no cost left on the shelf: asked below, as with the average
     # Every addition of a known cost reweighs the shelf cost, and a customer return or a void is one of them
     # (owner 05/12/2026, 18:32: «المرتجع والإلغاء يعيدوا حساب تكلفة الرف بنفس طريقة المتوسط اللي بتتحسب بيها في
     # الشراء»). A unit that left the shelf at 10.00 comes back at 10.00, not at the average it never cost: four
@@ -187,17 +215,28 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
 def rescale_avg_cost(db: Database, org_id: str, item_id: str, old_pack: int, new_pack: int) -> None:
     """U3-1 pack-size correction: the average cost per base unit × old / new in every branch, so a box keeps its
     cost. Inside the caller's transaction."""
+    per_lot = layers.on(db, org_id)
     for r in db.all("SELECT branch_id FROM item_costs WHERE org_id=? AND item_id=?", (org_id, item_id)):
+        mean = layers.mean(db, org_id, r["branch_id"], item_id) if per_lot else None
+        if mean is not None:                       # its layers are in the new units already, and the average is theirs
+            _update_avg_cost(db, org_id, r["branch_id"], item_id, 0, 0, mean, exact=True)
+            continue
         _update_avg_cost(db, org_id, r["branch_id"], item_id, 0, 0, Decimal(0), scale=(old_pack, new_pack))
 
 
 def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
-                     qty_before: int, delta: int, unit_cost: Decimal, scale: tuple[int, int] | None = None) -> None:
+                     qty_before: int, delta: int, unit_cost: Decimal, scale: tuple[int, int] | None = None,
+                     exact: bool = False) -> None:
+    """exact: `unit_cost` is the new average itself (the mean of the shelf's own layers, ADR-032)."""
     r = db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                (org_id, branch_id, item_id))
     old = Decimal(r["avg_cost"]) if r else None
     qty_after = qty_before + delta
-    if scale is not None:
+    if exact:
+        new = unit_cost
+        if old is not None and old == new.quantize(COST_Q, ROUND_HALF_UP):
+            return                                       # most sales leave the mean where it was: nothing to write
+    elif scale is not None:
         if old is None:
             return
         new = old * scale[0] / scale[1]
@@ -209,16 +248,43 @@ def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
     else:  # reversal of a purchase: take the reversed layer out of the average
         if old is None:
             return
-        if qty_after <= 0:
+        came, here = _came_at(db, org_id, branch_id, item_id)
+        if not any(came):                # it had no cost before this purchase: none on record, or the 0.00 of the old program
+            if not came:
+                db.execute("DELETE FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?", (org_id, branch_id, item_id))
+                return
+            new = Decimal(0)
+        elif qty_after <= 0:
             new = old
         else:
-            new = (old * qty_before - unit_cost * (-delta)) / qty_after
-            if new <= 0:
+            left = old * qty_before - unit_cost * (-delta)
+            new = left / qty_after
+            if here and not any(here) and left < HALF_PIASTER:      # only boxes that came for nothing stay, and nothing is left to charge
+                new = Decimal(0)
+            elif new <= 0:
                 new = old
     db.execute("INSERT INTO item_costs (org_id, branch_id, item_id, avg_cost, updated_at)"
                " VALUES (?,?,?,?,?) ON CONFLICT(org_id, branch_id, item_id)"
                " DO UPDATE SET avg_cost=excluded.avg_cost, updated_at=excluded.updated_at",
                (org_id, branch_id, item_id, str(new.quantize(COST_Q, ROUND_HALF_UP)), _now()))
+
+
+def _came_at(db: Database, org_id: str, branch_id: str, item_id: str) -> tuple[set[Decimal], set[Decimal]]:
+    """The costs (EGP a unit) that the pharmacy's units of an item came in at: what was bought and stands, opening stock, an old program's
+    invoice given back. A cancelled purchase is not among them, nor what a customer gives back of a sale of ours: it brings back the average it
+    was charged. And the costs of the lots still on the shelf, by the same arrivals and by what was found there at a cost."""
+    rows = db.all(
+        "SELECT DISTINCT m.unit_cost, m.movement_type='adjustment' found, coalesce(sb.qty,0)>0 here FROM stock_movements m"
+        " LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
+        " LEFT JOIN stock_balances sb ON sb.org_id=m.org_id AND sb.branch_id=m.branch_id AND sb.item_id=m.item_id"
+        " AND sb.batch_key=coalesce(m.batch_id,'')"
+        # +: by the item's arrivals (ix_moves_item_type) and not by years of its sales; below, by the invoice's own movements (ix_moves_ref)
+        " WHERE m.org_id=? AND +m.branch_id=? AND m.item_id=? AND m.unit_cost IS NOT NULL AND m.qty_delta>0" + PHARMACY_OWNED +
+        " AND m.movement_type IN ('purchase','opening','transfer_in','sale_return','adjustment')"
+        " AND (m.movement_type<>'sale_return' OR m.ref_type='estock_sale_return') AND coalesce(m.ref_type,'')<>'pack_fix'"
+        " AND NOT EXISTS (SELECT 1 FROM stock_movements r WHERE r.ref_type=m.ref_type AND r.ref_id=m.ref_id AND r.ref_line_id=m.ref_line_id"
+        " AND +r.movement_type='purchase_reversal' AND +r.org_id=m.org_id)", (org_id, branch_id, item_id))
+    return {Decimal(r["unit_cost"]) for r in rows if not r["found"]}, {Decimal(r["unit_cost"]) for r in rows if r["here"]}
 
 
 def stock_for_item(db: Database, ctx: Context, item_id: str, branch_id: str | None = None,

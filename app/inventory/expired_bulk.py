@@ -25,9 +25,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit, notify
 from ..core.errors import Conflict, Forbidden, ValidationFailed
 from ..core.expiry_rules import LAST_DAY
+from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
-from . import adjust
+from . import adjust, layers
+from .service import no_cost
 
 KEY = "expired_bulk_zero"
 PERMISSION = "inventory.expired_bulk_zero"
@@ -84,16 +86,21 @@ def _expired_rows(db: Database, ctx: Context, today, batch_ids: list[str] | None
     return [dict(r) for r in db.all(sql + exp._ORDER["expired"], params)]
 
 
-def _lot_cost(costs: dict, item_id: str, qty: int) -> int | None:
-    """The value of `qty` units at the item's average cost, in whole piasters, half up: exactly what
-    `adjust.take` returns for the same removal, so the preview and the posted adjustment always agree."""
-    c = costs.get(item_id)
-    if c is None:
-        return None
-    return int((c * qty * 100).to_integral_value(ROUND_HALF_UP))
+def _lot_cost(costs, item_id: str, batch_id: str, qty: int) -> int | None:
+    """The value of the lot's `qty` units, in whole piasters, half up: exactly what `adjust.take` returns for the same
+    removal, so the preview and the posted adjustment always agree. At the item's average cost, or at the lot's own
+    layers once the cost is each box's own (ADR-032). None: no cost on record."""
+    if isinstance(costs, layers.Shelf):
+        worth = costs.worth(item_id, batch_id, qty)
+    else:
+        c = costs.get(item_id)
+        worth = c * qty if c is not None else None
+    return None if no_cost(worth) else int((worth * 100).to_integral_value(ROUND_HALF_UP))
 
 
-def _costs(db: Database, ctx: Context) -> dict:
+def _costs(db: Database, ctx: Context):
+    if layers.on(db, ctx.org_id):
+        return layers.Shelf(db, ctx.org_id, ctx.branch_id)
     return {r["item_id"]: Decimal(r["avg_cost"]) for r in db.all(
         "SELECT item_id, avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND avg_cost IS NOT NULL",
         (ctx.org_id, ctx.branch_id))}
@@ -107,16 +114,25 @@ def candidates(db: Database, ctx: Context) -> dict:
     today = _today()
     with_cost = ctx.can("costs.read")
     costs = _costs(db, ctx) if with_cost else {}
-    lots = []
+    lots, kept = [], _kept(db, ctx)
     for r in _expired_rows(db, ctx, today):
+        if r["batch_id"] in kept:
+            continue
         lot = {"batch_id": r["batch_id"], "item_id": r["item_id"], "name_en": r["name_en"], "name_ar": r["name_ar"],
                "pack_size": r["pack_size"], "base_unit_name": r["base_unit_name"], "batch_no": r["batch_no"],
                "expiry_date": r["expiry_date"], "qty": r["qty"]}
         if with_cost:
-            lot["value_cost"] = _lot_cost(costs, r["item_id"], r["qty"])
+            lot["value_cost"] = _lot_cost(costs, r["item_id"], r["batch_id"], r["qty"])
         lots.append(lot)
     return {"enabled": enabled(db, ctx.org_id), "today": today.isoformat(), "with_cost": with_cost,
-            "lots": lots, "max_lots": MAX_LOTS}
+            "lots": lots, "max_lots": MAX_LOTS, "kept": len(kept)}
+
+
+def _kept(db: Database, ctx: Context) -> dict:
+    """The lots put apart for their supplier and not taken yet (request 112): zeroed here, the register would hold boxes that the
+    stock says are gone, and the return could not be made."""
+    from ..procurement import expired_returns
+    return expired_returns.held(db, ctx)
 
 
 # ------------------------------------------------------------------ checking a selection
@@ -157,9 +173,11 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
     """Each chosen lot must be on the expired list now, with exactly the balance the screen showed."""
     today = _today()
     found = {r["batch_id"]: r for r in _expired_rows(db, ctx, today, [b for b, _ in lines])}
-    out = []
+    out, kept = [], _kept(db, ctx)
     for bid, qty in lines:
         r = found.get(bid)
+        if r and bid in kept:
+            raise Conflict(msg("returns.lot_kept_for_supplier", name=r["name_en"] or r["name_ar"], lot=r["batch_no"] or "بدون رقم"), code="lot_kept_for_supplier")
         if r is None:
             why = db.one(f"SELECT {LAST_DAY} last_day, coalesce(b.owner,'pharmacy') o, coalesce(i.name_en, i.name_ar) name,"
                          " b.batch_no, i.hidden FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id"
@@ -185,7 +203,7 @@ def _check(db: Database, ctx: Context, lines: list[tuple[str, int]]) -> list[dic
 def _summary(rows: list[dict], costs: dict, with_cost: bool) -> dict:
     s = {"lots": len(rows), "items": len({r["item_id"] for r in rows}), "units": sum(r["qty"] for r in rows)}
     if with_cost:
-        values = [_lot_cost(costs, r["item_id"], r["qty"]) for r in rows]
+        values = [_lot_cost(costs, r["item_id"], r["batch_id"], r["qty"]) for r in rows]
         s["value_cost"] = sum(v for v in values if v is not None)
         s["no_cost_lots"] = sum(1 for v in values if v is None)
     return s
@@ -215,9 +233,9 @@ def execute(db: Database, ctx: Context, lines, reason, value_cost=None) -> dict:
     run = new_id()
     with db.transaction():
         # checked again under the write lock: a sale between the preview and here refuses, never posts a guess
-        rows = _check(db, ctx, parsed)
+        rows, costs = _check(db, ctx, parsed), _costs(db, ctx)
         if value_cost is not None:
-            now = _summary(rows, _costs(db, ctx), True)["value_cost"]
+            now = _summary(rows, costs, True)["value_cost"]
             if now != value_cost:
                 raise Conflict(f"القيمة بالتكلفة تغيّرت من وقت المعاينة (كانت {value_cost / 100:,.2f} ج وأصبحت"
                                f" {now / 100:,.2f} ج). اعرض المعاينة من جديد", code="value_changed")
@@ -225,7 +243,7 @@ def execute(db: Database, ctx: Context, lines, reason, value_cost=None) -> dict:
         for r in rows:
             value = adjust.take(db, ctx, r["item_id"], r["qty"], batch_id=r["batch_id"], reason="expired",
                                 note=reason, ref_type="manual_adjust", ref_id=run, pharmacy_only=True)
-            known = adjust.avg_cost(db, ctx.org_id, ctx.branch_id, r["item_id"]) is not None
+            known = _lot_cost(costs, r["item_id"], r["batch_id"], r["qty"]) is not None        # as the preview said it
             if known:
                 total += value
             else:

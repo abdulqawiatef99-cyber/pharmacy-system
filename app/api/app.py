@@ -214,7 +214,7 @@ CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script
        " form-action 'self'")
 # Printable pages may be framed by the app itself: the cashier prints them from a hidden frame,
 # which no pop-up blocker stops. Everything else stays unframeable.
-PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/labels")
+PRINT_PAGES = ("/receipt/", "/return-receipt/", "/shift-report/", "/shift-slip/", "/supplier-return/", "/expired-request/", "/expired-register", "/early-request", "/labels")
 CSP_PRINT = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
@@ -296,35 +296,46 @@ class MobileHttpsRedirect:
 
     Runs after the Host check, so the name it redirects to is one the program already answers, and before every
     route, so no screen, cookie or password is ever served in plain to the shop network. The device itself
-    (loopback) is never touched: its port stays exactly as it is."""
+    (loopback) is never touched: its port stays exactly as it is.
 
-    def __init__(self, app, mobile):
-        self.app, self.mobile = app, mobile
+    One small page is served to the shop network in plain, on purpose: `/phone`, what the square code on the PC's
+    screen opens. A phone that has not got the pharmacy's certificate yet can open nothing else, and there is no
+    sign-in, no cookie and nothing of the pharmacy on it (app/core/phone_link.py)."""
+
+    def __init__(self, app, mobile, link=None):
+        self.app, self.mobile, self.link = app, mobile, link
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and getattr(self.mobile, "active", False) and scope.get("scheme") != "https":
-            server = scope.get("server") or (None, None)
-            if address_kind(server[0] if server else None) == "lan":
-                name = ""
-                for k, v in scope.get("headers") or ():
-                    if k == b"host":
-                        name = v.decode("latin-1")
-                        break
-                parsed = split_host(name)
-                if parsed:
-                    target = f"https://{url_host(parsed[0])}:{self.mobile.port}{scope.get('path') or '/'}"
-                    query = scope.get("query_string") or b""
-                    if query:
-                        target += "?" + query.decode("latin-1")
-                    code = 301 if scope.get("method") in ("GET", "HEAD") else 308
-                    body = f'<a href="{target}">{target}</a>'.encode("utf-8")
-                    await send({"type": "http.response.start", "status": code,
-                                "headers": [(b"location", target.encode("latin-1")),
-                                            (b"content-type", b"text/html; charset=utf-8"),
-                                            (b"content-length", str(len(body)).encode()),
-                                            (b"cache-control", b"no-store")]})
-                    await send({"type": "http.response.body", "body": body})
-                    return
+        server = scope.get("server") or (None, None)
+        lan = scope.get("type") == "http" and address_kind(server[0] if server else None) == "lan"
+        if lan and self.link is not None:
+            client = (scope.get("client") or ("",))[0]
+            if client and client != server[0]:          # another device, not a window of this PC on its own address
+                agent = next((v.decode("latin-1") for k, v in scope.get("headers") or () if k == b"user-agent"), "")
+                self.link.note(client, agent)
+        path = scope.get("path") or ""
+        if lan and getattr(self.mobile, "active", False) and scope.get("scheme") != "https" \
+                and path != "/phone" and not path.startswith("/phone/"):
+            name = ""
+            for k, v in scope.get("headers") or ():
+                if k == b"host":
+                    name = v.decode("latin-1")
+                    break
+            parsed = split_host(name)
+            if parsed:
+                target = f"https://{url_host(parsed[0])}:{self.mobile.port}{scope.get('path') or '/'}"
+                query = scope.get("query_string") or b""
+                if query:
+                    target += "?" + query.decode("latin-1")
+                code = 301 if scope.get("method") in ("GET", "HEAD") else 308
+                body = f'<a href="{target}">{target}</a>'.encode("utf-8")
+                await send({"type": "http.response.start", "status": code,
+                            "headers": [(b"location", target.encode("latin-1")),
+                                        (b"content-type", b"text/html; charset=utf-8"),
+                                        (b"content-length", str(len(body)).encode()),
+                                        (b"cache-control", b"no-store")]})
+                await send({"type": "http.response.body", "body": body})
+                return
         await self.app(scope, receive, send)
 
 
@@ -559,8 +570,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         _backup.finish_interrupted_restore(Path(s.db_path))   # a restore cut by a power loss: one whole set
         db = Database(s.db_path)
         db.migrate()
+    from ..core import phone_link
+    phone = phone_link.PhoneLink()                # the square code that opens the program on a phone
     accounts.sync_system_roles(db)
-    from ..catalog.normalize import normalize_text
     from ..catalog.search import backfill_search_keys, search as item_search
     backfill_search_keys(db)
     from ..dataimport import estock_party_fix      # update 1: customers / suppliers the move hid, once
@@ -570,6 +582,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     from ..catalog import card as item_card
     item_card.ensure_default_categories(db)
     from ..sales import channels as pay_channels
+    from ..sales.named import Typed
     pay_channels.ensure_defaults(db)
     from ..finance import expenses as fin
     fin.ensure_defaults(db)
@@ -836,15 +849,22 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return None
         return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
 
+    def _shown(req: Request, ctx) -> tuple[str, int] | None:
+        """The sale or the purchase this write is about, and its version now. Read before the words of the box: the approval holds
+        for that one, and an invoice changed since is asked about again (`Context.still_as_shown`)."""
+        table = next((t for start, t in (("/api/sales/", "sales"), ("/api/purchases/", "purchase_invoices"))
+                      if req.url.path.startswith(start)), None)
+        ref = req.path_params.get("id")
+        r = db.one(f"SELECT version FROM {table} WHERE id=? AND org_id=?", (ref, ctx.org_id)) if table and ref else None
+        return (ref, r["version"]) if r else None
+
     async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
         """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
         summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
-        payload = None
-        if not reads and req.headers.get("content-type", "").partition(";")[0].lower() == "application/json":
-            try:
-                payload = json.loads(await _read_body(req))
-            except (ValueError, UnicodeError):
-                pass
+        try:
+            payload = None if reads else await body(req)          # read as the action itself reads it, whatever it is called
+        except DomainError:                                       # a file, or no request at all
+            payload = None
         if isinstance(payload, dict):
             for field in ("amount", "public_price", "qty", "version"):
                 if type(payload.get(field)) is int:
@@ -1042,7 +1062,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                         if before is not None:
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
-                            approvals.challenge, ctx, req.state.session_token, action, permission, intent)
+                            approvals.challenge, ctx, req.state.session_token, action, permission, intent,
+                            await run_in_threadpool(_shown, req, ctx))
                         details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message
@@ -1762,6 +1783,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(people.set_prefs(db, ctx, await body(req)))
 
     @handler
+    async def item_fix(req):
+        """One ready correction of «فحص بيانات الأصناف», taken as the screen showed it; or taken back."""
+        from ..catalog import item_fixes
+        ctx = await run_in_threadpool(ctx_of, req)
+        if fix := req.path_params.get("fix"):
+            return J(await run_in_threadpool(item_fixes.undo, db, ctx, fix))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if "left" in b:
+            return J(await run_in_threadpool(item_fixes.leave, db, ctx, req.path_params["id"], b.get("key"), b.get("text"), b["left"]))
+        return J(await run_in_threadpool(item_fixes.accept, db, ctx, req.path_params["id"], b.get("key"), b.get("changes"), b.get("stock_price")))
+
+    @handler
+    async def item_names_spaced(req):
+        """The spaces of the names, all together: {count} as the screen showed, or {undo: the press's number}."""
+        from ..catalog import item_fixes
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if b.get("undo"):
+            return J(await run_in_threadpool(item_fixes.undo_spaces, db, ctx, b["undo"]))
+        return J(await run_in_threadpool(item_fixes.tidy_spaces, db, ctx, b.get("count")))
+
+    @handler
     async def item_health_api(req):
         from ..reports.item_health import item_health
         return J(await off_loop(item_health, db, ctx_of(req), key=req.query_params.get("key") or None,
@@ -1840,6 +1887,19 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def sections_suggest(req):
         from ..catalog import suggest_sections
         return J(await run_in_threadpool(suggest_sections.suggest, db, ctx_of(req)))
+
+    @handler
+    async def sections_apply(req):
+        """Every item the program is sure of, filed together: only what the screen showed (section id: count)."""
+        from ..catalog import suggest_sections
+        b = _shaped(await body(req), texts=("off",))
+        return J(await run_in_threadpool(suggest_sections.apply_sure, db, ctx_of(req), b.get("shown"), b.get("off") or []))
+
+    @handler
+    async def sections_undo(req):
+        from ..catalog import suggest_sections
+        b = _shaped(await body(req))
+        return J(await run_in_threadpool(suggest_sections.undo, db, ctx_of(req), b.get("run")))
 
     @handler
     async def sections_by_form(req):
@@ -2004,6 +2064,71 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J({"enabled": eb.enabled(db, ctx.org_id)})
 
     @handler
+    async def expired_returns_api(req):
+        """Decision 715 of 2026: the expired go back to the supplier. The whole screen (GET), what is put apart (POST), the switch (PUT)."""
+        from ..procurement import expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        if req.method == "GET":
+            return J({"early": await off_loop(er.early, db, ctx)} if req.query_params.get("early") == "1" else await off_loop(er.board, db, ctx))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        if req.method == "PUT":
+            return J(await run_in_threadpool(er.set_enabled, db, ctx, b.get("enabled")))
+        return J(await run_in_threadpool(er.set_aside, db, ctx, b.get("lines")))
+
+    @handler
+    async def expired_returns_undo(req):
+        from ..procurement import expired_returns as er
+        return J(await run_in_threadpool(er.undo, db, await run_in_threadpool(ctx_of, req), req.path_params["id"]))
+
+    @handler
+    async def expired_request_api(req):
+        """One request to one supplier: made, cancelled, or closed by his receipt."""
+        from ..procurement import expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        rid, action = req.path_params.get("id"), req.path_params.get("action")
+        if not rid:
+            return J(await run_in_threadpool(er.ask, db, ctx, b.get("supplier_id"), b.get("rows"), b.get("requested_on")))
+        if action == "cancel":
+            return J(await run_in_threadpool(er.cancel, db, ctx, rid))
+        if action == "received":
+            return J(await run_in_threadpool(er.received, db, ctx, rid, b.get("received_on"), b.get("receipt_no"), b.get("lines")))
+        raise NotFound(msg("backup.bad_action"))
+
+    @handler
+    async def expired_request_page(req):
+        """A4: the request to the supplier, and the notice to the Authority's branch on a sheet of its own; or the letter to a supplier
+        whose days have passed (?late=1)."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = ctx_of(req)
+        org, q = expired_papers.pharmacy(db, ctx.org_id), er.paper(db, ctx, req.path_params["id"])
+        late = req.query_params.get("late") == "1" and q["days_left"] < 0 and not q["closed"]
+        page = expired_papers.reminder_page(org, q, local_today().isoformat()) if late else expired_papers.request_page(org, q)
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def early_request_page(req):
+        """A4: what will not sell before its date, asked of the supplier it came from while it is still good."""
+        from ..core.clock import local_today
+        from ..procurement import expired_papers, expired_returns as er
+        ctx = await run_in_threadpool(ctx_of, req)
+        rows = await off_loop(er.early_of, db, ctx, req.query_params.get("supplier", ""))
+        page = expired_papers.early_page(expired_papers.pharmacy(db, ctx.org_id), rows[0]["supplier"], rows, local_today().isoformat())
+        return Response(page, media_type="text/html; charset=utf-8")
+
+    @handler
+    async def expired_register_page(req):
+        from ..procurement import expired_papers, expired_returns as er
+        ctx, qp = ctx_of(req), req.query_params
+        a, b = qp.get("from", ""), qp.get("to", "")
+        return Response(expired_papers.register_page(expired_papers.pharmacy(db, ctx.org_id), er.register(db, ctx, a, b), a, b), media_type="text/html; charset=utf-8")
+
+    @handler
     async def batch_expiry_correct(req):
         """Review 14/12/2026 F7: correct a wrong expiry date on an existing lot (reason, audit row, notice)."""
         from ..inventory import adjust
@@ -2124,6 +2249,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def categories_assign(req):
         ctx = ctx_of(req)
         b = _shaped(await body(req), texts=("item_ids",))
+        if b.get("sitting") is True:           # a press in the list of the doubtful: taken back with the sitting
+            from ..catalog import suggest_sections
+            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None, b.get("hand") is True)})
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -2150,13 +2278,14 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         source = b.get("source")
         if source is not None and not isinstance(source, str):
             raise ValidationFailed(msg("api.body_invalid"), code="wrong_shape", details={"field": "source"})
+        second = {k: b[k] for k in ("second_of", "second_why") if b.get(k)}        # his answer when the same sum was paid within a day
         disc = b.get("discount")
         disc_bp = b.get("discount_bp")
         if source in (None, "") and disc in (None, "", 0) and disc_bp in (None, ""):
             # an older screen: the drawer, or (owner only) outside the program's accounts
             if method not in ("drawer", ""):
                 money.check_source(db, ctx, money.OUTSIDE)
-            return J(sup.pay(db, ctx, sid, _int(b.get("amount"), "amount"), method, b.get("note"), b.get("ref")))
+            return J(sup.pay(db, ctx, sid, _int(b.get("amount"), "amount"), method, b.get("note"), b.get("ref"), **second))
         if disc_bp not in (None, ""):
             paid, discount = reconcile.split_payment(settle=_int(b.get("settle"), "settle"),
                                                      percent_bp=_int(disc_bp, "discount_bp"))
@@ -2164,7 +2293,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             paid, discount = reconcile.split_payment(paid=_int(b.get("amount"), "amount"),
                                                      discount=_int(disc or 0, "discount"))
         with db.transaction():
-            lid = sup.pay_from(db, ctx, sid, paid, source, method=method, note=b.get("note"), ref=b.get("ref"))
+            lid = sup.pay_from(db, ctx, sid, paid, source, method=method, note=b.get("note"), ref=b.get("ref"), **second)
             if discount:
                 reconcile.supplier_discount(db, ctx, sid, discount, payment_id=lid, note=b.get("discount_note"))
         out = sup.account(db, ctx, sid) if ctx.can("suppliers.read") else {"id": sid}
@@ -2538,6 +2667,23 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         qp = req.query_params
         return J(await off_loop(fin.profit, db, ctx_of(req), qp.get("from", ""), qp.get("to", "")))
 
+    @handler
+    async def cost_per_lot_report(req):
+        """«التكلفة: كل علبة بخصمها» (ADR-032): both ways of costing side by side; reads only."""
+        from ..reports import cost_per_lot
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await off_loop(cost_per_lot.report, db, ctx))
+
+    @handler
+    async def cost_per_lot_switch(req):
+        """The owner's switch: {enabled: true | false}. It takes effect on the first day of a month."""
+        from ..inventory import layers
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(layers.choose, db, ctx, b.get("enabled")))
+
     def backup_health() -> dict:
         """The last good automatic backup and whether it is late: red when the last run failed, or the last good
         one (a run that found no changes counts) is older than two intervals. `green` is the home card's own
@@ -2743,8 +2889,70 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                   "plain_port": getattr(mobile, "plain_port", None) or (None if on else port),
                   "https_error": getattr(mobile, "error", None) if cur["https"] else None,
                   "https_skipped": list(getattr(mobile, "skipped", ()) or ()),
+                  # the square codes: one for each address the PC has now, while the shop network is open
+                  "codes": _phone_codes(mobile) if cur["lan"] and mobile is not None and not cur.get("restarting") else [],
+                  "phones": phone.phones(), "can_ask_windows": phone_link.can_ask_windows() and own_pc(req),
                   "root_ca_url": ("/api/system/tls/root-ca"
                                   if mobile is not None and mobile.material is not None else None)})
+
+    def _phone_codes(mobile) -> list[dict]:
+        from ..core import qr
+        port = getattr(mobile, "plain_port", None) or 8000
+        out = []
+        for ip in _lan_addresses()[:3]:
+            url = f"http://{ip}:{port}/phone?k={phone.ticket()}"
+            out.append({"ip": ip, "url": url, "rows": qr.rows(url)})
+        return out
+
+    @handler
+    async def network_ask_windows(req):
+        """Windows' own question, on this PC's screen: may the phones of this network reach the program?"""
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if not own_pc(req):
+            raise Forbidden(msg("net.windows_this_pc_only"), code="local_only")
+        mobile = getattr(app.state, "mobile_https", None)
+        if mobile is None:
+            raise Conflict(msg("net.turn_on_first"), code="network_off")
+        ports = (getattr(mobile, "plain_port", None) or 8000, mobile.port)
+        said_yes = await run_in_threadpool(phone_link.ask_windows, ports)
+        if said_yes:
+            with db.transaction():
+                audit.record(db, ctx, "system.network_windows", "system", None, after={"ports": list(ports)})
+        return J({"ok": said_yes})
+
+    async def phone_page(req):
+        """What the square code opens on the phone: no sign-in, no cookie, nothing of the pharmacy on it."""
+        import html as html_mod
+        mobile = getattr(app.state, "mobile_https", None)
+        host = url_host(req.url.hostname or "")
+        secure = mobile is not None and mobile.active
+        ways = [f"http://{host}:{getattr(mobile, 'plain_port', None) or req.url.port or 80}/"]
+        if secure:              # the PC's name first: it stays when the router gives the PC another number
+            ways = [f"https://{h}:{mobile.port}/" for h in dict.fromkeys((*([own_name] if own_name else []), host))]
+        ticket = req.query_params.get("k")
+        ca = f"/phone/ca.crt?k={ticket}" if secure and phone.valid(ticket) else ""
+        page = (WEB_DIR / "phone.html").read_text(encoding="utf-8")
+        for name, value in (("ways", " ".join(ways)), ("secure", "1" if secure else ""), ("ca", ca),
+                            ("kind", phone_link.kind_of(req.headers.get("user-agent", "")))):
+            page = page.replace("{{" + name + "}}", html_mod.escape(value, quote=True))
+        return HTMLResponse(page, headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:;"
+                                       " connect-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
+
+    async def phone_file(req):
+        name = req.path_params["name"]
+        if name in ("phone.css", "phone.js"):
+            return FileResponse(WEB_DIR / name, headers={"Cache-Control": "no-cache"})
+        mobile = getattr(app.state, "mobile_https", None)
+        cert = mobile.material.root_cert if mobile is not None and mobile.material is not None else None
+        if name != "ca.crt" or cert is None or not phone.valid(req.query_params.get("k")):
+            return Response("", status_code=404)
+        # an iPhone opens it as a profile to install; the others keep the file, and their settings install it
+        shown = "inline" if phone_link.kind_of(req.headers.get("user-agent", "")) == "iphone" else "attachment"
+        return FileResponse(Path(cert), media_type="application/x-x509-ca-cert",
+                            headers={"Cache-Control": "no-store", "Content-Disposition": f"{shown}; filename=pharmacy-root-ca.crt"})
 
     @handler
     async def tls_root_ca(req):
@@ -3237,31 +3445,40 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
         hidden_no_stock, gone = 0, None
+        if stock_first or query.get("meta") == "1":
+            typed = Typed(query.get("q", ""), res["hint"])
+            named = {r["id"]: 1 if query.get("scan") == "1" else typed.rank(r) for r in rows}      # a code off a barcode is that item, whatever its name
+            for r in rows:
+                r["guess"] = not named[r["id"]]            # Enter never takes it by itself
         if stock_first and rows and "stock_qty" in rows[0]:
             has = lambda r: bool(r.get("is_service")) or (r["stock_qty"] or 0) > 0      # noqa: E731
-            # What he typed begins a word of an item that has nothing left to sell, and of none that has: «cetirizine» with only
+            # What he typed names an item that has nothing left to sell, better than any that has: «cetirizine» with only
             # LEVOcetirizine on the shelf. That other medicine stood alone and first, and Enter sold it (23/12/2026). The item he
             # named is sent beside the answers, and the screen marks none of them for Enter.
-            typed = normalize_text(query.get("q", ""))
-            named = lambda r: f" {typed}" in " " + " ".join(normalize_text(r.get(k)) for k in ("name_en", "name_ar"))      # noqa: E731
-            if query.get("meta") == "1" and len(typed) >= 3 and not any(has(r) and named(r) for r in rows):
-                gone = next((r for r in rows if named(r) and (r["expired_qty"] or any(map(has, rows)))), None)
+            if query.get("meta") == "1" and len(typed.code) >= 3:
+                # alone too, where the finished ones are left out: its last price and «ناقص» without another press
+                most, some = max((named[r["id"]] for r in rows if has(r)), default=0), any(map(has, rows))
+                gone = max((r for r in rows if named[r["id"]] > most and (only_stock or r["expired_qty"] or some)),
+                           key=lambda r: named[r["id"]], default=None)
                 rows = [r for r in rows if r is not gone]
-            rows = sorted(rows, key=lambda r: not has(r))                          # stable: the search order inside
+            rows = sorted(rows, key=lambda r: (not has(r), -named[r["id"]]))       # stable: the search order inside
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
+        # named too, and left out only because the list ends: the screen says how many, or a kind of the medicine that is there is denied
+        more = sum(bool(named[r["id"]] and (r.get("is_service") or r.get("stock_qty"))) for r in rows[limit:]) if stock_first else 0
         rows = rows[:limit]
+        told = [*rows, gone] if gone else rows
         if query.get("sale"):
-            Sales(db).quote_items(ctx, query["sale"], rows)
+            Sales(db).quote_items(ctx, query["sale"], told)
         # owner 15/12/2026: an item that ran out shows its last known price and when it was last bought / sold
         if stock_first or query.get("sale"):          # the sale screen only: other lists never show it (review)
-            add_last_prices(db, ctx.org_id, rows, store)
+            add_last_prices(db, ctx.org_id, told, store)
         hint = res["hint"]
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone, "more": more})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
@@ -3878,7 +4095,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
                                          reason=reason[:300] if isinstance(reason, str) else reason,
-                                         confirm_big_difference=b.get("confirm_big_difference") is True))
+                                         confirm_big_difference=b.get("confirm_big_difference") is True,
+                                         ask_before_replace=b.get("ask_before_replace") is True))
 
     @handler
     async def counts_line_batch(req):
@@ -4319,7 +4537,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         sale = await run_in_threadpool(Sales(db).add_line, ctx, req.path_params["id"], str(b.get("item_id", "")),
                                        packs=_int(b.get("packs"), "packs"), units=_int(b.get("units"), "units"),
                                        discount_bp=_int(b.get("discount_bp"), "discount"),
-                                       client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None))
+                                       client_ref=(str(b["client_ref"])[:64] if b.get("client_ref") else None),
+                                       lot=b.get("lot") if isinstance(b.get("lot"), str) else None, box=b.get("box"))
         works_on(req, sale["id"])                    # after the answer: only an invoice this person may work on is remembered
         return J(sale)
 
@@ -4352,7 +4571,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = await body(req)
         return J(await run_in_threadpool(Sales(db).update_line, ctx, req.path_params["id"], req.path_params["line_id"],
                                          qty_base=b.get("qty_base"), discount_bp=b.get("discount_bp"),
-                                         discount_amount=b.get("discount_amount")))
+                                         discount_amount=b.get("discount_amount"),
+                                         lot=b["lot"] if "lot" in b else False, rest=b.get("rest") is True,
+                                         price=b["price"] if "price" in b else False, price_note=b.get("price_note")))
+
+    @handler
+    async def sales_line_lots(req):
+        """The lots one line of an open invoice may be sold from (owner 23/12/2026)."""
+        ctx = await run_in_threadpool(ctx_of, req)
+        return J(await run_in_threadpool(Sales(db).lots, ctx, req.path_params["id"], req.path_params["line_id"]))
 
     @handler
     async def sales_invoice_discount(req):
@@ -5776,6 +6003,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/system/whats-new", whats_new_card, methods=["GET", "POST"]),
         Route("/api/system/data-home", data_home_confirm, methods=["POST"]),
         Route("/api/system/network", system_network, methods=["GET", "PUT"]),
+        Route("/api/system/network/windows", network_ask_windows, methods=["POST"]),
+        Route("/phone", phone_page),
+        Route("/phone/{name}", phone_file),
         Route("/api/system/storage", system_storage),
         Route("/api/system/keyboard-layout", keyboard_layout, methods=["POST"]),
         Route("/api/system/open-window", open_app_window, methods=["POST"]),
@@ -5816,6 +6046,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/expenses", expenses_add, methods=["POST"]),
         Route("/api/expenses/{id}/decide", expenses_decide, methods=["POST"]),
         Route("/api/reports/profit", profit_report),
+        Route("/api/reports/cost-per-lot", cost_per_lot_report),
+        Route("/api/settings/cost-per-lot", cost_per_lot_switch, methods=["PUT"]),
         Route("/api/reports/sales", reports_sales),
         Route("/api/reports/stock", reports_stock),
         Route("/api/reports/expiry", reports_expiry),
@@ -5842,6 +6074,9 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/item-fixes/spaces", item_names_spaced, methods=["POST"]),
+        Route("/api/item-fixes/{fix}/undo", item_fix, methods=["POST"]),
+        Route("/api/items/{id}/fix", item_fix, methods=["POST"]),
         Route("/api/reports/distribution", distribution_report),
         Route("/api/reports/distribution.xlsx", distribution_xlsx),
         Route("/api/items/{id}/branch-stock", item_branch_stock),
@@ -5864,6 +6099,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/supplier-returns/{id}", supplier_returns_api),
         Route("/supplier-return/{id}", supplier_return_page),
         Route("/api/categories/suggest", sections_suggest),
+        Route("/api/categories/suggest/apply", sections_apply, methods=["POST"]),
+        Route("/api/categories/suggest/undo", sections_undo, methods=["POST"]),
         Route("/api/categories/by-form", sections_by_form, methods=["POST"]),
         Route("/api/categories/shelf-guide", shelf_guide_view),
         Route("/api/contracts", contracts_api, methods=["GET", "POST"]),
@@ -5982,6 +6219,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/sales/{id}/delivery", sales_delivery, methods=["POST"]),
         Route("/api/sales/{id}/delivery/to-credit", sales_delivery_to_credit, methods=["POST"]),
         Route("/api/sales/{id}/lines/{line_id}", sales_update_line, methods=["PATCH"]),
+        Route("/api/sales/{id}/lines/{line_id}/lots", sales_line_lots),
         Route("/api/sales/{id}/invoice-discount", sales_invoice_discount, methods=["PUT"]),
         Route("/api/sales/{id}", sales_get),
         Route("/api/sales/{id}/lines", sales_add_line, methods=["POST"]),
@@ -6054,6 +6292,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/settings/hikma-claim", hikma_settings_api, methods=["GET", "PUT"]),
         Route("/api/settings/hikma-claim/counter-line", hikma_counter_line_api, methods=["GET", "PUT"]),
         Route("/api/settings/hospital-store", hospital_store_settings_api, methods=["GET", "PUT"]),
+        Route("/api/expired-returns", expired_returns_api, methods=["GET", "POST", "PUT"]),
+        Route("/api/expired-returns/{id}/undo", expired_returns_undo, methods=["POST"]),
+        Route("/api/expired-requests", expired_request_api, methods=["POST"]),
+        Route("/api/expired-requests/{id}/{action}", expired_request_api, methods=["POST"]),
+        Route("/expired-request/{id}", expired_request_page),
+        Route("/expired-register", expired_register_page),
+        Route("/early-request", early_request_page),
         Route("/api/settings/expired-bulk-zero", expired_bulk_settings_api, methods=["GET", "PUT"]),
         Route("/api/stock/expired-bulk-zero", expired_bulk_api, methods=["GET", "POST"]),
         Route("/api/stock/expired-bulk-zero/preview", expired_bulk_preview_api, methods=["POST"]),
@@ -6130,9 +6375,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     from .hostcheck import HostAllowlist
     from ..core.smart_update import InFlight
-    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts)]
+    own_name = phone_link.local_name()            # the PC's own name on the shop network, where Windows answers for it
+    stack = [Middleware(HostAllowlist, extra_hosts=s.allowed_hosts, lan_hosts=(own_name,) if own_name else ())]
     if mobile_https is not None:
-        stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https))
+        stack.append(Middleware(MobileHttpsRedirect, mobile=mobile_https, link=phone))
     stack += [Middleware(SecurityHeaders), Middleware(InFlight)]
     app = Starlette(routes=routes, middleware=stack, lifespan=lifespan)
     app.state.mobile_https = mobile_https
