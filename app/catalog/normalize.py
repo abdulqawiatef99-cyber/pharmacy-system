@@ -324,8 +324,9 @@ def dedupe_key(name: str, strength: str | None, form: str | None, pack_size: int
     s = strength_norm(strength) if strength else p.strength
     f = form or p.form
     # exact form, not FORM_GROUP: cream vs gel vs ointment of one brand are different items
+    # a number before «ج» may be grams on a card typed by hand («400ج», «800ج»): two such cards are asked about as near ones, never refused as one
     return "|".join([p.core, s or "", f or "", p.content or "",
-                     str(p.pack_count or ""), str(pack_size)]) + _maker(manufacturer)
+                     str(p.pack_count or "") + (f"@{p.price}" if p.price else ""), str(pack_size)]) + _maker(manufacturer)
 
 
 def _maker(m: str | None) -> str:
