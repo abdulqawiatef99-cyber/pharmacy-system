@@ -9031,7 +9031,10 @@ const EX_LEFT = "لم يُسجَّل المرتجع والاستبدال: ترك
 function exchangeLeft(id = exKept()) {
   if (!id) return;
   if (id === exKept()) { exKeep(null); if ($("#exNew [data-xdel]")) toast(EX_LEFT, "warn"); }
+  if (SALE?.id === id) return;                   // it was still being opened when he left, and the sale screen found it and stands on it: empty, and the next customer's now
   EX_HIDDEN.add(id);
+  if (POS.tabs) POS.tabs = POS.tabs.filter((t) => t.id !== id);       // the same, beside the one the screen stands on
+  $(`.tabs [data-tab="${CSS.escape(id)}"]`)?.remove();
   api(`/api/sales/${id}/discard`, { method: "POST", body: {}, quiet403: true }).catch(() => EX_HIDDEN.delete(id));      // refused: it was recorded, or closed, by then
 }
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
@@ -11440,8 +11443,8 @@ const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return fa
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
 // What stands in a search box when Enter comes, and what of it came last at a scanner's pace: the code alone when something stood before it (letters he had typed, a code that is on
 // no item). Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan (the scanner's own,
-// or a busy screen) left the end of the code by itself, and that can be another item's own code
-const scanOf = (all, last) => (/^\d{8,}$/.test(last) && all !== last && all.endsWith(last) && (/\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all))) ? last : all);
+// or a busy screen) left the end of the code by itself, and that can be another item's own code. The bars of the shop's own label hold twelve characters, letters among them
+const scanOf = (all, last) => (all !== last && all.endsWith(last) && (/^\d{8,}$/.test(last) ? /\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all)) : /^(?=.*\d)[\da-f]{12}$/i.test(last)) ? last : all);
 const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
 
 async function viewPos(afterCheckout = false, doneId = null) {
