@@ -3,7 +3,7 @@ strengths of a combined tablet joined by a dash («40-12.5 مجم»), the strips
 strength with its unit left out («كونكور 5 بلاس»). A second card is then made of an item that is there. Invented names and prices."""
 import unittest
 
-from app.catalog import matching, service as cat
+from app.catalog import alternatives, matching, service as cat
 from app.catalog.normalize import dedupe_key, normalize_text, parse_name
 from app.catalog.search import _READ_OTHERWISE, READING_KEY, backfill_search_keys, search
 from app.procurement import supplier_lists as sl
@@ -42,6 +42,14 @@ class TestCombinedStrengths(Names):
         self.assertEqual(self.match("زانفيرام 10-5 مجم 30 قرص").candidates[0].reasons, ["strength_order"])
         other = self.card("زانفيرام 10/5 مجم 30 قرص")
         self.assertEqual((self.match("زانفيرام 10-5 مجم 30 قرص").item_id, self.match("زانفيرام 5-10 مجم 30 قرص").item_id), (other, item))
+
+    def test_a_weaker_combined_tablet_is_no_equal_of_a_stronger_one(self):
+        """At the counter, «the same strength» beside an item that ran out: of «5-160» and «10-160» only the 160 was kept, and the one stood for the other."""
+        made = {name: self.card(name) for name in ("زانفورج 5-160 مجم 28 قرص", "زانكارد 10-160 مجم 28 قرص", "زانفال 5/160 مجم 28 قرص", "زانسارت 160 مجم 28 قرص")}
+        for item in made.values():
+            cat.update_item(self.db, self.ctx, item, {"active_ingredient": "Zanlodipine + Zansartan"})
+        found = alternatives.for_item(self.db, self.ctx, made["زانفورج 5-160 مجم 28 قرص"])
+        self.assertEqual(({x["id"] for x in found["similar"]}, {x["id"] for x in found["other_strength"]}), ({made["زانفال 5/160 مجم 28 قرص"]}, {made["زانكارد 10-160 مجم 28 قرص"], made["زانسارت 160 مجم 28 قرص"]}))
 
     def test_a_number_of_the_name_is_no_strength(self):
         for raw, strength in (("زان كيو10-100 مجم 30 كبسولة", "100mg"), ("زانفيت د3-1000 مجم 30 قرص", "1000mg"), ("زان اوميجا3-1000 مجم 30 كبسولة", "1000mg"), ("ZAN COQ10-100 MG 30 CAP", "100mg"),

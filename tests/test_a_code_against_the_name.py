@@ -165,6 +165,13 @@ class TestTheNumbers(Lines):
             self.assertEqual([(m.item_id, m.status) for m in (self.match(raw), self.match(raw, raw_barcode=code))], [(item, "auto")] * 2, raw)
             self.assertEqual(self.match(other, raw_barcode=code).status, "suggested", other)
 
+    def test_a_strength_that_is_no_number_breaks_nothing(self):
+        """The strength's box of a card is typed by hand: one card with «1.2.3 mg» in it may not stop the search of the whole pharmacy."""
+        for n, strength in enumerate(("1.2.3 mg", "5..10mg", "mg", "/5mg", "5/mg", "٥ مجم", "10%w/v", "0.5.mg", "5 mg/5 ml", ".mg", "1/2 tab", "5//10mg")):
+            item = cat.create_item(self.db, self.ctx, {"name_en": f"Zanwild{'abcdefghijkl'[n]} 20 tab", "strength": strength, "public_price": 100}, force=True)
+            self.assertEqual(self.match(f"ZANWILD{'ABCDEFGHIJKL'[n]} 20TAB").candidates[0].item_id, item, strength)
+        self.assertEqual([matching._amount(s) for s in ("1.2.3mg", "5/mg", "0.5mg", "2.5/1000mg", "250mg/5ml", None)], ["1.2.3mg", "5/mg", "500mcg", "2500/1000000mcg", "250000mcg/5ml", None])
+
 
 class TestAPointThatMayBeAHalf(Lines):
     def test_a_code_does_not_decide_it_either(self):
