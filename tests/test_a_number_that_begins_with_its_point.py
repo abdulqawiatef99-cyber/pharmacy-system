@@ -86,7 +86,8 @@ class TestWhatWasKeptBefore(Cards):
         self.assertEqual([[i["id"] for i in search(self.db, self.ctx, q)["items"]] for q in ("zanrol .25", "zanrol 0.25", "زانرول ٫٢٥")], [[self.quarter]] * 3)
         self.assertEqual(self.db.one("SELECT value v FROM org_settings WHERE key=?", (POINTS_READ,))["v"], "1")
         self.old("items", self.quarter, name_norm="again")
-        self.start()
+        with self.assertNoLogs("pharm.search"):
+            self.start()
         self.assertEqual(self.row(self.quarter)["name_norm"], "again")                         # once
 
     def test_a_strength_written_in_its_own_box(self):
