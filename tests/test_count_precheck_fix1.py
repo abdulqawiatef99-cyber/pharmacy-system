@@ -71,6 +71,7 @@ function countLargeMessage() { return ""; }
 let ANSWER = null;
 function prompt(msg) { out.prompts.push(msg); return ANSWER; }
 function confirm() { return true; }
+const pressedHere = () => () => true;           // he is still on the count when the answer comes
 function screen() {
   let PRE = null;
   /*CHECK*/
