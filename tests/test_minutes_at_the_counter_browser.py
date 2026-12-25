@@ -23,7 +23,7 @@ const { chromium } = require('playwright');
   const go = async (h, ready) => { await p.goto('about:blank'); await p.goto(base + '/' + h); await p.waitForSelector(ready); await p.waitForTimeout(250); };
   // the items: typed with the hands on the keys only, Enter before the answers are drawn, then back
   await go('#/items', '#itemsBody tr'); out.items = await at();
-  await p.keyboard.type('zanminute 20'); await p.keyboard.press('Enter'); await p.waitForFunction((i) => location.hash === '#/items/' + i, item); await p.waitForSelector('#app h1');
+  await p.keyboard.type('zanminute 20'); await p.keyboard.press('Enter'); await p.waitForFunction((i) => location.hash === '#/items/' + i, item); await p.waitForSelector('#app h1.ltr-name');      // the card's own title: the list he left has an h1 too
   await p.goBack(); await p.waitForFunction(() => document.querySelector('#q')?.value === 'zanminute 20' && document.querySelectorAll('#itemsBody tr').length === 1); out.back = await at();
   await p.keyboard.type('zanminute'); await p.waitForFunction(() => document.querySelectorAll('#itemsBody tr').length === 2); out.replaced = await p.evaluate(() => document.querySelector('#q').value);
   await go('#/pos', '#posQ'); await p.evaluate(() => { location.hash = '#/items'; }); await p.waitForSelector('#itemsBody tr'); await p.waitForTimeout(250); out.fresh = await p.evaluate(() => document.querySelector('#q').value);
