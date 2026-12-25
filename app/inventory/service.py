@@ -29,6 +29,12 @@ def _now() -> str:
     return iso(utcnow())
 
 
+def no_cost(unit_cost: str | Decimal | None) -> bool:
+    """No cost on record for these units: nothing stored, or the 0.00 that the move from the old program writes for stock it accepted
+    without one (owner 05/12/2026). Whoever counts what has no cost asks this, so that every screen counts the same."""
+    return unit_cost is None or Decimal(unit_cost) <= 0
+
+
 def get_or_create_batch(db: Database, ctx: Context, item_id: str, batch_no: str | None,
                         expiry_date: str | None, expiry_precision: str | None = None, *,
                         owner: str = "pharmacy", public_price: int | None = None) -> str | None:
