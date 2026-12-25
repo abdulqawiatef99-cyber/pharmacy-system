@@ -78,14 +78,14 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
   // a long code (product barcode, GS1) may come at the normal scanner pace; a short one (the shop's 3-5 digit
   // labels) only at a pace no hand reaches, so an amount rolled fast on the number pad stays an amount
   const isScan = () => buf.length >= minLength && worst <= (buf.length >= longLength ? gap : shortGap);
-  // beyond doubt: three keys at a pace no hand keeps, or a long code at a scanner's. Zeros alone prove nothing: a keyboard's «000» key sends them at once, and the
-  // amount it ends («5000») and the Enter after it were taken for a code (25/12/2026)
+  // beyond doubt: three keys at a pace no hand keeps, or a long code at a scanner's. Zeros alone prove nothing: a keyboard's «000» key sends them at once, and
+  // the amount it ends («5000») would be held back for as long as a scanner is waited for
   const sure = () => (quick >= 2 && apart && worst <= shortGap) || (buf.length >= longLength && worst <= gap);
   // a stop inside the code: a long one once it is a scanner's beyond doubt, three times at the most (a hand that rolled three keys goes on with a stop at each); before that one
   // short one, while nothing that came was slower than a scanner
   const goesOn = (ms) => ms <= gap || (sure() ? stops < 3 && ms <= pause : !stops && worst <= shortGap && ms <= gap * 3);
   // the Enter that ends it. A short code has one stop at the most, the one before its Enter counted, and one of three characters none: a hand's Enter comes a moment after its figures too
-  const ends = (ms) => (buf.length >= longLength ? ms <= pause : ms <= gap ? !stops || (stops < 2 && quick > 1) : !stops && sure() && buf.length > minLength && ms <= gap * 3);
+  const ends = (ms) => (buf.length >= longLength ? ms <= pause : ms <= gap ? !stops || (stops < 2 && quick > 1) : !stops && buf.length > minLength && ms <= gap * 3);
   const took = (ms, key) => { if (ms <= gap) { worst = Math.max(worst, ms); quick += 1; if (key !== "0" || !buf.endsWith("0")) apart += 1; } else stops += 1; };
   const untouched = () => {
     if (snap?.kind !== "text") return true;
