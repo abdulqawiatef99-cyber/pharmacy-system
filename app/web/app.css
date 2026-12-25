@@ -1247,19 +1247,17 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .cart tbody tr:nth-child(even) { background: var(--zebra); }
   #posCart .cart tbody tr:nth-child(even) > td { background: none; }
   #posCart .cart tbody tr > td { display: block; min-inline-size: 0; padding: 0; border: 0; vertical-align: top; }
-  /* the name band is one 44px row: the line's name (clamped to two lines) and the stock figure beside it, never on a
-     line of its own - that second line was what made a long Arabic name's card 157px instead of 137px. */
-  #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
-  #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 auto; min-inline-size: 0; }
-  #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: none; white-space: nowrap; }
+  /* the name band: the line's name has the whole width beside its number, and the stock figure stands under it. Side by side the name had 124px, and
+     three lines of a name of 30 letters were cut to two: under it, a name, its Arabic and the figure are the same 45px (a card of 138px) */
+  #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 6px; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 calc(100% - 3rem); min-inline-size: 0; }
+  #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: 1 1 100%; line-height: 1.15; }
   /* the marks and notes of a line stand under its name, never beside it: they took the width, and the dots covered the strength («2.5 mg» was
      read «…5 mg», 24/12/2026) */
   #posCart .cart .other-price { display: inline-block; }              /* said here in words; the price's own cell has no room for a second one */
   #posCart .cart .price-or { display: none; }
-  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price)) { flex-wrap: wrap; }
   #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price))::after { content: ""; flex-basis: 100%; order: 1; }
   #posCart .cart tbody tr > td.c-name :is(.nline, .line-more) > :is(.badge, .chip) { order: 2; }
-  #posCart .cart tbody tr > td.c-name .name-line { flex-basis: 8rem; }
   #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   #posCart .cart tbody tr > td.c-price { grid-area: price; }
   #posCart .cart tbody tr > td.c-exp { grid-area: exp; }
@@ -1289,15 +1287,15 @@ th[data-sort]::after { content: " " attr(data-dir); }
      dotted underline is the hint; the press itself asks for the width (app.js renderCart). */
   #posCart .cart td button[data-pos-card] { display: none; }
   #posCart .cart .name-line[data-name-card] {
-    display: flex; flex-direction: column; justify-content: center; min-block-size: 44px; cursor: pointer;
-    font-size: var(--table-small); line-height: 1.2; overflow-wrap: anywhere;
-    text-decoration: underline dotted; text-underline-offset: 3px;
+    position: relative; display: block; cursor: pointer;
+    font-size: var(--table-small); line-height: 1.15; overflow-wrap: anywhere;
+    text-decoration: underline dotted; text-underline-offset: 2px;
   }
-  /* a medicine's name is read whole, whatever its length: three lines of it are the 44px, and a longer one makes its own card longer. The words of a
-     discount stood before it in the same narrow box, and «IBUPROFEN 600» was read «OFEN 600» (25/12/2026): the discount has its own boxes on the card */
+  #posCart .cart .name-line[data-name-card]::after { content: ""; position: absolute; inset-inline: 0; inset-block-start: 0; block-size: max(100%, 44px); }      /* the thumb's 44px, over the figure under it */
+  /* a medicine's name is read whole, whatever its length: a longer one makes its own card longer. The words of a discount stood before it in the same
+     narrow box, and «IBUPROFEN 600» was read «OFEN 600» (25/12/2026): the discount has its own boxes on the card */
   #posCart .cart .name-line .line-disc { display: none; }
   #posCart .cart .name-line .iname-ar { font-size: inherit; }
-  #posCart .cart tbody tr > td.c-name .line-stock { display: inline-block; max-inline-size: 5.5rem; white-space: normal; }
   /* the two rows above the cart that the phone does not need: the sort note (the tab above already says how many
      lines the invoice has) and the tabs' own padding. Measured at 390x650, they cost a whole line its room. */
   #posCart > p.muted.small { display: none; }
