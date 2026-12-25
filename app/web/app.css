@@ -1258,6 +1258,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-work .tabs .tab.add { order: 2; position: sticky; inset-inline-end: 0; font-size: 0; }      /* the next customer's: always at the end of what is seen */
   .pos-work .tabs .tab.add::before { content: "+"; font-size: 1.25rem; }
   .pos-work .tabs .tab.add kbd { display: none; }                      /* its key is in its title */
+  .pos-work .tabs .tab.on .x { position: sticky; inset-inline-end: 44px; display: inline-grid; place-items: center; min-inline-size: 32px; min-block-size: 40px; margin-inline-end: -8px; background: var(--brand-soft); }      /* beside it, over a long name and not under the «+» */
   /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
      whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
      thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on

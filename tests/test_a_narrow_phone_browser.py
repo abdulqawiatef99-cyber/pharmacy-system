@@ -41,7 +41,7 @@ const { chromium } = require('playwright');
   // ---- the next customer: his button is in sight with one invoice and with four
   await go('#/pos', '#posQ'); const tabs = () => p.evaluate(() => document.querySelectorAll('.pos-work .tab:not(.add, .pos-book)').length); out.plus = []; const had = await tabs();
   for (let i = 1; i < 5; i++) { out.plus.push(...await free('#tabNew')); await p.tap('#tabNew'); await p.waitForFunction((n) => document.querySelectorAll('.pos-work .tab:not(.add, .pos-book)').length === n, had + i); await p.waitForTimeout(250); }
-  out.tab = await free('.pos-work .tab.on');
+  out.tab = await free('.pos-work .tab.on', '.pos-work .tab.on .x');
   // ---- a box that is not of this count: its number goes, and he scans the next
   await go('#/counts/' + count, '#cntQ'); await p.fill('#cntQ', '6221043010397'); await p.keyboard.press('Enter'); await p.waitForSelector('#cntSave'); await p.fill('#cntQty', '4'); await p.tap('#cntSave');
   await p.waitForFunction(() => /خارج نطاق/.test(document.querySelector('#toast').innerText)); out.outside = await p.evaluate(() => [document.querySelector('#cntItem').innerHTML, document.querySelector('#cntQ').value, document.activeElement.id]);
@@ -69,5 +69,5 @@ class TestANarrowPhone(APICase):
         self.assertGreaterEqual(out["option"], 44)
         self.assertEqual(out["items"], [True] * 5, "the boxes of an item are not on the glass when the purchase opens")
         self.assertEqual((out["empty"], out["back"]), (0, 40), "a purchase with no supplier, and «back»")
-        self.assertEqual((out["plus"], out["tab"]), ([True] * 4, [True]), "the button of a new invoice is out of the strip")
+        self.assertEqual((out["plus"], out["tab"]), ([True] * 4, [True, True]), "the button of a new invoice, or the mark that closes this one, is out of the strip")
         self.assertEqual(out["outside"], ["", "", "cntQ"])
