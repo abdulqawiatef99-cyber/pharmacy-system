@@ -27,24 +27,29 @@ class Told(First):
         drawer.close(self.mgr, drawer.summary(self.mgr)["expected_cash"] - by, "عدّيت الدرج مرتين وناقص")
         return shift
 
+    def order(self, it):
+        """A delivery order of the day before, still out; its id."""
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, it, units=1)
+        self.finish(sid, self.s.set_details(self.ctx, sid, {"kind": "delivery", "delivery": {"address": "شارع تجربة", "phone": "0100", "fee": 0}})["total"])
+        self.yesterday("sales", sid, "completed_at")
+        return sid
+
 
 class TestOneNumberOfInvoices(Told):
     def test_the_first_screen_and_the_page_behind_it_count_the_same(self):
         it = self.item("Zan Count")
         self.buy(it, 30, 8000)
-        order = self.s.create(self.ctx)
-        self.s.add_line(self.ctx, order, it, units=1)
-        total = self.s.set_details(self.ctx, order, {"kind": "delivery", "delivery": {"address": "شارع تجربة", "phone": "0100", "fee": 0}})["total"]
-        self.finish(order, total)
-        for s in (order, self.sell(it, 1)["id"], self.sell(it, 1)["id"]):
+        order = self.order(it)
+        for s in (self.sell(it, 1)["id"], self.sell(it, 1)["id"]):
             self.yesterday("sales", s, "completed_at")
         new = [self.sell(it, 1)["id"] for _ in range(4)]
         self.s.void(self.ctx, new[0], "غلط في الصنف")
         self.s.void(self.ctx, order, "العميل لغى الأوردر")          # yesterday's order that was still out: it leaves today's money, and yesterday stays as it was
         board = self.board()
-        for key, day, n, voided in (("today", TODAY, 2, 2), ("yesterday", YESTERDAY, 3, 0)):
+        for key, day, n, voided in (("today", TODAY, 3, 2), ("yesterday", YESTERDAY, 3, 0)):               # three of today's four stand; the order is of yesterday's three
             r = day_review(self.db, self.ctx, day.isoformat())
-            self.assertEqual((board[key]["n"], r["sales"]["n"] - r["sales"]["voided_count"], r["sales"]["voided_count"], board[key]["net"]), (n, n, voided, r["net_sales"]))
+            self.assertEqual((board[key]["n"], r["sales"]["standing"], r["sales"]["voided_count"], board[key]["net"]), (n, n, voided, r["net_sales"]))
         self.assertEqual((board["today"]["net"], board["yesterday"]["net"]), (20_000, 30_000))
 
 
@@ -123,6 +128,7 @@ class TestHisDoors(APICase, Told):
         self.buy(it, 30, 8000)
         self.s.void(replace(self.mgr, permissions=self.mgr.permissions | {"sales.void"}), self.sell(it, 1)["id"], "غلط في الصنف")
         self.sell(it, 1)
+        self.s.void(self.ctx, self.order(it), "العميل لغى الأوردر")        # and yesterday's order, cancelled today: in what is cancelled today, and in no number of today's
         o = run_node(self, SCRIPT, "owner", OWNER_PW, shift, "")
         self.assertEqual(o["errors"], [])
         pc, phone = o["pc"], o["phone"]
@@ -138,7 +144,7 @@ class TestHisDoors(APICase, Told):
         self.assertRegex(o["asked"][1], r"إشعارات عن الفلوس لم تُفتح بعد \(1\): إلغاء فاتورة")
         self.assertEqual((o["pressedAgain"], o["afterAll"]), (0, []))
         self.assertRegex(o["first"], r" 1 فاتورة")
-        self.assertRegex(o["day"], r"^عدد الفواتير 1 وملغاة 1$")
+        self.assertRegex(o["day"], r"^عدد الفواتير 1 وملغاة 2$")
 
     def test_the_closing_that_is_asked_for_is_in_the_list_however_old(self):
         drawer, shift = CashDrawer(self.db), self.short()

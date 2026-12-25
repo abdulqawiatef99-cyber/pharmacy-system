@@ -492,8 +492,9 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
 def cancelled_later(db: Database, org: str, branch: str, start: str, end: str) -> list[dict]:
     """An order the courier brought back is the one invoice cancelled after its own day (owner 04/12). Its day was read and closed with it, in
     the shift and in the day's review, so it stays there, and leaves with every figure it holds on the day it was cancelled, as a return does.
-    One row for each of its two days that falls in the period: `at`, and `sign` 1 or -1 of every figure, the invoice itself with them, so the days
-    add up to their month. `cost` in EGP, and `unknown`: its lines with none."""
+    One row for each of its two days that falls in the period: `at`, and `sign` 1 or -1 of every figure, so the days add up to their month. The invoice
+    itself (`one`, and its `lines`) is taken off only where it was counted: the number of a day on which an order of the day before comes back is of the
+    invoices made in it, never one less than what stands and never below none. `cost` in EGP, and `unknown`: its lines with none."""
     of_a_day = ("SELECT s.id, s.subtotal, s.total, s.delivery_fee, s.discount_total, s.rounding, s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit, s.created_by,"
                 " u.full_name by_name, s.completed_at, s.voided_at FROM sales s LEFT JOIN users u ON u.id=s.created_by"
                 " WHERE s.org_id=? AND s.branch_id=? AND s.status='voided' AND s.sale_no IS NOT NULL AND s.voided_at IS NOT NULL AND ")
@@ -504,7 +505,8 @@ def cancelled_later(db: Database, org: str, branch: str, start: str, end: str) -
         took = db.all("SELECT l.id line, a.unit_cost, a.qty_base FROM sale_lines l JOIN sale_allocations a ON a.sale_line_id=l.id WHERE l.org_id=? AND l.sale_id=?", (org, r["id"]))
         of = {**r, "lines": len({a["line"] for a in took}), "cost": sum((Decimal(a["unit_cost"]) * a["qty_base"] for a in took if a["unit_cost"] is not None), Decimal(0)),
               "unknown": sum(inventory.no_cost(a["unit_cost"]) for a in took), "one": 1}
-        out += [{**of, "at": at, "sign": sign} for at, sign in ((r["completed_at"], 1), (r["voided_at"], -1)) if start <= at < end]
+        uncounted = {"one": 0, "lines": 0} if r["completed_at"] < start else {}
+        out += [{**of, "at": at, "sign": sign, **more} for at, sign, more in ((r["completed_at"], 1, {}), (r["voided_at"], -1, uncounted)) if start <= at < end]
     return out
 
 

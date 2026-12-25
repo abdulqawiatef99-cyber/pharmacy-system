@@ -10279,7 +10279,7 @@ async function viewDayReview(day) {
     if (!v) setDmy($("#drDay"), r.day);
     const row = (t, m) => `<tr><td>${t}</td><td class="num">${m == null ? "—" : money(m)}</td></tr>`, s = r.sales, mth = r.by_method;
     $("#drOut").className = "";
-    $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.n - s.voided_count}</b>${s.voided_count ? `<span>وملغاة <bdi>${s.voided_count}</bdi></span>` : ""}</div>
+    $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.standing}</b>${s.voided_count ? `<span>وملغاة <bdi>${s.voided_count}</bdi></span>` : ""}</div>
         <div>الشراء<b>${r.purchases.total == null ? "—" : money(r.purchases.total)}</b></div><div class="${!r.drawer.difference || r.drawer.shifts.every((x) => drawerFits(x.difference)) ? "t-ok" : r.drawer.difference < 0 ? "t-err" : "t-warn"}">فرق الخزينة<b>${money(r.drawer.difference)}</b></div></div>
       <div class="grid2"><table><tbody>
         ${row("المبيعات", s.total)}${row("الخصومات", s.discount)}${s.rounding ? row("تقريب النقدي (مش مبيعات ولا خصم)", s.rounding) : ""}${row("المرتجعات", r.returns.total)}

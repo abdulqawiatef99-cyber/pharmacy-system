@@ -78,12 +78,15 @@ def sales_report(db: Database, ctx: Context, date_from: str, date_to: str) -> di
     late = cancelled_later(db, *p)                         # an order that came back on a later day: on its day, and off the day it was cancelled
     for x in late:
         add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {k: x["sign"] * x[of] for k, of in (
-            ("n", "one"), ("total", "total"), ("cash", "paid_cash"), ("card", "paid_card"), ("transfer", "paid_transfer"), ("credit", "on_credit"),
+            ("total", "total"), ("cash", "paid_cash"), ("card", "paid_card"), ("transfer", "paid_transfer"), ("credit", "on_credit"),
             ("discount", "discount_total"), ("rounding", "rounding"))})
-        hour = accounts.parse_iso(x["completed_at"]).astimezone(pharmacy_tz()).hour
+        made = accounts.parse_iso(x["completed_at"]).astimezone(pharmacy_tz())
+        if x["one"]:                                       # its money leaves the day it was cancelled; its number the day it was made, as its hour and its seller below: a row never counts below none
+            add_day(made, {"n": x["sign"]})
+        hour = made.hour
         who = people.setdefault(x["created_by"], {"id": x["created_by"], "name": x["by_name"], "n": 0, "total": 0, "discount": 0})
         for of in (hours.setdefault(hour, {"hour": hour, "n": 0, "total": 0}), who):
-            of["n"] += x["sign"]
+            of["n"] += x["sign"] * x["one"]
             of["total"] += x["sign"] * x["total"]
         who["discount"] += x["sign"] * x["discount_total"]
     daily = [days[k] for k in sorted(days)]
