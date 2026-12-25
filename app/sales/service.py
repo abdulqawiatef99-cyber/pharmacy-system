@@ -489,6 +489,31 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
     return cost, unknown
 
 
+def cancelled_later(db: Database, org: str, branch: str, start: str, end: str) -> list[dict]:
+    """An order the courier brought back is the one invoice cancelled after its own day (owner 04/12). Its day was read and closed with it, in
+    the shift and in the day's review, so it stays there, and leaves with every figure it holds on the day it was cancelled, as a return does.
+    One row for each of its two days that falls in the period: `at`, and `sign` 1 or -1 of every figure, the invoice itself with them, so the days
+    add up to their month. `cost` in EGP, and `unknown`: its lines with none."""
+    of_a_day = ("SELECT s.id, s.subtotal, s.total, s.delivery_fee, s.discount_total, s.rounding, s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit, s.created_by,"
+                " u.full_name by_name, s.completed_at, s.voided_at FROM sales s LEFT JOIN users u ON u.id=s.created_by"
+                " WHERE s.org_id=? AND s.branch_id=? AND s.status='voided' AND s.sale_no IS NOT NULL AND s.voided_at IS NOT NULL AND ")
+    p, out = (org, branch, start, end), []
+    for r in db.all(f"{of_a_day}s.completed_at>=? AND s.completed_at<? UNION {of_a_day}s.voided_at>=? AND s.voided_at<?", p + p):
+        if _local_date(r["completed_at"]) == _local_date(r["voided_at"]):
+            continue
+        took = db.all("SELECT l.id line, a.unit_cost, a.qty_base FROM sale_lines l JOIN sale_allocations a ON a.sale_line_id=l.id WHERE l.org_id=? AND l.sale_id=?", (org, r["id"]))
+        of = {**r, "lines": len({a["line"] for a in took}), "cost": sum((Decimal(a["unit_cost"]) * a["qty_base"] for a in took if a["unit_cost"] is not None), Decimal(0)),
+              "unknown": sum(inventory.no_cost(a["unit_cost"]) for a in took), "one": 1}
+        out += [{**of, "at": at, "sign": sign} for at, sign in ((r["completed_at"], 1), (r["voided_at"], -1)) if start <= at < end]
+    return out
+
+
+def of_an_earlier_day(late: list[dict], start: str) -> dict:
+    """Of `cancelled_later`, what leaves this period and was sold before it: how many and how much, for the line that says why the figure is less."""
+    back = [x for x in late if x["sign"] < 0 and x["completed_at"] < start]
+    return {"n": len(back), "total": sum(x["total"] for x in back)}
+
+
 def outstanding_value(allocs: list[dict], kept: dict, bp: int, line_total: int | None, line_id: str,
                       history: list[dict], fixed: int = 0) -> int:
     """What is still paid for the kept units of a line: its recorded total minus the refunds already booked
@@ -679,6 +704,7 @@ class Sales:
         # before any write: an open invoice is changed by its own seller, or by someone with sales.totals (a
         # supervisor taking the till over). sales.return_others does not open someone else's draft (Codex audit 4).
         self._may_edit(ctx, dict(s))
+        ctx.still_as_shown(sid, s["version"])
         return dict(s)
 
     def _stock_rows(self, ctx: Context, branch_id: str, item_id: str, owner: str = "pharmacy") -> list[dict]:
@@ -1142,6 +1168,16 @@ class Sales:
                 plan = plans[l["id"]]
                 if isinstance(plan, Conflict):
                     plan, l["problem"] = [], "insufficient_stock"
+                # boxes of it that stand on the shelf at another price than this line's: the one in his hand may be one of them
+                here = {a["pack_price"] if l["price_set"] is None else a["list_price"] for a in plan}
+                others: dict = {}
+                for r in shelf.get(l["item_id"], ()) if plan and not item["is_service"] else ():
+                    price = self._pack_price(r, item)
+                    if price is not None and price not in here:
+                        others[price] = others.get(price, 0) + r["qty"]
+                if others:
+                    size = item["pack_size"]
+                    l["other_prices"] = [{"price": p, "qty": q, **({"unit": unit_price(p, size)} if size > 1 else {})} for p, q in others.items()]
                 if l["lot_key"] is not None:           # what stands of the lot he chose, for the line's own words
                     l["lot"] = self._lot_state(ctx, s, l["item_id"], l["lot_key"])
                     if l.get("problem"):
@@ -3175,14 +3211,18 @@ class Sales:
                         " FROM sales WHERE org_id=? AND branch_id=?"
                         " AND status='completed' AND completed_at>=? AND completed_at<?", p)
         refunds = day_refunds(self.db, *p)
-        out = dict(r)
-        out["day"] = day.isoformat()
+        out, late = dict(r), cancelled_later(self.db, *p)
+        for x in late:
+            for k, of in (("n", "one"), ("total", "total"), ("cash", "paid_cash"), ("card", "paid_card"), ("transfer", "paid_transfer"), ("credit", "on_credit"), ("rounding", "rounding")):
+                out[k] += x["sign"] * x[of]
+        out["day"], out["cancelled_later"] = day.isoformat(), of_an_earlier_day(late, p[2])
         out["refund_total"] = refunds["total"]
         out["returns"] = refunds["total"] - refunds["rounding"]
         out["rounding"] -= refunds["rounding"]
         if ctx.can("costs.read"):
             refunded_cost, unknown = day_return_cost(self.db, *p)
-            cost = -refunded_cost
+            cost = sum((x["sign"] * x["cost"] for x in late), -refunded_cost)
+            unknown += sum(x["unknown"] for x in late if x["sign"] > 0)
             for a in self.db.all(
                     "SELECT a.unit_cost, sum(a.qty_base) q, count(*) n FROM sale_allocations a"
                     " JOIN sale_lines l ON l.id=a.sale_line_id JOIN sales s ON s.id=l.sale_id AND s.org_id=l.org_id"

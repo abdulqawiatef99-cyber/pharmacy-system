@@ -13,7 +13,7 @@ from ..core.permissions import Context
 from ..db import Database
 from ..inventory.service import no_cost
 from ..sales.estock_returns import day_returns
-from ..sales.service import line_fixed, line_gross_as_sold, retail_value
+from ..sales.service import cancelled_later, line_fixed, line_gross_as_sold, retail_value
 from . import sales_split
 from .service import _period, local_buckets
 
@@ -145,6 +145,10 @@ def staff_performance(db: Database, ctx: Context, date_from: str, date_to: str) 
                     " GROUP BY s.created_by", (o, b, lo, hi)):
         x = p(r["u"])
         x.update(n=r["n"], gross=r["g"], discount=r["d"], total=r["t"], lines=r["lines"], returned_on_his=r["ret"])
+    for r in cancelled_later(db, o, b, lo, hi):            # an order that came back on a later day, as the sales report counts it
+        x = p(r["created_by"])
+        for k, of in (("n", "one"), ("lines", "lines"), ("gross", "subtotal"), ("discount", "discount_total"), ("total", "total")):
+            x[k] += r["sign"] * r[of]
     for r in db.all("SELECT r.created_by u, count(DISTINCT coalesce(r.part_of,r.id)) n, sum(r.total) t FROM sale_returns r JOIN sales s ON s.id=r.sale_id"
                     " WHERE r.org_id=? AND s.branch_id=? AND r.created_at>=? AND r.created_at<? GROUP BY r.created_by", (o, b, lo, hi)):
         p(r["u"]).update(returns_n=r["n"], returns=r["t"])

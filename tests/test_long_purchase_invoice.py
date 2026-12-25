@@ -125,10 +125,17 @@ SCANS = SCREEN + r"""
   out.first = await picked(codes[0]);
   await add();
   if (codes[2] === 'inside') {                  // the answer comes between two digits of the next code
-    await p.keyboard.type(codes[1].slice(0, 6), { delay: 15 });
-    release();
-    await p.keyboard.type(codes[1].slice(6), { delay: 15 });
-    await p.keyboard.press('Enter');
+    // the keys are sent from inside the page, by its own clock: sent from here, a busy machine brought them more than PURCHASE_SCAN_GAP (55 ms) apart, which no
+    // scanner does and which the page rightly takes for a hand on the keys. There the next key is always due before that pause is over, however slow the machine
+    await p.exposeFunction('letTheAnswerCome', release);
+    await p.evaluate(async (code) => {
+      const key = (k) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      for (const [i, digit] of [...code].entries()) {
+        if (i === 6) window.letTheAnswerCome();
+        key(digit); await new Promise((r) => setTimeout(r, 15));
+      }
+      key('Enter');
+    }, codes[1]);
   } else {
     await p.keyboard.type(codes[1]); await p.keyboard.press('Enter');
     await sleep(300);

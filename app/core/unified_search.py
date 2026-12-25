@@ -6,7 +6,7 @@ every query filters by org_id and returns at most LIMIT rows. Screens are matche
 own permission-gated menu."""
 from __future__ import annotations
 
-from ..catalog.normalize import spelling_key, spelling_sql
+from ..catalog.normalize import letters_sql, normalize_text, spelling_key, spelling_sql
 from ..catalog.search import search as item_search
 from ..core import accounts
 from ..core.errors import Forbidden
@@ -64,10 +64,14 @@ def search(db: Database, ctx, q: str) -> dict:
     if ctx.can("suppliers.read"):
         words = spelling_key(q).split()
         cond = " AND ".join([f"instr({spelling_sql('s.name')}, ?) > 0"] * len(words)) or "0"
+        # whom he named first (each word typed begins a word of the name), then who only holds those letters: by the alphabet alone
+        # Enter opened another supplier, and past LIMIT of them the one he named was not in the box at all
+        typed = normalize_text(q).split()
+        named = " AND ".join([f"instr(' '||{letters_sql('s.name')}, ?) > 0"] * len(typed)) or "0"
         g["suppliers"] = [dict(r) for r in db.all(
             f"SELECT s.id, s.name, s.phone FROM suppliers s WHERE s.org_id=?"
-            f" AND (instr(s.name, ?) > 0 OR coalesce(s.phone,'') = ? OR ({cond})) ORDER BY s.name LIMIT ?",
-            (ctx.org_id, q, q, *words, LIMIT))]
+            f" AND (instr(s.name, ?) > 0 OR coalesce(s.phone,'') = ? OR ({cond})) ORDER BY ({named}) DESC, s.name LIMIT ?",
+            (ctx.org_id, q, q, *words, *[" " + w for w in typed], LIMIT))]
     number = _number(num)
     if sales_on and ctx.can("sales.read") and number is not None:
         from ..sales.service import Sales

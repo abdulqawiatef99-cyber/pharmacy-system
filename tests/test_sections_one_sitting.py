@@ -63,6 +63,7 @@ class TestTheSitting(Sitting):
         self.drops, self.wash = self.item("زانفيت 15 مل نقط", 25), self.item("زان محلول 60 مل", 50)
         self.big = self.item("زانوفين 100مل شراب", 10, "أدوية")
         self.his = self.item("Zanhis 20 tab", 5, "مستلزمات طبية")
+        self.item("زانجكت 25مجم 3امبولات", section="حقن")             # he said where this injection stands, so its other size is sure
 
     def test_the_sure_ones_together_and_the_rest_in_his_order(self):
         r = sg.suggest(self.db, self.ctx)
@@ -78,7 +79,7 @@ class TestTheSitting(Sitting):
         self.assertEqual(self.where(self.drops, self.wash, self.his), [None, None, "مستلزمات طبية"])      # the doubtful and his own choice: untouched
         r = sg.suggest(self.db, self.ctx)
         self.assertEqual((r["groups"], r["sold"]["filed"], r["last"]["items"], r["last"]["run"]), ([], 4, 4, done["run"]))
-        self.assertEqual(sg.undo(self.db, self.ctx, done["run"]), {"back": 4, "kept": 0})
+        self.assertEqual(sg.undo(self.db, self.ctx, done["run"]), {"back": 4, "kept": 0, "his": 0})
         self.assertEqual(self.where(), before)
         with self.assertRaises(Conflict) as e:
             sg.undo(self.db, self.ctx, done["run"])
@@ -102,11 +103,21 @@ class TestTheSitting(Sitting):
         card.set_category(self.db, self.ctx, [self.tab], self.id["مستلزمات طبية"])                      # moved by hand since: his word stays
         last = sg.suggest(self.db, self.ctx)["last"]
         self.assertEqual((last["run"], last["items"]), (run, 6))
-        self.assertEqual(sg.undo(self.db, self.ctx, run), {"back": 5, "kept": 1})
+        self.assertEqual(sg.undo(self.db, self.ctx, run), {"back": 5, "kept": 1, "his": 0})
         self.assertEqual(self.where(self.tab, self.amp, self.cream, self.drops, self.wash, self.big),
                          ["مستلزمات طبية", None, None, None, None, "أدوية"])
         sg.file_one(self.db, self.ctx, [self.drops], self.id[ORAL])                                     # after it a new sitting begins
         self.assertNotEqual(sg.suggest(self.db, self.ctx)["last"]["run"], run)
+
+    def test_what_he_chose_by_hand_stays_when_the_sitting_goes_back(self):
+        """The owner's second day (24/12/2026): forty answers of his own went back with the program's 3,600, and with no word."""
+        self.http_login()
+        post = lambda url, **b: self.c.post(url, json=b, headers=H).json()      # noqa: E731
+        run = self.press()["run"]
+        post("/api/categories/assign", item_ids=[self.drops], category_id=self.id["ثلاجة"], sitting=True, hand=True)      # one row of the doubtful list
+        post("/api/categories/assign", item_ids=[self.wash], category_id=self.id[SKIN], sitting=True)                      # a section's own button: the program chose it
+        self.assertEqual(post("/api/categories/suggest/undo", run=run), {"back": 5, "kept": 0, "his": 1})
+        self.assertEqual(self.where(self.tab, self.amp, self.cream, self.wash, self.drops, self.big), [None, None, None, None, "ثلاجة", "أدوية"])
 
     def test_the_audit_says_where_each_item_was(self):
         run = self.press()["run"]
@@ -137,7 +148,7 @@ class TestTheSitting(Sitting):
         weak = type(self.ctx)(**{**self.ctx.__dict__, "permissions": self.ctx.permissions - {"items.hidden"}})
         with self.assertRaises(NotFound):
             card.set_category(self.db, weak, [unseen], None)
-        self.assertEqual(sg.undo(self.db, weak, run), {"back": 4, "kept": 0})                 # and he is not told that there is another
+        self.assertEqual(sg.undo(self.db, weak, run), {"back": 4, "kept": 0, "his": 0})                 # and he is not told that there is another
         self.assertEqual(self.where(self.tab, unseen), [None, SOLID])
 
     def test_an_item_goes_back_to_a_section_that_was_closed(self):
@@ -182,6 +193,51 @@ class TestItsNeighbours(Sitting):
         self.assertEqual((rows[brand][0], rows[same][0]), (SOLID, "فوار وأكياس"))
 
 
+class TestTheFridge(Sitting):
+    """An ampoule, a vial or a pen of a name the program does not know may be a vaccine: among the sure ones for «حقن» it stood where anybody
+    may take it back (the pharmacist's second day, 24/12/2026). What the card says it is made of is read, and the rest is asked for."""
+
+    def rows(self):
+        return {d["id"]: [o["name"] for o in d["options"]] for d in sg.suggest(self.db, self.ctx)["doubtful"]["rows"]}
+
+    def test_an_unknown_injection_is_asked_for_and_never_sure(self):
+        made = [self.item(n) for n in ("Zangrip 0.5 ml syringe prefilled", "Zanvax 1 vial", "زانجكت 75مجم 6امبولات", "Zanpen 100 iu 5 pens")]
+        self.item("Zanmed 5 amp", dosage_form="amp"), self.item("Zanfiled 5 amp", 0, "أدوية")
+        self.assertEqual(self.sure(), {})
+        rows = self.rows()
+        self.assertEqual({tuple(rows[i][:2]) for i in made}, {("حقن", "ثلاجة")})
+        self.assertEqual(len(rows), 6)                                                          # the one that stands in the big section too
+
+    def test_what_it_is_made_of_is_read_from_the_card(self):
+        kept = [self.item(n, active_ingredient=a) for n, a in (("Zanasp 100 IU 5 cartridge", "Insulin aspart"), ("Zanbo 3 ml 5 pens", "insulin degludec + liraglutide"),
+                                                               ("Zanweek 1 pen", "Semaglutide 1 mg"), ("Zanhep 1 vial", "hepatitis B vaccine"), ("زانتطعيم", "لقاح الانفلونزا"))]
+        tab, drug = self.item("Zanoral 3 mg 30 tab", active_ingredient="semaglutide"), self.item("Zanbio 40 mg 2 pens", active_ingredient="adalimumab")
+        self.assertEqual({k: set(v) for k, v in self.sure().items()}, {"ثلاجة": set(kept), SOLID: {tab}})
+        self.assertEqual(self.rows(), {drug: ["ثلاجة", "حقن"]})                                  # most of them, says the reference: he answers
+
+    def test_what_he_filed_answers_for_the_same_medicine(self):
+        size, maker = self.item("Zanfen 75 mg 3 amp"), self.item("Zother 75 mg 5 amp", active_ingredient="zanfenac")
+        self.item("Zanfen 25 mg 6 amp", section="حقن", active_ingredient="zanfenac")
+        cold, unknown = self.item("Zancold 20 mg 2 amp"), self.item("Zanfenmax 5 amp")
+        self.item("Zancold 80 mg 2 amp", section="ثلاجة")
+        self.assertEqual(self.sure(), {"حقن": [size]})                                           # another maker's of the same ingredient may be kept cold: asked
+        self.assertEqual(self.rows(), {cold: ["ثلاجة", "حقن"], unknown: ["حقن", "ثلاجة"], maker: ["حقن", "ثلاجة"]})
+        self.item("زان 75 مجم 5 امبول ثلاجة", active_ingredient="zanfenac")                       # one of the same says the fridge on its box
+        self.assertEqual({k for k in self.sure()}, {"حقن", "ثلاجة"})
+        self.assertEqual(self.rows()[maker], ["ثلاجة", "حقن"])
+
+    def test_his_answer_settles_the_fridge_and_not_how_it_is_taken(self):
+        """What stands among the injections says of its likes that they are not kept cold. That an ampoule is drunk, or that the name says no form
+        at all, is another doubt, and it stays one (Codex on 1007)."""
+        self.item("زانفيت 5 امبول", section="حقن", active_ingredient="zanferol"), self.item("Zanfit 2 ml 3 amp", section="حقن", active_ingredient="zanferol")
+        drunk, silent = self.item("زانفيت 10 امبول بالفم", active_ingredient="zanferol"), self.item("زانفيت 20", active_ingredient="zanferol")
+        warm = self.item("زانفيت 3 امبول", active_ingredient="zanferol")
+        self.item("زانفيت 6 امبول", section="حقن")
+        self.assertEqual(self.sure(), {"حقن": [warm]})
+        rows = self.rows()
+        self.assertEqual((rows[drunk][0], set(rows)), ("حقن", {drunk, silent}))
+
+
 class TestTheOldGroups(Sitting):
     def archive(self, groups: dict):
         """{item: group name}: the old program's own archive, with its groups."""
@@ -216,7 +272,7 @@ class TestTheOldGroups(Sitting):
         self.archive({**dict.fromkeys(self.sera, "حقن"), self.silent: "حقن", self.face: "حقن"})
         r = sg.suggest(self.db, self.ctx)
         self.assertEqual((set(self.sure(r)["مستحضرات تجميل"]), self.sure(r)[SKIN]), (set(self.sera), [self.face]))
-        self.assertEqual([(d["id"], [o["name"] for o in d["options"]]) for d in r["doubtful"]["rows"]], [(self.silent, ["حقن"])])      # shown first, never pressed for him
+        self.assertEqual([(d["id"], [o["name"] for o in d["options"]]) for d in r["doubtful"]["rows"]], [(self.silent, ["حقن", "ثلاجة"])])      # shown first, never pressed for him
 
 
 SCREEN = r"""
@@ -259,6 +315,7 @@ const { chromium } = require('playwright');
   await p.waitForFunction(() => document.querySelectorAll('#sugDoubt tbody tr').length === 1);
   await p.locator('#sugBack').click();
   await p.waitForSelector('#sugBack', { state: 'detached' });
+  out.backSaid = (await p.locator('#toast').innerText());
   await p.waitForSelector('#sugAll');
   out.back = await words('#sugAll');
   out.errors = errors;
@@ -289,8 +346,10 @@ class TestTheScreen(Sitting):
         self.assertIn("✓ مستلزمات طبية", out["first"])
         self.assertLessEqual(out["over"], 0)
         self.assertEqual(out["back"], "طبّق المؤكد كله (9 صنف في 2 قسم)")
-        self.assertEqual(set(self.where().values()), {None})
-        self.assertEqual(len(doubt), 3)
+        self.assertIn("و2 اخترت قسمهم بإيدك فضلوا فيه", out["backSaid"])                         # what he chose himself is not the program's to take back
+        self.name = {c["id"]: c["name"] for c in card.list_categories(self.db, self.ctx)}           # with the sections made on the screen
+        self.assertEqual(self.where(*doubt), ["مستلزمات طبية", SKIN, None])
+        self.assertEqual({v for i, v in self.where().items() if i not in doubt}, {None})
 
     def test_the_routes(self):
         for url in ("/api/categories/suggest/apply", "/api/categories/suggest/undo"):

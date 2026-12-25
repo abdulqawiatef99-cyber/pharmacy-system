@@ -7,7 +7,7 @@ import json
 import unittest
 from base64 import b64decode
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 
 from openpyxl import load_workbook
@@ -18,6 +18,7 @@ from app.api.app import create_app
 from app.catalog import card
 from app.catalog.card import ensure_default_categories
 from app.core import people
+from app.core.clock import local_today
 from app.core.errors import DomainError
 from app.db import new_id
 from app.finance import expenses
@@ -208,6 +209,25 @@ class TestThePage(Case):
         self.sell(self.x, 1)
         now = cost_per_lot.report(self.db, self.ctx)["months"][-1]
         self.assertEqual((now["cost"], now["cost_layers"]), (8000, 8000))
+
+    def test_an_order_cancelled_in_the_next_month(self):
+        """Boxes at 80.00 and 90.00, an order of last month at the average, brought back in this one: its month holds it both ways, and this one gives it back."""
+        this = local_today().replace(day=1)
+        before = this - timedelta(days=1)
+        y = self.item("Pagelate Tab")
+        self.buy(y, 1, 8000)
+        self.buy(y, 3, 9000)
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, y, units=1)
+        self.finish(sid, self.s.set_details(self.ctx, sid, {"kind": "delivery", "delivery": {"address": "شارع تجربة", "phone": "0100", "fee": 0}})["total"])
+        with self.db.transaction():                        # an invented ledger: the order was made last month
+            at = before.isoformat() + "T12:00:00.000000Z"
+            self.db.execute("DROP TRIGGER stock_movements_no_update")
+            self.db.execute("UPDATE stock_movements SET created_at=? WHERE ref_id=?", (at, sid))
+            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (at, sid))
+        self.s.void(self.ctx, sid, "العميل لغى الأوردر")
+        self.assertEqual([(m["cost"], m["cost_layers"], m["difference"], m["claims"], m["refused"]) for m in cost_per_lot.report(self.db, self.ctx)["months"]],
+                         [(8750, 8000, 750, [], 0), (-8750, -8000, -750, [], 0)])
 
     def test_one_cost_is_no_difference(self):
         y = self.item("Samein Tab")

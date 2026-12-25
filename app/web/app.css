@@ -259,6 +259,8 @@ body { padding-top: var(--dhikr-h, 0px); padding-bottom: var(--alertbar-h, 0px);
 .cnt-steps li.done b::before { content: "✓ "; color: var(--ok); }
 .cnt-steps li.now { border: 2px solid var(--brand); background: var(--brand-soft); }
 .cnt-now { font-weight: 600; margin: 0 0 10px; }
+.cnt-twice { display: grid; gap: 10px; }
+.cnt-twice h2:focus { outline: 0; }          /* the cursor rests there: nothing of it is pressed */
 @media (max-width: 700px) { .cnt-steps { grid-template-columns: 1fr 1fr; } }
 /* the differences first: a line that matches is shown on request, and always on the printed report */
 @media screen { .cnt-diff:not(.all) tr.same { display: none; } .cnt-diff.all tr.allsame { display: none; } }
@@ -803,7 +805,14 @@ th[data-sort]::after { content: " " attr(data-dir); }
 @media (max-width: 700px) { .pos-book { display: none; } }
 .pos-work #posQ { min-height: 44px; padding-block: 5px; }
 .pos-work #posRes { flex: none; max-block-size: 24dvh; overflow: auto; }
-.pos-work #posRes:empty, #posSafety:empty, #qaErr:empty { display: none; }
+.pos-work #posRes .res-more { position: sticky; inset-block-end: 0; margin: 0; padding: 6px 10px; background: var(--panel); border-block-start: 1px solid var(--line); font-weight: 600; }
+.price-or { font-size: var(--table-small); font-weight: 600; color: var(--warn, #9a4a00); white-space: nowrap; }
+.pos-work #posRes:empty, #posSafety:empty, #qaErr:empty, #posMissed:empty { display: none; }
+/* what a scan did not add: a line each, over the bill, until he closes it; more than three are scrolled */
+#posMissed { flex: none; max-block-size: 7rem; overflow: auto; display: grid; gap: 4px; }
+#posMissed .badge { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 0; padding-block: 2px; white-space: normal; }
+#posMissed .btn { margin-inline-start: auto; }
+@media (pointer: fine) { #posMissed .btn { min-block-size: 28px; padding-block: 0; } }
 #posCart { display: flex; flex-direction: column; min-block-size: 100px; margin: 0; padding: 8px; }
 #posCart .cart { min-inline-size: 740px; }
 #posCart .line-note { display: flex; flex-wrap: wrap; gap: 2px 6px; white-space: normal; }
@@ -1140,6 +1149,9 @@ th[data-sort]::after { content: " " attr(data-dir); }
      it was a column of 88px beside it, 660px long, on a screen that does not scroll (23/12/2026: no receipt from a phone) */
   #saleDone { grid-area: lines; align-self: start; z-index: 3; margin: 0; max-block-size: 100%; overflow: auto; }
   #posSafety > .panel { margin: 0; }
+  /* over the foot of the invoice; its last line is still scrolled clear of it */
+  #posMissed:not(:empty) { grid-area: lines; align-self: end; z-index: 2; margin: 6px; max-block-size: 45%; }
+  .pos-work:has(#posMissed:not(:empty)) #posCart .invoice-lines { padding-block-end: 4rem; }
   .pos-details:not(.on) { display: none; }
   .pos-bar {
     grid-area: pay; position: sticky; inset-block-end: 0; display: grid; align-items: center; column-gap: 6px;
@@ -1237,6 +1249,14 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
   #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 auto; min-inline-size: 0; }
   #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: none; white-space: nowrap; }
+  /* the marks and notes of a line stand under its name, never beside it: they took the width, and the dots covered the strength («2.5 mg» was
+     read «…5 mg», 24/12/2026) */
+  #posCart .cart .other-price { display: inline-block; }              /* said here in words; the price's own cell has no room for a second one */
+  #posCart .cart .price-or { display: none; }
+  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price)) { flex-wrap: wrap; }
+  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price))::after { content: ""; flex-basis: 100%; order: 1; }
+  #posCart .cart tbody tr > td.c-name :is(.nline, .line-more) > :is(.badge, .chip) { order: 2; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex-basis: 8rem; }
   #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   #posCart .cart tbody tr > td.c-price { grid-area: price; }
   #posCart .cart tbody tr > td.c-exp { grid-area: exp; }
@@ -1379,6 +1399,29 @@ th[data-sort]::after { content: " " attr(data-dir); }
      inside its own box (at 390px it made the page 796px wide) */
   #app:has(.cnt-steps) :is(button, .btn) { min-block-size: 44px; min-inline-size: 44px; }     /* the four steps: whoever counts sees them, with or without the form */
   #cntVarBox { overflow-x: auto; }
+  /* a count that takes entries: the box he scans in stands first, the camera beside it, then the answers or the item with its numbers and «حفظ» in one row,
+     all of it over the keyboard; the box stood at 662 px of 844 and its answers at 825. The four steps, the words and «إلغاء الجرد» are under them */
+  .cnt-work { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
+  .cnt-work > .cnt-head, .cnt-work > .cnt-head > .row { display: contents; }
+  .cnt-work > *, .cnt-work > .cnt-head > *, .cnt-work > .cnt-head > .row > * { grid-column: 1 / -1; order: 5; margin-block: 0; }
+  .cnt-work > .cnt-head > h1 { grid-column: 1; order: 0; font-size: 1.125rem; }
+  .cnt-work > .cnt-head > .row > a { grid-column: 2; order: 0; }
+  .cnt-work > .cnt-head > .tourbtn { justify-self: start; }
+  .cnt-work > .cnt-head > .row > button { order: 6; justify-self: start; margin-block-start: 12px; }
+  .cnt-work > :is(.cnt-scan, #cntVideo) { order: 1; }
+  .cnt-work > :is(#cntPick, #cntItem) { order: 2; scroll-margin-block-start: 220px; }
+  .cnt-work > .cnt-prog { order: 3; padding-block: 6px; }
+  .cnt-scan { flex-wrap: nowrap; align-items: end; }
+  .cnt-scan > label { min-inline-size: 0; }
+  .cnt-form { margin: 0; padding: 10px; }
+  .cnt-form > .row.mt { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: end; gap: 6px 8px; margin-block-start: 6px; }
+  .cnt-form > .row.mt > label:has(#cntQty) { grid-column: 1 / -2; }
+  .cnt-form > .row.mt > .plus ~ label:has(#cntQty) { grid-column: auto; }
+  .cnt-form > .row.mt > #cntSave { grid-column: -2; }
+  .cnt-form > .row.mt > :is(#cntMixOut, #cntFound, label:has(#cntAdd)) { grid-column: 1 / -1; order: 1; }
+  .cnt-form > .row.mt > label:has(#cntLoc) { grid-column: 1 / -1; order: 1; }
+  .cnt-form > .row.mt > label:has(#cntAdd) { flex-direction: row; align-items: center; gap: 10px; }
+  .cnt-form > .row.mt > #cntMixOut:empty { display: none; }
   /* a counted item's name wraps inside its cell instead of being cut by the column */
   .cnt-list table { inline-size: 100%; table-layout: fixed; }
   .cnt-list td, .cnt-list th { white-space: normal; overflow-wrap: anywhere; }
