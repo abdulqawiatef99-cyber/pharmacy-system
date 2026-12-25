@@ -3018,6 +3018,7 @@ window.I18N_EN = {
 "صنف غير واضح من اسمه — يبقى بدون قسم": "items not clear from their names — they stay without a section",
 "صنف مش واضح من اسمه — يفضلوا من غير قسم": "items not clear from their names — they stay without a section",
 "أضف صنفًا واحدًا على الأقل": "Add at least one item",
+"انتظر لحظة: الصنف الذي اخترته لم يظهر في القائمة بعد": "Wait a moment: the item you picked is not in the list yet",
 "ضيف صنف على الأقل": "Add at least one item",
 "يظهر أول": "Showing the first",
 "ظاهر أول": "Showing the first",

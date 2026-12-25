@@ -15049,9 +15049,12 @@ async function viewSupplierReturns(arg) {
     <section class="panel" id="srRep"><div class="row between"><h2>المرتجعات للموردين</h2>${reportTools("sr")}</div>${rangeBar("srRange")}<div id="srBox"></div></section>`;
   supMetaSet(sups); supPicker($("#srSup"));
   // ---- new return
-  const lines = [];
+  // A saved return leaves an empty form at the same address, so what was still on its way for it (a price, a lot, an item's card)
+  // comes back here all the same: its form is gone then, and it draws nothing over the lines of the next one.
+  const lines = [], form = $("#srLines"), gone = () => !form?.isConnected;
+  let coming = 0;                                              // items he picked whose card has not come yet
   const draw = () => {
-    if (!$("#srLines")) return;
+    if (gone()) return;
     // a redraw while a value field is focused (an answer arriving) puts the focus back, so typing goes on there
     const focused = document.activeElement?.dataset?.sv;
     const sup = $("#srSup")?.value;
@@ -15095,7 +15098,9 @@ async function viewSupplierReturns(arg) {
     document.querySelectorAll("[data-sx]").forEach((x) => x.addEventListener("click", () => { lines.splice(+x.dataset.sx, 1); draw(); }));
   };
   const addItem = async (itemId) => {
-    const c = await api(`/api/items/${itemId}/card`);
+    coming++;
+    const c = await api(`/api/items/${itemId}/card`).finally(() => { coming--; });
+    if (gone()) return;
     const batches = (c.batches || []).filter((b) => b.qty > 0);
     if (!batches.length) { toast("هذا الصنف ليس له رصيد", true); return; }
     const ps = c.pack_size || 1, b = batches.find((x) => x.qty >= ps);
@@ -15121,12 +15126,14 @@ async function viewSupplierReturns(arg) {
     $("#srQ").addEventListener("input", () => { clearTimeout(t); t = setTimeout(async () => {
       const v = $("#srQ").value.trim(); if (v.length < 2) { $("#srRes").innerHTML = ""; return; }
       const r = await findItems(v, 8);
+      if (gone()) return;
       $("#srRes").innerHTML = r.items.map((it) => `<button class="btn small secondary" data-pick="${esc(it.id)}">${itemHtml(it)}</button>`).join("") || `<p class="muted">لا يوجد</p>`;
       document.querySelectorAll("[data-pick]").forEach((x) => x.addEventListener("click", () => { $("#srRes").innerHTML = ""; $("#srQ").value = ""; addItem(x.dataset.pick).catch((e) => toast(e.message, true)); }));
     }, 250); });
     $("#srGo").addEventListener("click", async () => {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
+      if (coming) { toast("انتظر لحظة: الصنف الذي اخترته لم يظهر في القائمة بعد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
       const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
       if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
@@ -15140,12 +15147,15 @@ async function viewSupplierReturns(arg) {
             ...(l.zero_reason && !l.box_value ? { zero_reason: l.zero_reason } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
+        if (gone()) return;                           // he went on to another screen while it was being saved: he stays there
+        lines.length = 0; $("#srNote").value = ""; draw();           // nothing of it is left here to be sent again, whatever becomes of the page
         // the empty form, with this return first in the list under it. The address is this screen's own, so going to it drew nothing: the
         // lines stayed with the button under the cursor, and Enter four seconds later wrote the same return again (24/12/2026)
         if (location.hash !== "#/supplier-returns") { location.hash = "#/supplier-returns"; return; }
-        await viewSupplierReturns();
+        await viewSupplierReturns().catch(() => {});                // no network just then: this form stays, empty, and the word is «saved»
         $("#srNew input")?.focus();                                 // the next return begins with its supplier
       } catch (err) {
+        if (gone()) { toast(err.message, true); return; }
         SR.busy = false;
         const at = lines[err.details?.line];                        // by its place: one item and lot may stand on two lines
         if (at && err.code === "zero_reason_required") {           // bought, and typed 0: why does it go back for nothing
