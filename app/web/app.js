@@ -11955,7 +11955,7 @@ const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) =
 // The Enter of the next box closed the legal warning unread (24/12/2026), or chose the price of a lot that nobody had looked at (25/12/2026), and that box was on no invoice:
 // it waits, and is added when his hand has closed what stands there. So does one whose code was still coming when any box of the program opened
 const waitsForHand = () => !!$("#regDlg[open], .lotdlg[open]");
-const onceClosed = (then) => { const d = [...document.getElementsByTagName("dialog")].find((x) => x.open && !x.classList.contains("soft")); if (d) d.addEventListener("close", then, { once: true }); else then(); };
+const onceClosed = (then) => { const d = $("dialog[open]:not(.soft, .scan-dialog)"); if (d) d.addEventListener("close", then, { once: true }); else then(); };      // the camera's card stands open for box after box
 const posScanStop = globalThis.PharmScan?.installScanDetector({
   active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || waitsForHand()),
   skip: (el) => el?.id === "posQ",
