@@ -2,8 +2,13 @@
 
 The search box was emptied by the answer of the first one, in the middle of the second one's code. What was left of it was read by itself: the end of «70044»
 is «0044», another item's own code, and that medicine went on the exchange with no word. Every name here is invented."""
+import json
+import shutil
+import subprocess
+import unittest
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from app.catalog import service as cat
 from app.core.clock import local_today
@@ -124,3 +129,27 @@ class TwoBoxesOnTheExchange(APICase):
         self.assertEqual([(r["n"].split()[0], r["q"], r["status"]) for r in sold], [("Corvanol", 1, "completed")])
         self.assertEqual(self.db.one("SELECT COUNT(*) n FROM sale_returns")["n"], 1)
         self.assertEqual(out["errors"], [])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed")
+class WhatTheScannerSent(unittest.TestCase):
+    def test_the_code_is_cut_out_only_when_it_is_a_code_by_itself(self):
+        """The one rule of both search boxes, cut out of app.js: what stands in the box, and the end of it that came at a scanner's pace."""
+        app = (Path(__file__).resolve().parents[1] / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        rule = "\n".join(line for line in app.splitlines() if line.startswith(("const wholeCode = ", "const scanOf = ")))
+        plain, other = "70044123", "70044125"        # eight figures and no check digit: a code of the shop's own
+        cases = (("a whole code behind a name", f"corv{TWO}", TWO, TWO),
+                 ("a code with no check digit behind a letter", f"c{plain}", plain, plain),
+                 ("two codes with no check digit, one behind the other", plain + other, other, other),
+                 ("a figure left in the box, then a whole code", f"5{TWO}", TWO, TWO),
+                 ("a stop inside a whole code: only its end came at the pace", TWO, TWO[3:], TWO),
+                 ("the same, late in the code", TWO, TWO[-4:], TWO),
+                 ("the same, and its end is a whole code too", "6220612345670", "12345670", "6220612345670"),
+                 ("the end of a short code is another item's own code", OWN, OWN[1:], OWN),
+                 ("a short end behind a name", f"corv{OWN}", OWN, f"corv{OWN}"),
+                 ("nothing before it", TWO, TWO, TWO))
+        said = json.loads(subprocess.run([shutil.which("node"), "-e", rule + "\nconsole.log(JSON.stringify(JSON.parse(process.argv[1]).map(([all, last]) => scanOf(all, last))));",
+                                          json.dumps([[box, end] for _, box, end, _ in cases])], capture_output=True, text=True, timeout=30, check=True).stdout)
+        for (what, box, end, code), got in zip(cases, said, strict=True):
+            with self.subTest(what, box=box, end=end):
+                self.assertEqual(got, code)
