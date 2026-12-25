@@ -105,7 +105,9 @@ SHIFT = HEAD + EARLY + r"""
   await go('#/shift'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {}); await p.waitForTimeout(900); await early('preview', '/cash/float-preview', () => p.click('#shClose button.btn.big'));
   // a wrong PIN, and he leaves while it is being checked: the refusal has no box to stand in, so it is said
   await p.route('**/api/approvals/check', async (r) => { await new Promise((ok) => setTimeout(ok, 700)); await r.continue(); });
-  await reason('1111'); await p.click('#delivWhy button[value=ok]'); await p.waitForTimeout(300); await p.goBack(); await p.waitForTimeout(1200); out.wrong = { boxes: await p.locator('dialog[open]').count(), said: await said() };
+  // What was said before is taken away first and the refusal is waited for: on a slow machine it came after a fixed moment, and the yellow note of the step before was read
+  await reason('1111'); await quiet(); await p.click('#delivWhy button[value=ok]'); await p.waitForTimeout(300); await p.goBack();
+  await p.waitForFunction(() => !document.querySelector('#toast').hidden, null, { timeout: 15000 }).catch(() => {}); await p.waitForTimeout(300); out.wrong = { boxes: await p.locator('dialog[open]').count(), said: await said() };
 """ + TAIL
 
 OPEN = HEAD + EARLY + r"""
