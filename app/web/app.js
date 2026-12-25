@@ -11681,10 +11681,13 @@ function drawPos(tabs) {
     const scanOnly = given != null || /^\d{8,}$/.test(v);
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
     const found = await findItems(v, live ? few : FEW, isScan || posShowAll() ? "first" : "only", true, scanOnly, saleId);
-    // a suggestion is for the screen it was asked on. A scan, or an Enter, is for the invoice it was made on, and he may have left that invoice since (moveOn), or this
-    // screen: his box was on no invoice, with no word, and when he was back at once and pressed F9 the sale went out without it (25/12/2026)
-    const left = SALE?.id !== saleId || !q.isConnected;
-    if (live && (left || !current() || mine !== liveSeq)) return;
+    // a suggestion is for the screen it was asked on. The answer of a scan was dropped with it when he had gone to another screen: his box was on no invoice, with no word, and
+    // when he was back at once and pressed F9 the sale went out without it (25/12/2026)
+    if (live && !current()) return;
+    // a scan, or an Enter, made on an invoice he has left since is still for that one (moveOn); a suggestion is not
+    const left = !live && (SALE?.id !== saleId || !q.isConnected);
+    if (!left) if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
+    if (live && !q.isConnected) return;
     // gone: the item he named, with nothing left to sell. The only one he named is the answer of his Enter, whatever guesses came with it:
     // «corvanol 5», Enter, sold the 5 or opened a list of the 5 and the 50, by how fast he had typed
     const res = found.gone ? [found.gone, ...found.items] : live ? found.items : onlyNamed(found);
