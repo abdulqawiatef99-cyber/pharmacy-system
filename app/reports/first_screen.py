@@ -33,11 +33,9 @@ def board(db: Database, ctx: Context, today: date) -> dict | None:
 def _day(db: Database, ctx: Context, day: date) -> dict:
     from ..finance.expenses import profit
     from .day_review import day_review
-    iso, (lo, hi) = day.isoformat(), local_day_bounds(day)
+    iso = day.isoformat()
     r = day_review(db, ctx, iso)
-    out = {"day": iso, "net": r["net_sales"],
-           "n": db.one("SELECT count(*) n FROM sales WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?",
-                       (ctx.org_id, ctx.branch_id, lo, hi))["n"],
+    out = {"day": iso, "net": r["net_sales"], "n": r["sales"]["standing"],
            "closings": [{"difference": s["difference"] or 0, "by": s["closed_by"], "register": s["register_name"]} for s in r["drawer"]["shifts"]]}
     if ctx.can("costs.read"):
         p = profit(db, ctx, iso, iso)
@@ -62,21 +60,34 @@ def _drawers(db: Database, ctx: Context) -> list[dict]:
         " LEFT JOIN users u ON u.id=s.opened_by WHERE s.org_id=? AND s.branch_id=? AND s.status='open' ORDER BY s.opened_at", (ctx.org_id, ctx.branch_id))]
 
 
-def _notices(db: Database, ctx: Context, today: date) -> list[dict]:
-    """What he has not read of the last days about money and somebody else did: of each kind the newest (of the discounts the largest),
-    and how many more there are."""
+def _unread(db: Database, ctx: Context, today: date) -> list[dict]:
+    """What he has not read of the last days about money and somebody else did, the newest first."""
     if not ctx.can("notifications.read"):
         return []
+    return [dict(r) for r in db.all(
+        "SELECT n.id, n.kind, n.severity level, n.title text, n.entity_type, n.entity_id, n.created_at at, u.full_name who, x.discount_total"
+        " FROM notifications n LEFT JOIN users u ON u.id=n.actor_id"
+        " LEFT JOIN sales x ON n.kind='discount' AND x.id=n.entity_id AND x.org_id=n.org_id"
+        " WHERE n.org_id=? AND (n.branch_id IS NULL OR n.branch_id=?) AND n.created_at>=? AND coalesce(n.actor_id,'')<>?"
+        " AND n.kind IN (SELECT value FROM json_each(?))"
+        " AND NOT EXISTS (SELECT 1 FROM notification_reads d WHERE d.notification_id=n.id AND d.user_id=?)"
+        " ORDER BY n.created_at DESC, n.rowid DESC",
+        (ctx.org_id, ctx.branch_id, local_day_bounds(today - timedelta(days=NOTICE_DAYS - 1))[0], ctx.user_id, json.dumps(MONEY), ctx.user_id))]
+
+
+def red_unread(db: Database, ctx: Context, today: date) -> list[str]:
+    """The red ones of them (a shortage, a cancelled invoice, a transfer that did not come), by their titles: what «تعليم الكل كمقروء» would
+    take off his first screen unopened. Nothing for whoever has no such screen."""
+    if not (ctx.can("sales.totals") and ctx.can("cash.see_expected")):
+        return []
+    return [r["text"] for r in _unread(db, ctx, today) if r["level"] == "error"]
+
+
+def _notices(db: Database, ctx: Context, today: date) -> list[dict]:
+    """Of each kind the newest (of the discounts the largest), and how many more there are."""
     kinds: dict[str, list[dict]] = {}
-    for r in db.all("SELECT n.kind, n.severity level, n.title text, n.entity_type, n.entity_id, n.created_at at, u.full_name who, x.discount_total"
-                    " FROM notifications n LEFT JOIN users u ON u.id=n.actor_id"
-                    " LEFT JOIN sales x ON n.kind='discount' AND x.id=n.entity_id AND x.org_id=n.org_id"
-                    " WHERE n.org_id=? AND (n.branch_id IS NULL OR n.branch_id=?) AND n.created_at>=? AND coalesce(n.actor_id,'')<>?"
-                    " AND n.kind IN (SELECT value FROM json_each(?))"
-                    " AND NOT EXISTS (SELECT 1 FROM notification_reads d WHERE d.notification_id=n.id AND d.user_id=?)"
-                    " ORDER BY n.created_at DESC, n.rowid DESC",
-                    (ctx.org_id, ctx.branch_id, local_day_bounds(today - timedelta(days=NOTICE_DAYS - 1))[0], ctx.user_id, json.dumps(MONEY), ctx.user_id)):
-        kinds.setdefault(r["kind"], []).append(dict(r))
+    for r in _unread(db, ctx, today):
+        kinds.setdefault(r["kind"], []).append(r)
     out = []
     for kind in MONEY:
         rows = kinds.get(kind)

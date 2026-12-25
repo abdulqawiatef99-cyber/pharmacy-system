@@ -6,7 +6,7 @@ rule beside a profit of the other. Invented data only."""
 from datetime import timedelta
 
 from app.finance.expenses import profit
-from app.reports import owner, service as reports
+from app.reports import first_screen, owner, service as reports
 from app.reports.day_review import day_review
 from app.reports.owner_summary import day_totals
 from app.sales.service import Sales, cancelled_later
@@ -56,7 +56,7 @@ class Order(Case):
         if last is None:
             s, d = self.s.day_summary(self.ctx, a), day_review(self.db, self.ctx, a)
             out["sale screen"] = (s["total"] - s["returns"], s["n"], int(round(float(s["gross_profit_egp"]) * 100)))
-            out["day review"] = (d["net_sales"], d["sales"]["n"] - d["sales"]["voided_count"])
+            out["day review"] = (d["net_sales"], d["sales"]["standing"])
         return out
 
 
@@ -67,11 +67,31 @@ class TestEveryPlaceSaysTheSame(Order):
         self.s.void(self.ctx, sid, "العميل لغى الأوردر")
         now = self.read(YESTERDAY)
         self.assertEqual(now, was)
-        for day, net, n, gross, off in ((YESTERDAY, 31_000, 2, 7_000, 500), (TODAY, -11_000, 0, -3_000, -500)):
+        for day, net, n, gross, off in ((YESTERDAY, 31_000, 2, 7_000, 500), (TODAY, -11_000, 1, -3_000, -500)):       # today's own invoice stands: the order takes its money, not its number
             for where, got in self.read(day).items():
                 self.assertEqual(got[:2], (net, n), (day, where))
             self.assertEqual(self.read(day)["profit"][2:], (gross, off))
             self.assertEqual(self.read(day)["sale screen"][2], gross)
+
+    def test_the_number_of_a_day_is_never_below_none_nor_less_than_what_stands(self):
+        """Yesterday's order comes back before today's first sale: every place said «-1» invoices, and 2 when three stood (the reader of the first screen)."""
+        it = self.item("Zan Early")
+        self.buy(it, 30, 8000)
+        sid = self.order(it, 1)
+        self.yesterday(sid, self.sell(it, 1)["id"])
+        self.s.void(self.ctx, sid, "العميل لغى الأوردر")
+        staff = lambda: [(x["n"], x["lines"]) for x in owner.staff_performance(self.db, self.ctx, TODAY.isoformat(), TODAY.isoformat())["rows"]]         # noqa: E731
+        first = lambda: {k: board[k]["n"] for board in [first_screen.board(self.db, self.ctx, TODAY)] for k in ("today", "yesterday")}                 # noqa: E731
+        self.assertEqual(({got[:2] for got in self.read(TODAY).values()}, staff(), first()), ({(-10_000, 0)}, [(0, 0)], {"today": 0, "yesterday": 2}))
+        rows = reports.sales_report(self.db, self.ctx, YESTERDAY.isoformat(), TODAY.isoformat())["daily"]
+        self.assertEqual([(d["n"], d["total"]) for d in rows], [(1, 20_000), (0, -10_000)])
+        for _ in range(3):
+            self.sell(it, 1)
+        self.s.void(self.ctx, self.sell(it, 1)["id"], "غلط في الصنف")                                    # one of today's own, cancelled today
+        self.assertEqual(({got[:2] for got in self.read(TODAY).values()}, staff(), first()), ({(20_000, 3)}, [(3, 3)], {"today": 3, "yesterday": 2}))
+        self.assertEqual({got[:2] for got in self.read(YESTERDAY, TODAY).values()}, {(40_000, 4)})      # the two days together: four stand
+        rows = reports.sales_report(self.db, self.ctx, YESTERDAY.isoformat(), TODAY.isoformat())["daily"]
+        self.assertEqual([(d["n"], d["total"]) for d in rows], [(1, 20_000), (3, 20_000)])               # each day's money as it moved, and its own invoices that stand
 
     def test_a_page_that_was_read_yesterday_says_the_same_to_the_letter(self):
         """Every figure, every person, hour and item of it, not its totals alone."""

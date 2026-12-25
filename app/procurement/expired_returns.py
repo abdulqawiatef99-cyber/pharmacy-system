@@ -279,14 +279,20 @@ def board(db: Database, ctx: Context) -> dict:
             "suppliers": sorted(({"id": i, "name": n} for i, n in names.items()), key=lambda s: s["name"] or "")}
 
 
+# For a balance `sb`: more units than the register holds of its lot. What was put apart for the supplier keeps its balance until he takes it, and
+# nobody is told to take it off the shelf again (24/12/2026).
+STILL_ON_THE_SHELF = (" AND sb.qty>(SELECT coalesce(sum(r.qty_base),0) FROM expired_register r LEFT JOIN expired_requests q ON q.id=r.request_id AND q.org_id=r.org_id"
+                      "  WHERE r.org_id=sb.org_id AND r.branch_id=sb.branch_id AND r.item_id=sb.item_id AND r.batch_id=sb.batch_key AND r.undone_at IS NULL"
+                      "  AND q.closed_at IS NULL)")
+
+
 def to_ask(db: Database, org_id: str, today: date) -> tuple[int, str | None]:
     """For the bell: how many expired lots can still be asked for in time and have units that are not in the register, and the last day of
     the nearest."""
     last = f"date(b.expiry_date,'+{RULES['request_days']} days')"
     r = db.one(f"SELECT count(*) n, min({last}) first FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.qty>0"
                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND {LAST_DAY}<? AND {last}>=?"
-               " AND sb.qty>(SELECT coalesce(sum(r.qty_base),0) FROM expired_register r LEFT JOIN expired_requests q ON q.id=r.request_id AND q.org_id=r.org_id"
-               "  WHERE r.org_id=sb.org_id AND r.branch_id=sb.branch_id AND r.batch_id=sb.batch_key AND r.undone_at IS NULL AND q.closed_at IS NULL)",
+               + STILL_ON_THE_SHELF,
                (org_id, today.isoformat(), max(today.isoformat(), RULES["starts"])))
     return r["n"], r["first"]
 
