@@ -8,6 +8,8 @@ from tests.pos_browser import run_node
 from tests.test_api import APICase
 from tests.test_camera_one_after_another_browser import A, B, UNKNOWN, film
 
+ELSEWHERE = "2991000000047"
+
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
@@ -25,7 +27,10 @@ const { chromium } = require('playwright');
     await until(() => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#cntSave'));
     out.names.push(await p.evaluate(() => document.querySelector('.cnt-form > b').textContent));
     await p.fill('#cntQty', qty); await p.tap('#cntSave'); await until(card);
-    if (qty === '3') { await until(() => /ليس على صنف/.test(document.querySelector('#toast').innerText)); await until(card); out.unknown = await p.evaluate(() => [window.__beeps.slice(-3), !!document.querySelector('#cntSave')]); }
+    if (qty === '3') { await until(() => /ليس على صنف/.test(document.querySelector('#toast').innerText)); await until(card); out.unknown = await p.evaluate(() => [window.__beeps.slice(-3), !!document.querySelector('#cntSave')]);
+      // a box of another shelf: refused when it is saved, and the camera is there again for the next one
+      await until(() => document.querySelector('dialog.scan-dialog')?.hidden && document.querySelector('#cntSave')); await p.fill('#cntQty', '9'); await p.tap('#cntSave'); await until(() => /خارج نطاق/.test(document.querySelector('#toast').innerText)); await until(card);
+      out.outside = await p.evaluate(() => [window.__beeps.slice(-2), !!document.querySelector('#cntSave')]); }
   }
   await p.evaluate(() => { window.__track = document.querySelector('dialog.scan-dialog video').srcObject.getVideoTracks()[0]; location.hash = '#/counts'; });
   await until(() => !document.querySelector('dialog.scan-dialog')); out.track = await p.evaluate(() => window.__track.readyState);
@@ -39,11 +44,13 @@ class TestAShelfByTheCamera(APICase):
     def test_box_after_box(self):
         ids = [catalog.create_item(self.db, self.ctx, {"name_en": n, "pack_size": 1, "public_price": 1000}, barcodes=[c]) for n, c in (("Camera Item One", A), ("Camera Item Two", B))]
         sid = Counting(self.db).create(self.ctx, title="رف", scope="items", item_ids=ids)
-        path = film(self.tmp / "count.mjpeg", [(None, 20), (A, 120), (None, 45), (UNKNOWN, 120), (None, 45), (B, 900)])
+        catalog.create_item(self.db, self.ctx, {"name_en": "Camera Item Elsewhere", "pack_size": 1, "public_price": 1000}, barcodes=[ELSEWHERE])      # on no shelf of this count
+        path = film(self.tmp / "count.mjpeg", [(None, 20), (A, 120), (None, 45), (UNKNOWN, 120), (None, 45), (ELSEWHERE, 120), (None, 45), (B, 900)])
         out = run_node(self, SCRIPT, "owner", OWNER_PW, path, sid)
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["names"], ["CAMERA ITEM ONE", "CAMERA ITEM TWO"])
         self.assertEqual(out["unknown"], [[1760, 330, 262], False], "a code of no item: two low notes, nothing to write in, and the camera again")
+        self.assertEqual(out["outside"], [[330, 262], False], "a box that is not of this count: two low notes, its number gone, and the camera again")
         rows = self.db.all("SELECT i.name_en, e.qty FROM count_entries e JOIN items i ON i.id=e.item_id WHERE e.session_id=? ORDER BY e.qty", (sid,))
         self.assertEqual([tuple(r) for r in rows], [("Camera Item One", 3), ("Camera Item Two", 4)])
         self.assertEqual(out["track"], "ended", "the camera stayed on after he left the screen")

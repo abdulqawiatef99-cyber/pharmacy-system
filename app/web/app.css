@@ -450,6 +450,10 @@ a { color: var(--brand); }
 @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
 /* a customer: on a wide screen his data is always open, with no line of its own. On a phone his debt, what he pays and his account come first */
 @media (min-width: 701px) { .cu-data[open] > summary { display: none; } }
+/* nothing is wider than the phone: a form in a row and a framed part are as narrow as the glass. One of them 6 px too wide moved the whole screen, its bar with it */
+@media (max-width: 700px) { #app :is(fieldset, .row > form) { min-inline-size: 0; } }
+/* 360 px across is the common phone: two figures stand in a row there too */
+@media (max-width: 380px) { .totals { grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); } .totals > div { padding: 10px; } .totals > div > b { font-size: 1.125rem; } }
 @media (max-width: 700px) { #cAccount { order: -1; } .cu-data > summary, #shWell > summary { padding-block: 10px; min-block-size: 44px; } }
 .bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; align-items: end; height: 130px; }
 .bars > div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; }
@@ -754,6 +758,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, .15); color: var(--ink); }
 .spOpt { padding: 6px 10px; cursor: pointer; font-size: .875rem; }
 .spOpt small { color: var(--muted); }
+@media (max-width: 700px) { .spOpt { display: flex; align-items: center; gap: 8px; min-block-size: 44px; } }      /* a supplier under a thumb: 34 px, and the one beside it was taken */
 .spOpt.on, .spOpt:hover { background: var(--line-soft); }
 .spNone { padding: 6px 10px; font-size: .875rem; }
 
@@ -1238,6 +1243,9 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-entry .res > .btn { flex: 1 1 4.25rem; padding: 2px 4px; line-height: 1.2; white-space: normal; }
   .pos-book.pos-book-tab { order: 1; }                                 /* the invoices first */
   .pos-work .tabs .tab.on { order: -1; }                               /* and his own before one that is open at the counter: it was out of sight */
+  .pos-work .tabs .tab.add { order: 2; position: sticky; inset-inline-end: 0; font-size: 0; }      /* the next customer's: always at the end of what is seen */
+  .pos-work .tabs .tab.add::before { content: "+"; font-size: 1.25rem; }
+  .pos-work .tabs .tab.add kbd { display: none; }                      /* its key is in its title */
   /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
      whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
      thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on
@@ -1483,6 +1491,13 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-summary .invoice-actions { flex-wrap: nowrap; }
   .purchase-summary #approve { flex: 1 1 auto; }
   .purchase-workspace { --invoice-dock-size: 11rem; }
+}
+/* 360 px across: the names of the boxes in one line each and the two buttons at the foot in one row, so that «إضافة» stands over the totals and not under them */
+@media screen and (max-width: 380px) {
+  #qa > .row > .row > label.f { font-size: .75rem; white-space: nowrap; }
+  .purchase-summary .totals div { font-size: .6875rem; }
+  #app .purchase-summary .invoice-actions .btn { padding-inline: 6px; font-size: .8125rem; }
+  .purchase-workspace { --invoice-dock-size: 9.75rem; }
 }
 /* the boxes above the lines too, on a phone held upright. Not up to 700px: there the taller boxes push the quick-add
    row under a bar that stands at the bottom (tests/test_u2_topbar_places_layout.py, 700x900). */

@@ -50,13 +50,14 @@ EVERY = ENTER + r"""
     }
     return bad;
   };
-  const out = { cut: {}, turned: {}, figures: 0, errors };
+  const out = { cut: {}, turned: {}, wider: {}, figures: 0, errors };
   for (const width of [390, 360]) {
     await p.setViewportSize({ width, height: 844 }); await p.goto(base + '/#/home'); await p.reload(); await p.waitForSelector('#app h1, #app h2');
     for (const screen of JSON.parse(list)) {
       await p.evaluate((h) => { location.hash = h; }, '#/' + screen); await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {}); await p.waitForTimeout(150);
       const [n, cut, some] = await p.evaluate(look); out.figures += n; if (cut) out.cut[`${width} ${screen}`] = [cut, ...some];
       const wrong = await p.evaluate(turned); if (wrong.length) out.turned[`${width} ${screen}`] = wrong.slice(0, 4);
+      const wider = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (wider > 0) out.wider[`${width} ${screen}`] = wider;       // a phone draws the whole screen askew for it
     }
   }
 """ + LEAVE
@@ -106,6 +107,7 @@ class TestNoFigureIsCutOnAPhone(DBTestCase):
         self.maxDiff = None
         self.assertEqual(out["cut"], {})
         self.assertEqual(out["turned"], {}, "a figure and its words are read in another order")
+        self.assertEqual(out["wider"], {}, "a screen wider than the glass")
 
     def test_what_a_table_did_the_cards_do(self):
         days.TestEveryScreen.every_screen(self)

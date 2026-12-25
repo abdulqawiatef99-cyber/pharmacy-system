@@ -4542,7 +4542,8 @@ async function purchaseTabs(curId) {
   box.innerHTML = drafts.map((d) => { const name = `${esc(d.supplier_name || "مورد؟")}${d.invoice_no ? ` · ${esc(d.invoice_no)}` : ""}`;
     return `<a class="tab ${d.id === curId ? "on" : ""}" href="#/purchases/${esc(d.id)}" title="${name}">${name}</a>`; }).join("")
     + `<button class="tab add" id="pNew">+ فاتورة شراء</button>`;
-  box.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });      // the open one is always in sight
+  // the open one is always in sight. On a phone the strip is as wide as the glass and nothing of it hides: asked for there, the whole page went up to it
+  if (box.scrollWidth > box.clientWidth) box.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
   $("#pNew").addEventListener("click", async (e) => {
     const b = e.currentTarget;
     if (b.disabled) return;
@@ -4836,6 +4837,8 @@ async function viewInvoice(id) {
   const restore = screenRestoreFor("purchases", `#/purchases/${id}`);
   renderInvoice();
   screenPurchaseMemory(restore);
+  // on a phone the box he scans in stood at 900 px, under what is written already: an invoice by hand that has its supplier opens there. Back again: where he was
+  if (PHONE.matches && !restore && !SPOT && CUR.invoice.source_type === "manual" && CUR.invoice.supplier_id) requestAnimationFrame(() => $("#qa")?.scrollIntoView({ block: "start" }));
 }
 
 app.addEventListener("change", async (e) => {
@@ -6870,6 +6873,10 @@ async function viewCountSession(id, knownPage = null) {
       if (err.code === "repeat_add") { saving = false; if (confirm(err.message)) return await save(recount, true); toast("ماتضافش تاني"); return; }
       // a counted figure above 10,000 needs a written reason, and one far from the system's needs a confirmation
       if (err.code === "count_reason_required") { saving = false; const why = prompt(err.message); if (why && why.trim()) return await save(recount, confirmRepeat, why.trim(), confirmBig); toast(err.message, true); return; }
+      if (err.code === "out_of_scope") {          // nothing of it is his to correct: its number goes, and the camera is ready for the next box
+        COUNT_ITEM = null; $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
+        if (CAM) { beep(false); CAM.next(); }
+      }
       if (err.code === "count_big_difference") { saving = false; if (confirm(err.message)) return await save(recount, confirmRepeat, reason, true); toast(err.message, true); return; }
       toast(err.message, true);
     } finally { saving = false; }
@@ -13943,6 +13950,7 @@ async function viewShift(opts = {}) {
     ? `<a href="#" id="shDeliv"><span>كاش مع المندوب لكل الأدراج</span> — ${nCourier === 2 ? "" : nCourier + " "}${courierWord}</a>${courierMoney}`
     : `<span class="muted">مفيش كاش مع المندوب</span>`}</p><div id="shDelivBox"></div>`;
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشيفت المفتوح — ${esc(sh.register_name)}</h1><span class="muted">من ${esc(stamp(sh.opened_at))}</span>${deviceLink}</div>${moneyLink}
+    ${PHONE.matches && ME.permissions.includes("cash.close") ? `<button type="button" class="btn" id="shToCount">عُدّ الخزينة وأغلق الشيفت</button>` : ""}
     ${sh.blind ? `<p class="badge b-info">ℹ عُدّ النقدية في الخزينة فئةً فئة واكتب العدد. تظهر النتيجة بعد الإغلاق.</p>`
     : `<div class="totals"><div>البداية<b>${money(sh.opening_cash)}</b></div>${sh.delivery_in_count ? `<div>مبيعات الصيدلية النقدية<b>${money(sh.store_cash_sales)}</b></div><div>فلوس توصيل استلمتها<b>${money(sh.delivery_in)}</b><span>${sh.delivery_in_count} ${sh.delivery_in_count === 1 ? "فاتورة" : "فواتير"}${sh.delivery_in_old_count ? ` · <span>منها من شيفتات قديمة</span> ${money(sh.delivery_in_old)}` : ""}</span></div>` : `<div>مبيعات نقدي<b>${money(k.sale || 0)}</b></div>`}
       <div>مرتجع وإلغاء<b>${money((k.refund || 0) + (k.void || 0))}</b></div><div>تحصيل آجل<b>${money(k.customer_payment || 0)}</b></div>
@@ -13950,7 +13958,6 @@ async function viewShift(opts = {}) {
       ${(sh.by_channel || []).map((c) => `<div>${c.method === "card" ? "بطاقة" : "تحويل"} — ${esc(c.channel)}
         <b>${money(c.amount - (c.refunded || 0))}</b>${c.refunded ? `<span>مبيعات ${money(c.amount)} · مرتجع ${money(c.refunded)}</span>` : ""}</div>`).join("")}
       ${sh.with_courier ? `<div>مع مندوب التوصيل لكل الأدراج<b>${money(sh.with_courier)}</b><span class="badge b-warn">⚠ لم تُسلَّم بعد</span></div>` : ""}</div>`}
-    ${PHONE.matches && ME.permissions.includes("cash.close") ? `<button type="button" class="btn mt" id="shToCount">عُدّ الخزينة وأغلق الشيفت</button>` : ""}
     ${courierLine}
     ${ME.permissions.includes("cash.close") ? `<p class="noprint"><a href="#/change-count">عدّ الفكة</a> <span class="badge b-warn" id="shChangeDue" hidden>حان موعده</span></p>` : ""}
     ${sh.refund_payments?.length ? `<details class="mt"><summary>تفاصيل مبالغ المرتجعات</summary>
