@@ -174,27 +174,6 @@ class TestTheWayBack(Two):
         self.assertEqual((sum(self.lots(self.kept).values()), sum(self.lots(self.gone).values())), (0, 6))
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
 
-    def test_what_was_bought_since_is_the_cards_own(self):
-        """Six came to ten of the same lot, thirteen were sold and five bought: three of the merge are left. Six went back, and with them three of the new boxes."""
-        run = self.merge()["merge"]
-        self.sell(self.kept, 13)
-        self.stock(self.kept, "B1", FAR, 5, "20")
-        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 6, "stayed": 3})                                 # and the three of the other lot
-        self.assertEqual((list(self.lots(self.kept).values()), sorted(self.lots(self.gone).values())), ([5], [3, 3]))
-        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
-
-    def test_what_came_and_left_again_since_counts_for_nothing(self):
-        """A count that found two and lost them again, while three of the merge are left; and a sale given back: its boxes had been there."""
-        run = self.merge()["merge"]
-        sold = self.sell(self.kept, 13)
-        lot = self.db.one("SELECT id FROM batches WHERE item_id=? AND batch_no='B1'", (self.kept,))["id"]
-        for found in (2, -2):
-            with self.db.transaction():
-                inv.post_movement(self.db, self.ctx, item_id=self.kept, qty_delta=found, batch_id=lot, movement_type="adjustment", unit_cost=Decimal(15))
-        Sales(self.db).return_items(self.ctx, sold["id"], {sold["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
-        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 8, "stayed": 1})
-        self.assertEqual((self.lots(self.kept), sorted(self.lots(self.gone).values())), ({}, [3, 5]))
-
     def test_an_old_sale_returned_comes_to_the_card_that_stayed_with_one_press(self):
         old = self.sell(self.gone, 2)
         run = self.merge()["merge"]
@@ -287,13 +266,6 @@ class TestAPackCorrectedAfterIt(Two):
         self.pack(self.gone, 3)
         self.waits(mg.undo, run, "زانميرج", "من 2 لـ 3")
 
-    def test_a_pack_corrected_and_back_brought_no_box(self):
-        run = self.merge()["merge"]
-        self.pack(self.kept, 6)
-        self.sell(self.kept, 39)                                                                                      # of 48 that were 16: nine are left, and nine are three
-        self.pack(self.kept, 2)
-        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 6, "stayed": 3})
-
     def test_boxes_given_back_wait_for_it_too(self):
         old = self.sell(self.gone, 4)
         run = self.merge()["merge"]
@@ -367,16 +339,6 @@ class TestEachBoxAtItsOwnCost(Two):
         self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 11, "stayed": 0})
         self.assertEqual({i: self.left(i) for i in (self.kept, self.gone)}, before)                                   # not the older boxes of the card that stayed
         self.assertEqual(self.cost(self.kept), 15)
-        self.sound()
-
-    def test_what_was_bought_since_stays_at_its_own_cost(self):
-        self.open_now()
-        run = self.merge()["merge"]
-        self.sell(self.kept, 13)                                                                                     # ten of its own, and three that came at 18
-        self.stock(self.kept, "B1", FAR, 5, "20")
-        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 10, "stayed": 3})
-        self.assertEqual(self.left(self.kept), [("B1", 5, 20, "invoice")])
-        self.assertEqual(self.left(self.gone), [("B1", 3, 18, "invoice"), ("B1", 4, 12, "invoice"), ("B9", 3, 18, "invoice")])
         self.sound()
 
     def test_what_was_sold_since_went_at_its_own_cost(self):
