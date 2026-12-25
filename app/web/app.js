@@ -1360,11 +1360,13 @@ function leavesWithScreen(d) {
   onClosed(d, () => window.removeEventListener("hashchange", go));
   return d;
 }
-// The browser says that a box was closed a frame after it, and by then the same box may stand open with its next question: that closing was of the question
-// before, and answers nothing of this one. It told a second approval «no»: the owner's PIN was taken and the discount was never sent, in silence (25/12/2026)
+// A box hears its own closing. The browser tells of it a frame late, and by then the same box may stand open with its next question: a second approval was
+// told «no» by the closing of the first, the owner's PIN was taken and the discount was never sent, in silence (25/12/2026). What waited for the question
+// before hears that it is closed when the next one is asked, if nobody has told it by then
 function onClosed(d, then) {
-  const heard = () => { if (d.open) return; d.removeEventListener("close", heard); then(); };
-  d.addEventListener("close", heard);
+  const tell = () => { if (!d.open) d.waiting.splice(0).forEach((heard) => heard()); };
+  if (d.waiting) tell(); else { d.waiting = []; d.addEventListener("close", tell); }
+  d.waiting.push(then);
 }
 async function withBusy(btn, fn) {
   if (btn?.disabled) return;

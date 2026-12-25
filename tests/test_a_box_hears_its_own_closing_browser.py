@@ -3,6 +3,7 @@
 The box of an approval is one element, used again for the next question. The browser says that a box was closed a frame after it, and when the next one of the
 same write stood open by then, that word was taken for its own: the owner's PIN was right, the server took it, and the discount, or the return whose money was
 in the customer's hand, was never written, in silence. The same word took away what closes a box with its screen: the second one stayed over the next screen."""
+import json
 from datetime import timedelta
 from decimal import Decimal
 
@@ -17,6 +18,7 @@ from tests.pos_browser import LOGIN, run_node
 from tests.test_api import APICase
 
 PW, PIN = "Staff-Pass-2026", "9753"
+NOTE = "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني"
 
 HEAD = r"""
 const { chromium } = require('playwright');
@@ -28,15 +30,16 @@ const { chromium } = require('playwright');
   // the browser's word comes when the next box stands open already: by itself in one run of two, here every time (with no next box: after a second)
   const LATE = () => addEventListener('close', (e) => {
     const box = e.target, since = Date.now();
-    if (!e.isTrusted || box.id !== 'approveDlg') return;
+    if (!e.isTrusted || !['approveDlg', 'pinLimitedDlg'].includes(box.id)) return;
     e.stopImmediatePropagation();
     const give = () => (box.open || Date.now() - since > 1000 ? box.dispatchEvent(new Event('close')) : setTimeout(give, 4)); give();
   }, true);
   await p.addInitScript(LATE); await p.evaluate(LATE);
   const sent = []; p.on('request', (r) => { if (/\/api\/sales\//.test(r.url()) && r.method() !== 'GET' && !/"preview":true/.test(r.postData() || '')) sent.push(r.headers()['x-approval'] ? 'approved' : 'asked'); });
   // the next box, never the same one twice; and his PIN in it
-  const box = async () => { await p.waitForFunction(() => { const f = document.querySelector('#approveDlg[open] form'); return f && !f.dataset.seen && (f.dataset.seen = 1); }, null, { timeout: 15000 }); return p.innerText('#approveDlg'); };
+  const box = async (id = '#approveDlg') => { await p.waitForFunction((b) => { const f = document.querySelector(b + '[open] form'); return f && !f.dataset.seen && (f.dataset.seen = 1); }, id, { timeout: 15000 }); return p.innerText(id); };
   const approve = async () => { await p.fill('#approveDlg [name=pin]', PIN); await p.click('#approveDlg [value=ok]'); };
+  const said = () => p.evaluate(() => { const t = document.querySelector('#toast'), was = t.hidden ? null : [t.className, t.innerText]; t.hidden = true; return was; });
   const rest = async (name, did) => { await did(); await p.waitForTimeout(1300); out[name] = { boxes: await p.locator('dialog[open]').count(), sent: sent.splice(0) }; };
 """
 TAIL = r"""
@@ -58,12 +61,25 @@ DISCOUNT = HEAD + r"""
   await again('20', 8, 'left', () => p.goBack());
 """ + TAIL
 
-# a late return of a colleague's invoice needs two rights: a box to open it, then two for the one save
 RETURN = HEAD + r"""
-  await p.goto(base + '/#/sales/' + what); await box(); await approve(); await p.waitForSelector('[data-ret]'); await p.fill('[data-ret]', '1'); await p.fill('#rReason', 'العميل غيّر رأيه');
-  await p.click('#rGo'); await p.waitForSelector('#rConfirm[open]'); await p.waitForTimeout(1100); await p.click('#rConfirm [value=ok]');
-  out.first = await box(); await approve(); out.second = await box(); await rest('return', approve);
-  out.papers = await p.locator('[data-print=return]').count();
+  const [late, other] = what.split(' ');
+  const fresh = () => p.evaluate(() => document.querySelectorAll('[data-ret]').forEach((x) => x.remove()));      // of the invoice he leaves
+  const open = async (id) => { await fresh(); await p.goto(base + '/#/sales/' + id); await box(); await approve(); await p.waitForSelector('[data-ret]'); };
+  const save = async () => { await p.fill('[data-ret]', '1'); await p.fill('#rReason', 'العميل غيّر رأيه'); await p.click('#rGo'); await p.waitForSelector('#rConfirm[open]'); await p.click('#rConfirm [value=ok]'); return box(); };
+  // he leaves the box of a save, and the invoice he comes back to asks at once: the save is told that it was left then, and the new box waits for a PIN of its own
+  await open(other); await open(late); await save(); await said(); await fresh(); sent.length = 0; await p.goBack(); await box(); out.left = await said();
+  await rest('next', approve); out.next.said = await said(); out.next.opened = await p.locator('[data-ret]').count();
+  // a late return of a colleague's invoice needs two rights: two boxes for the one save
+  await open(late); const first = await save(); sent.length = 0; await approve(); out.two = first !== await box(); await rest('return', approve); out.papers = await p.locator('[data-print=return]').count();
+""" + TAIL
+
+# signed in with his PIN alone: two screens that it does not open, one after the other. The box of the second one still opens it with the owner's PIN
+PIN_SESSION = HEAD + r"""
+  await p.evaluate(async (who) => { const send = (path, body) => fetch('/api/auth/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: JSON.stringify(body) }); await send('logout', {}); await send('pin', who); }, JSON.parse(what));
+  await p.goto(base + '/#/home'); await p.reload(); await p.waitForSelector('#app h1, #app h2');
+  await p.goto(base + '/#/suppliers'); await box('#pinLimitedDlg'); await p.goto(base + '/#/counts'); await box('#pinLimitedDlg');
+  await p.waitForTimeout(300); await p.click('#pinLimitedDlg [value=approve]'); await box(); await approve(); await p.waitForFunction(() => !document.querySelector('dialog[open]'));
+  await p.waitForTimeout(700); out.at = await p.evaluate(() => [location.hash, document.querySelectorAll('dialog[open]').length, document.querySelector('#app h1').innerText]); out.said = await said();
 """ + TAIL
 
 
@@ -74,7 +90,7 @@ class TestABoxHearsItsOwnClosing(APICase):
         people.set_pin(self.db, self.ctx, self.ctx.user_id, PIN)
         asst = people.add_user(self.db, self.ctx, username="asst", full_name="كريم سامي", password=PW, role_code="assistant")
         people.set_discount(self.db, self.ctx, asst, 500)                          # a limit of his own, so the field is there
-        people.add_user(self.db, self.ctx, username="hany", full_name="هاني سامي", password=PW, role_code="pharmacist")
+        self.hany = people.add_user(self.db, self.ctx, username="hany", full_name="هاني سامي", password=PW, role_code="pharmacist", pin="8642")
         self.item = cat.create_item(self.db, self.ctx, {"name_en": "Zentrovex 20mg 20 tab", "pack_size": 2, "base_unit_name": "شريط", "public_price": 9000}, force=True)
         with self.db.transaction():
             lot = inv.get_or_create_batch(self.db, self.ctx, self.item, "A", (local_today() + timedelta(days=400)).isoformat())
@@ -102,11 +118,18 @@ class TestABoxHearsItsOwnClosing(APICase):
                                "left": {"boxes": 0, "sent": ["approved", "asked"], "line": [8, 1000]}})
 
     def test_a_save_that_needs_two_rights(self):
-        s, sale, _ = self.open_invoice(self.login("hany", PW))
-        done = s.complete(self.login("hany", PW), sale, paid_cash=9000)
+        hany, sold = self.login("hany", PW), []
+        for _ in range(2):
+            s, sale, _ = self.open_invoice(hany)
+            done = s.complete(hany, sale, paid_cash=9000)
+            sold.append(sale)
         with self.db.transaction():
-            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (accounts.iso(accounts.parse_iso(done["completed_at"]) - timedelta(days=30)), sale))
-        out = self.run_it(RETURN, sale)
-        self.assertNotEqual(out.pop("first"), out.pop("second"))
-        self.assertEqual(out, {"return": {"boxes": 0, "sent": ["asked", "approved", "approved"]}, "papers": 1})
-        self.assertEqual([r["total"] for r in self.db.all("SELECT total FROM sale_returns WHERE sale_id=?", (sale,))], [4500])      # one strip, once
+            self.db.execute("UPDATE sales SET completed_at=? WHERE id=?", (accounts.iso(accounts.parse_iso(done["completed_at"]) - timedelta(days=30)), sold[1]))
+        out = self.run_it(RETURN, f"{sold[1]} {sold[0]}")
+        self.assertEqual((out.pop("left"), out.pop("next")), (["warn", NOTE], {"boxes": 0, "sent": [], "said": None, "opened": 1}))
+        self.assertEqual(out, {"two": True, "return": {"boxes": 0, "sent": ["approved", "approved"]}, "papers": 1})
+        self.assertEqual([(r["sale_id"], r["total"]) for r in self.db.all("SELECT sale_id, total FROM sale_returns")], [(sold[1], 4500)])      # one strip, once
+
+    def test_two_screens_that_his_pin_does_not_open(self):
+        out = self.run_it(PIN_SESSION, json.dumps({"user_id": self.hany, "pin": "8642"}))
+        self.assertEqual(out, {"at": ["#/counts", 0, "الجرد"], "said": None})
