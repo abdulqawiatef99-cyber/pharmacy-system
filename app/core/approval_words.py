@@ -16,7 +16,7 @@ import re
 
 from ..db import Database
 from .clock import local_date_of, local_today
-from .errors import Conflict
+from .errors import Conflict, DomainError
 from .messages import msg, translate
 from .numbers import whole_number
 from .permissions import Context
@@ -254,7 +254,7 @@ def _discount(q):
 
 def _void(q):
     s = q.sale()
-    seen = s and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
+    seen = s and q.ctx.can("sales.read") and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
     return [*q.whose(s),
             (msg("approval.fact_total"), q.money(s["total"]) if seen else None),
             (msg("approval.fact_reason"), q.typed("reason"))]
@@ -328,6 +328,149 @@ def _new_item(q):
             (msg("approval.fact_price_new"), q.money(q.body.get("public_price")))]
 
 
+def _place(q, source) -> str:
+    """The money place he chose, by the name its own list gives it. Whoever never saw that list knows no account's id."""
+    from ..finance import money
+    source = str(source or "")
+    if source in (money.OUTSIDE, money.DRAWER):
+        return q.words(money.source_label(q.db, q.ctx, source))
+    try:
+        return money.source_label(q.db, q.ctx, money.resolve(q.db, q.ctx, source))
+    except DomainError:                                              # a standard one nobody has used yet, or none at all
+        return q.words(money.STANDARD_ACCOUNTS[source][1] if source in money.STANDARD_ACCOUNTS else msg("approval.not_said"))
+
+
+def _named(q, table: str, ref) -> str | None:
+    """A supplier or a customer, by the id he sent."""
+    r = q.db.one(f"SELECT name FROM {'suppliers' if table == 'suppliers' else 'customers'} WHERE id=? AND org_id=?", (str(ref or ""), q.ctx.org_id))
+    return r["name"] if r and q.ctx.can("purchases.read" if table == "suppliers" else "sales.read") else None
+
+
+def _supplier_pay(q):
+    from ..finance import money, reconcile
+    b, source = q.body, q.body.get("source")
+    paid, cut = _whole(b.get("amount")), _whole(b.get("discount") or 0)
+    if b.get("discount_bp") not in (None, ""):                       # a percent of what is settled: the money is what is left of it
+        try:
+            paid, cut = reconcile.split_payment(settle=_whole(b.get("settle")), percent_bp=_whole(b["discount_bp"]))
+        except DomainError:
+            paid = cut = None
+    elif source in (None, "") and b.get("discount") in (None, "", 0) and b.get("method") in (None, "", "drawer"):      # an older screen
+        source = money.DRAWER
+    return [(msg("approval.fact_supplier"), _named(q, "suppliers", q.ids["id"])),
+            (msg("approval.fact_amount"), q.figure(paid)),
+            (msg("approval.fact_cut"), q.money(cut) if cut else None),
+            (msg("approval.fact_from_place"), _place(q, source or money.OUTSIDE)),
+            (msg("approval.fact_reason"), q.typed("note", "ref"))]
+
+
+def _transfer(q):
+    return [(msg("approval.fact_amount"), q.figure(q.body.get("amount"))),
+            (msg("approval.fact_from_place"), _place(q, q.body.get("from"))),
+            (msg("approval.fact_to_place"), _place(q, q.body.get("to"))),
+            (msg("approval.fact_reason"), q.typed("note"))]
+
+
+def _owner_money(q):
+    from ..finance.money import KINDS
+    kind = q.body.get("kind")
+    q.title = KINDS[kind] if kind in ("owner_withdrawal", "owner_deposit") else None
+    return [(msg("approval.fact_amount"), q.figure(q.body.get("amount"))),
+            (msg("approval.fact_to_place") if kind == "owner_deposit" else msg("approval.fact_from_place"), _place(q, q.body.get("account"))),
+            (msg("approval.fact_reason"), q.typed("note"))]
+
+
+def _balance(q):
+    """An account whose balance is written by hand: counted, or corrected."""
+    left = q.body.get("counted" if q.ids["kind"] == "count" else "correct_balance")
+    return [(msg("approval.fact_place"), _place(q, q.ids["id"])),
+            (msg("approval.fact_balance"), q.figure(left)),
+            (msg("approval.fact_reason"), q.typed("reason"))]
+
+
+def _to_credit(q):
+    s = q.sale()
+    seen = s and q.ctx.can("sales.read") and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
+    return [*q.whose(s),
+            (msg("approval.fact_customer"), _named(q, "customers", s["customer_id"]) if seen else None),
+            # exact, as delivery_credit.to_credit writes it: the cash rounding leaves with the cash
+            (msg("approval.fact_credit"), q.money(s["paid_cash"] - (s["rounding"] or 0)) if seen else None),
+            (msg("approval.fact_reason"), q.typed("reason"))]
+
+
+def _out_of_stock(q, find, moves=lambda l: True) -> list:
+    """Goods that leave the stock, line by line (`find`: a line's item and its units): the first by name; the rest are counted, and so is
+    one he may not see. `moves`: does this line take anything at all."""
+    from ..sales.service import qty_words
+    lines, out, rest = q.body.get("lines"), [], 0
+    for l in lines if isinstance(lines, list) else ():
+        if not isinstance(l, dict) or not moves(l):
+            continue
+        i, n = find(l) if len(out) < SHOWN else (None, None)
+        if i and n and (not i["hidden"] or q.ctx.can("items.hidden")):
+            out.append((msg("approval.fact_goods_out"), qty_words(n, dict(i)), {"item": i["name_en"] or i["name_ar"]}))
+        else:
+            rest += 1
+    return [*out, (msg("approval.fact_more"), rest or None)]
+
+
+def _supplier_return(q):
+    units = lambda l: (_whole(l.get("paid_units")) or 0) + (_whole(l.get("bonus_units")) or 0)      # noqa: E731
+
+    def by_hand(l):
+        i, packs = q.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (str(l.get("item_id") or ""), q.ctx.org_id)), _whole(l.get("qty_packs"))
+        return i, packs * i["pack_size"] if i and packs is not None else _whole(l.get("qty_base"))
+
+    def of_invoice(l):
+        return q.db.one("SELECT i.* FROM purchase_invoice_lines p JOIN items i ON i.id=p.item_id AND i.org_id=p.org_id WHERE p.id=? AND p.invoice_id=?"
+                        " AND p.org_id=?", (str(l.get("purchase_line_id") or ""), str(q.body["invoice_id"]), q.ctx.org_id)), units(l)
+    return [(msg("approval.fact_supplier"), _named(q, "suppliers", q.body.get("supplier_id"))),
+            *(_out_of_stock(q, of_invoice, units) if q.body.get("invoice_id") else _out_of_stock(q, by_hand)),
+            (msg("approval.fact_reason"), q.typed("note"))]
+
+
+def _expired_out(q):
+    def lot(l):
+        return q.db.one("SELECT i.* FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id WHERE b.id=? AND b.org_id=?",
+                        (str(l.get("batch_id") or ""), q.ctx.org_id)), _whole(l.get("qty"))
+    return [*_out_of_stock(q, lot), (msg("approval.fact_reason"), q.typed("reason"))]
+
+
+def _new_expiry(q):
+    """The date of a lot is written anew: goods that could not be sold can be, or the other way."""
+    from ..purchasing.model import parse_expiry
+    from ..sales.service import expiry_words
+    b = q.db.one("SELECT b.batch_no, b.expiry_date, i.name_en, i.name_ar, i.hidden FROM batches b JOIN items i ON i.id=b.item_id AND i.org_id=b.org_id"
+                 " WHERE b.id=? AND b.item_id=? AND b.org_id=?", (q.ids["batch"], q.ids["id"], q.ctx.org_id))
+    if not b or not q.ctx.can("inventory.read") or b["hidden"] and not q.ctx.can("items.hidden"):
+        return []
+    new = parse_expiry(str(q.body.get("expiry") or "").strip(), compact=True)[0]
+    return [(msg("approval.fact_item"), b["batch_no"], {"item": b["name_en"] or b["name_ar"]}),
+            (msg("approval.fact_expiry_now"), expiry_words(b["expiry_date"])),
+            (msg("approval.fact_expiry_new"), expiry_words(new) if new else q.words(msg("approval.not_said"))),
+            (msg("approval.fact_reason"), q.typed("reason"))]
+
+
+def _customer(q):
+    """A customer's own page: his name, and the limit of what he may owe when it is written."""
+    cid, new = q.ids.get("id"), _whole(q.body.get("credit_limit"))
+    c = q.db.one("SELECT name, credit_limit FROM customers WHERE id=? AND org_id=?", (cid, q.ctx.org_id)) if cid and q.ctx.can("sales.read") else None
+    return [(msg("approval.fact_customer"), c["name"] if c else None if cid else q.typed("name")),
+            (msg("approval.fact_limit"), q.money(c["credit_limit"]) if c and new is not None else None),
+            (msg("approval.fact_limit_new"), q.money(new))]
+
+
+def _purchase_out(q):
+    """An approved purchase is cancelled: its goods leave the stock and its sum the supplier's account."""
+    p = q.db.one("SELECT p.*, s.name supplier FROM purchase_invoices p LEFT JOIN suppliers s ON s.id=p.supplier_id AND s.org_id=p.org_id"
+                 " WHERE p.id=? AND p.org_id=?", (q.ids["id"], q.ctx.org_id))
+    if not p or not q.ctx.can("purchases.read"):
+        return []
+    n = q.db.one("SELECT count(*) n FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=?", (p["id"], q.ctx.org_id))["n"]
+    return [(msg("approval.fact_supplier"), p["supplier"]), (msg("approval.fact_invoice"), p["invoice_no"]),
+            (msg("approval.fact_count"), n), (msg("approval.fact_reason"), q.typed("reason"))]
+
+
 _ID = r"(?P<id>[^/]+)"
 ACTIONS = [(re.compile(p), f) for p, f in (
     (rf"(?:GET /api/sales|POST /api/print/receipt)/{_ID}", _open),
@@ -343,4 +486,14 @@ ACTIONS = [(re.compile(p), f) for p, f in (
     (rf"POST /api/purchases/{_ID}/approve", _purchase),
     (r"POST /api/items", _new_item),
     (rf"(?:PATCH|POST) /api/items/{_ID}(?:/adjust)?", _item),
+    (rf"POST /api/items/{_ID}/batches/(?P<batch>[^/]+)/expiry", _new_expiry),
+    (rf"POST /api/suppliers/{_ID}/pay", _supplier_pay),
+    (r"POST /api/money/transfer", _transfer),
+    (r"POST /api/money/owner", _owner_money),
+    (rf"POST /api/money/accounts/{_ID}/(?P<kind>count|adjust)", _balance),
+    (rf"POST /api/sales/{_ID}/delivery/to-credit", _to_credit),
+    (r"POST /api/supplier-returns", _supplier_return),
+    (r"POST /api/stock/expired-bulk-zero", _expired_out),
+    (rf"(?:POST /api/customers|PATCH /api/customers/{_ID})", _customer),
+    (rf"POST /api/purchases/{_ID}/cancel", _purchase_out),
 )]

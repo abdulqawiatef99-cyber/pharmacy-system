@@ -92,6 +92,7 @@ def _refused(db: Database, org_id: str, lines: dict[str, list[Decimal]]) -> int:
 def report(db: Database, ctx: Context) -> dict:
     ctx.require("costs.read")
     from ..finance import expenses
+    from ..sales.service import _local_date
     from . import service as reports
     today = clock.local_today()
     this = today.replace(day=1)
@@ -103,8 +104,11 @@ def report(db: Database, ctx: Context) -> dict:
     months = [{"month": first.strftime("%Y-%m"), "from": first, "to": min(layers.next_month(first), end) - timedelta(days=1)}
               for first in (last, this) if first < end]
     edges = [(clock.local_day_bounds(m["from"])[0], clock.local_day_bounds(m["to"])[1]) for m in months]
-    voided = {r["id"] for r in db.all("SELECT id FROM sales WHERE org_id=? AND branch_id=? AND status='voided'",
-                                      (ctx.org_id, ctx.branch_id))}
+    # cancelled on its own day it was no sale. An order the courier brought back later stands on its day and leaves on the day it was
+    # cancelled, as «الربح» counts it (`cancelled_later`): by item, and never in a claim nor among the refused discounts
+    voided = {r["id"]: _local_date(r["completed_at"]) != _local_date(r["voided_at"]) for r in db.all(
+        "SELECT id, completed_at, voided_at FROM sales WHERE org_id=? AND branch_id=? AND status='voided' AND sale_no IS NOT NULL",
+        (ctx.org_id, ctx.branch_id))}
     moved: list[dict[str, Decimal]] = [{} for _ in months]                  # by item, and by sale for the claims
     by_sale: list[dict[str, Decimal]] = [{} for _ in months]
     by_line: list[dict[str, list[Decimal]]] = [{} for _ in months]
@@ -120,16 +124,17 @@ def report(db: Database, ctx: Context) -> dict:
             lot, key = at, (r["item_id"], r["batch_key"])
         for l in made:
             l.movement = r["id"]
-        if r["kind"] not in ("sale", "sale_return") or r["ref_type"] not in ("sale", "sale_void") or r["ref_id"] in voided \
+        late = voided.get(r["ref_id"])                   # None: it stands
+        if r["kind"] not in ("sale", "sale_return") or r["ref_type"] not in ("sale", "sale_void") or late is False \
                 or written is None or any(t.cost is None for t in took):
             continue
         n = next((n for n, (lo, hi) in enumerate(edges) if lo <= r["created_at"] < hi), None)
         if n is not None:
             own = sum((t.cost * t.qty for t in took), Decimal(0))
             step = own - written
-            for of, k in ((moved[n], r["item_id"]), (by_sale[n], r["ref_id"])):
+            for of, k in ((moved[n], r["item_id"]), *(() if late else ((by_sale[n], r["ref_id"]),))):
                 of[k] = of.get(k, Decimal(0)) + step
-            if r["kind"] == "sale":
+            if r["kind"] == "sale" and not late:
                 line = by_line[n].setdefault(r["line"], [Decimal(0), Decimal(0)])
                 line[0] += own
                 line[1] += own - step

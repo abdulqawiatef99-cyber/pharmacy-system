@@ -1,8 +1,9 @@
 """Item matching: map a raw invoice line to an item in the pharmacy catalog.
 
 Order of evidence (strongest first):
-  1. barcode            -> auto, unless the names clearly disagree
-  2. supplier item code -> auto, same sanity check
+  1. barcode            -> auto, unless the name on the paper denies the card (`_denied`): another strength, shape, size,
+                           count or «extra», other letters, or a name that is another card's own
+  2. supplier item code -> auto, same check. What a person has said of this very writing comes before a denied code
   3. learned alias      -> auto (a human confirmed this exact spelling before)
   4. fuzzy name         -> 'suggested' (needs a human click) unless near-certain
 A fuzzy match never becomes 'auto' if strength, form, pack count, pack content
@@ -19,15 +20,18 @@ from itertools import islice
 from operator import itemgetter
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 from ..db import Database
-from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name
+from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
 
 AUTO_FUZZY_MIN = 0.97
 SUGGEST_MIN = 0.55
 NAME_CONFLICT_MAX = 0.45   # identifier hit but names this different -> ask the user
+# a supplier's code is learned together with his name for the item, so a name far from that one and from the card's is another box under an old code
+CODE_CONFLICT_MAX = 0.75
+_DENIALS = frozenset(("strength_mismatch", "form_mismatch", "form_differs", "content_mismatch", "pack_mismatch", "modifier_mismatch"))
 
 
 @dataclass
@@ -60,6 +64,7 @@ class _IndexedItem:
     modifiers: frozenset
     grams: tuple = ()          # per parsed name: (word groups, skeleton groups) of `_grams`, for the shortlist
     numbers: tuple = ()        # per parsed name: the numbers that belong to the name (`_numbers`)
+    price: str | None = None   # the price a card carries in its name, if one does
 
 
 def _grams(p: ParsedName) -> tuple[frozenset, frozenset]:
@@ -193,6 +198,7 @@ def _parse_item(row, primary: ParsedName | None = None) -> _IndexedItem | None:
         pack_count=next((p.pack_count for p in parsed if p.pack_count), None),
         modifiers=frozenset().union(*(p.modifiers for p in parsed)),
         grams=tuple(_grams(p) for p in parsed), numbers=tuple(_numbers(p) for p in parsed),
+        price=next((p.price for p in parsed if p.price), None),
     )
 
 
@@ -380,17 +386,42 @@ def name_similarity(q: ParsedName, p: ParsedName) -> float:
 _ARABIC_LETTER = re.compile(r"[\u0600-\u06ff]")
 
 
-def same_script_similarity(db: Database, org_id: str, raw_name: str, item_id: str) -> float:
-    """How close `raw_name` is, as written, to the item's name in the same script (0 when the item has no
-    name in that script). The consonant skeleton lets an Arabic and an English spelling meet; for text that
-    may be keyboard gibberish that is exactly the wrong test (search: a query typed on the other layout)."""
+def name_words(p: ParsedName) -> list[str]:
+    """The words of a parsed name without its bare numbers («b12» is a word, the 5 of «vexal 5» is not)."""
+    return [t for t in p.core_tokens if any(ch.isalpha() for ch in t)]
+
+
+def _letters(p: ParsedName) -> ParsedName:
+    words = name_words(p)
+    return p if len(words) == len(p.core_tokens) else replace(
+        p, core=" ".join(sorted(words)), core_tokens=words, skeleton=skeleton(" ".join(words)))
+
+
+def letters_similarity(db: Database, org_id: str, raw_name: str, item_id: str, same_script: bool = False) -> float:
+    """How close the letters of `raw_name` are to the item's name, its bare numbers left out on both sides: a 5 is the
+    same key on both keyboards and stands in hundreds of names, so by itself it names nothing («vexal 5,5» was answered
+    with «لومكس 5»). `same_script`: as written, and only with the item's name in the same script (0 when it has none).
+    The consonant skeleton lets an Arabic and an English spelling meet; for text that may be keyboard gibberish that is
+    exactly the wrong test (search: a query typed on the other layout)."""
     it = _index(db, org_id).items.get(item_id)
     if it is None:
         return 0.0
-    q = parse_name(raw_name)
+    q = _letters(parse_name(raw_name))
+    if not same_script:
+        return max(name_similarity(q, _letters(p)) for p in it.parsed)
     arabic = bool(_ARABIC_LETTER.search(q.core))
-    return max((spelling_similarity(q, p) for p in it.parsed if bool(_ARABIC_LETTER.search(p.core)) == arabic),
+    return max((spelling_similarity(q, _letters(p)) for p in it.parsed if bool(_ARABIC_LETTER.search(p.core)) == arabic),
                default=0.0)
+
+
+_SKIN = frozenset(form for form, group in FORM_GROUP.items() if group == "topical")
+
+
+def _another_shape(q_form: str | None, it_form: str | None) -> bool:
+    """The cream, the ointment, the gel and the lotion of one brand are four medicines: on a real list of 2,724 names each of the twelve lines
+    that would have been linked by themselves to another item was such a pair (25/12/2026). In the other groups the words are written one for
+    the other («tab» for a capsule, «syrup» for a suspension), and they stay one shape."""
+    return q_form in _SKIN and it_form != q_form and it_form in _SKIN
 
 
 def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
@@ -410,6 +441,9 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
     attr(q.strength, it.strength, "strength", 0.35)
     qf, itf = FORM_GROUP.get(q.form or "", q.form), FORM_GROUP.get(it.form or "", it.form)
     attr(qf, itf, "form", 0.6)
+    if _another_shape(q.form, it.form):
+        score *= 0.94
+        reasons.append("form_differs")
     attr(q.content, it.content, "content", 0.6)
     attr(q.pack_count, it.pack_count, "pack", 0.6)
     if q.modifiers != it.modifiers:
@@ -421,19 +455,22 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
     if (qn or any(inn)) and qn not in inn:
         score *= 0.35
         reasons.append("name_number_mismatch")
+    if q.price and it.price and q.price != it.price:          # two cards of one item, each with its price in its name: the line's own first
+        score *= 0.94
+        reasons.append("price_differs")
     return Candidate(it.item_id, it.label, round(score, 4), reasons)
 
 
 def _asked(q: ParsedName) -> tuple:
     """What `_factor` needs of a query, worked out once."""
-    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q)
+    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form, q.price
 
 
 def _factor(asked: tuple, it: _IndexedItem) -> float:
     """What score_item multiplies the name similarity by for this item: exactly its strength, form, pack
     content, pack count, modifier and name-number rules, without the name comparison (which is the cost)."""
-    qs, qf, qc, qp, qm, qn = asked
-    f = 1.0
+    qs, qf, qc, qp, qm, qn, shape, price = asked
+    f = (0.94 if _another_shape(shape, it.form) else 1.0) * (0.94 if price and it.price and price != it.price else 1.0)
     for qv, iv, miss in ((qs, it.strength, 0.35), (qf, FORM_GROUP.get(it.form or "", it.form), 0.6),
                          (qc, it.content, 0.6), (qp, it.pack_count, 0.6)):
         if qv and iv:
@@ -661,6 +698,28 @@ def _label_score(db: Database, org_id: str, item_id: str, raw_name: str) -> floa
     return max(name_similarity(q, p) for p in it.parsed)
 
 
+def paper_score(db: Database, org_id: str, item_id: str, raw_name: str) -> float:
+    """How well the card is what the paper names, its strength, shape and count with it."""
+    it = _index(db, org_id).items.get(item_id)
+    return score_item(parse_name(raw_name), it).score if it and raw_name else 1.0
+
+
+def _denied(db: Database, org_id: str, raw_name: str, item_id: str, supplier_id: str | None) -> bool:
+    """A barcode or a code leads to this card, and the paper's own name says another box. A barcode typed wrong in a supplier's file linked «10 mg» to the
+    card of 5 mg with no question, and again after a person had corrected it: of 20,000 pairs of medicines taken at random 12% were near enough for that,
+    and nearly every pair of one brand (25/12/2026). `supplier_id`: the code was this supplier's own."""
+    it = _index(db, org_id).items.get(item_id)
+    if not raw_name or it is None:
+        return False
+    q = parse_name(raw_name)
+    near, card, numbers = max(name_similarity(q, p) for p in it.parsed), score_item(q, it), _numbers(q)
+    if supplier_id and near < CODE_CONFLICT_MAX:
+        near = max([near, *(name_similarity(q, parse_name(a["alias_raw"])) for a in db.all(
+            "SELECT alias_raw FROM item_aliases WHERE org_id=? AND item_id=? AND supplier_key=?", (org_id, item_id, supplier_id)))])
+    return (near < (CODE_CONFLICT_MAX if supplier_id else NAME_CONFLICT_MAX) or not _DENIALS.isdisjoint(card.reasons)
+            or bool(numbers) and any(it.numbers) and numbers not in it.numbers)                                   # B12 and B6
+
+
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
                raw_barcode: str | None = None, supplier_id: str | None = None,
                limit: int = 5) -> MatchResult:
@@ -669,37 +728,50 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     # 0.92 up may be missing from what the decision looks at (SURE_FROM, the default, is below that)
     cands = fuzzy_candidates(db, org_id, raw_name, limit) if raw_name else []
 
-    def identified(item_id: str, method: str, score: float) -> MatchResult:
-        sim = _label_score(db, org_id, item_id, raw_name)
-        status = "auto"
-        if raw_name and sim < NAME_CONFLICT_MAX:
-            status = "suggested"
-            warnings.append(f"{method}_name_conflict")
-        top = [c for c in cands if c.item_id != item_id]
+    norm = normalize_text(raw_name)
+    said = db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
+                  " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
+                  " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1", (org_id, norm, supplier_id or "")) if norm else None
+
+    def result(item_id: str, method: str, score: float, status: str) -> MatchResult:
         label = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=?", (item_id,))["n"]
         return MatchResult(item_id, method, score, status,
-                           [Candidate(item_id, label, score, [method])] + top[:limit - 1], warnings)
+                           [Candidate(item_id, label, score, [method])] + [c for c in cands if c.item_id != item_id][:limit - 1], warnings)
+
+    def by_writing() -> MatchResult:
+        if _label_score(db, org_id, said["item_id"], raw_name) >= NAME_CONFLICT_MAX:
+            return result(said["item_id"], "alias", 0.97, "auto")
+        warnings.append("alias_name_conflict")
+        return result(said["item_id"], "alias", 0.97, "suggested")
+
+    def by_code(item_id: str, method: str, score: float) -> MatchResult:
+        paper = paper_score(db, org_id, item_id, raw_name)
+        named = cands[0] if cands and not cands[0].reasons and cands[0].score >= max(AUTO_FUZZY_MIN, paper + 0.02) else None     # another card is the very name
+        if said and said["item_id"] == item_id or not (named or _denied(db, org_id, raw_name, item_id, supplier_id if method == "supplier_code" else None)):
+            return result(item_id, method, score, "auto")
+        warnings.append(f"{method}_name_conflict")
+        if said:                                     # a person has said what this very writing is, and the code says a card that the writing denies
+            return by_writing()
+        card = result(item_id, method, paper, "suggested")
+        if named:                                    # the card that the paper names is offered first, and the code's beside it
+            card.item_id, card.method, card.score = named.item_id, "fuzzy", named.score
+            card.candidates.sort(key=lambda c: c is not named)
+        return card
 
     bc = normalize_barcode(raw_barcode)
     if bc:
         r = db.one("SELECT b.item_id FROM item_barcodes b JOIN items i ON i.id=b.item_id"
                    " WHERE b.org_id=? AND b.barcode=? AND i.status='active'", (org_id, bc))
         if r:
-            return identified(r["item_id"], "barcode", 1.0)
+            return by_code(r["item_id"], "barcode", 1.0)
     if raw_code and supplier_id:
         r = db.one("SELECT c.item_id FROM supplier_item_codes c JOIN items i ON i.id=c.item_id"
                    " WHERE c.org_id=? AND c.supplier_id=? AND c.code=? AND i.status='active'",
                    (org_id, supplier_id, str(raw_code).strip()))
         if r:
-            return identified(r["item_id"], "supplier_code", 0.99)
-    norm = normalize_text(raw_name)
-    if norm:
-        r = db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
-                   " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
-                   " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1",
-                   (org_id, norm, supplier_id or ""))
-        if r:
-            return identified(r["item_id"], "alias", 0.97)
+            return by_code(r["item_id"], "supplier_code", 0.99)
+    if said:
+        return by_writing()
 
     if not cands or cands[0].score < SUGGEST_MIN:
         return MatchResult(None, None, cands[0].score if cands else 0.0, "unmatched", cands)
@@ -707,7 +779,9 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     second = cands[1].score if len(cands) > 1 else 0.0
     clean = not best.reasons
     if best.score >= AUTO_FUZZY_MIN and clean and best.score - second >= 0.05:
-        return MatchResult(best.item_id, "fuzzy", best.score, "auto", cands)
+        if point_unclear(raw_name) == any(point_unclear(p.raw) for p in _index(db, org_id).items[best.item_id].parsed):
+            return MatchResult(best.item_id, "fuzzy", best.score, "auto", cands)
+        warnings.append("strength_unclear")         # «Zanopril.5mg» beside «Zanopril 5 mg»: five or a half, a person reads the box
     if second and best.score - second < 0.05:
         warnings.append("ambiguous")
     return MatchResult(best.item_id, "fuzzy", best.score, "suggested", cands, warnings)

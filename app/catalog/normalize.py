@@ -26,17 +26,17 @@ _FORMS: list[tuple[str, str]] = [
     (r"f\.?\s?c\.?\s?tabs?|film\s?coated\s?tabs?", "tab"),
     (r"eff(?:ervescent)?\.?\s?tabs?|فوار", "eff"),
     (r"chewable\s?tabs?|مضغ", "chew"),
-    (r"tablets?|tabs?|tab\b|قرص|اقراص|اقرص", "tab"),
+    (r"tablets?|tabs?|tab\b|قرص|اقراص|اقرص|(?<=\d) ق", "tab"),          # «30 ق», as some suppliers write it
     (r"capsules?|caps?|cap\b|كبسوله|كبسول|كبسولات", "cap"),
     (r"syrup|syr|شراب", "syrup"),
     (r"suspension|susp|معلق", "susp"),
     (r"drops?|نقط|نقاط", "drops"),
-    (r"ampoules?|amps?|امبول|امبولات|حقن|حقنه", "amp"),
+    (r"ampoules?|amps?|امبول|امبوله|امبولات|حقن|حقنه", "amp"),
     (r"vials?|فيال", "vial"),
     (r"injection|inj", "amp"),
     (r"cream|crm|كريم", "cream"),
     (r"ointment|oint|مرهم", "oint"),
-    (r"gel|جل", "gel"),
+    (r"gel|جل|جيل", "gel"),
     (r"suppositor(?:y|ies)|supp|لبوس|اقماع", "supp"),
     (r"sachets?|sach|اكياس|كيس|ظرف", "sachet"),
     (r"spray|بخاخ|سبراي", "spray"),
@@ -55,10 +55,10 @@ _FORM_RES = [(re.compile(rf"(?<![a-z؀-ۿ])(?:{p})(?![a-z؀-ۿ])"), c)
 # parse_name reads the name 24 times; a plain `in` test says which patterns cannot match, so a name
 # pays for the regexes of its own form only (30,000 names: tests/test_search_build_speed.py).
 _FORM_NEEDLES: tuple[tuple[str, ...], ...] = (
-    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "اقراص", "اقرص"),
+    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "اقراص", "اقرص", " ق"),
     ("cap", "كبسول"), ("syr", "شراب"), ("susp", "معلق"), ("drop", "نقط", "نقاط"),
     ("amp", "امبول", "حقن"), ("vial", "فيال"), ("inj",), ("cream", "crm", "كريم"), ("oint", "مرهم"),
-    ("gel", "جل"), ("supp", "لبوس", "اقماع"), ("sach", "اكياس", "كيس", "ظرف"),
+    ("gel", "جل", "جيل"), ("supp", "لبوس", "اقماع"), ("sach", "اكياس", "كيس", "ظرف"),
     ("spray", "بخاخ", "سبراي"), ("inhaler", "معلق استنشاق"), ("lotion", "لوشن"), ("shampoo", "شامبو"),
     ("sol", "محلول"), ("powder", "بودره"), ("lozenge", "استحلاب"), ("drop", "قطره عين"),
 )
@@ -73,10 +73,10 @@ FORM_GROUP = {"tab": "solid", "chew": "solid", "cap": "solid", "eff": "eff", "lo
               "shampoo": "topical"}
 
 _UNIT_MAP = {
-    "mg": "mg", "milligram": "mg", "مجم": "mg", "ملجم": "mg", "مج": "mg", "مللجم": "mg",
-    "mcg": "mcg", "µg": "mcg", "ug": "mcg", "ميكروجرام": "mcg",
+    "mg": "mg", "milligram": "mg", "مجم": "mg", "ملجم": "mg", "مج": "mg", "مللجم": "mg", "م": "mg",
+    "mcg": "mcg", "µg": "mcg", "ug": "mcg", "ميكروجرام": "mcg", "ميكروجم": "mcg", "مكجم": "mcg",
     "g": "g", "gm": "g", "gr": "g", "gram": "g", "grams": "g", "جم": "g", "جرام": "g",
-    "ml": "ml", "مل": "ml", "مللي": "ml", "l": "l",
+    "ml": "ml", "مل": "ml", "مللي": "ml", "ملي": "ml", "ملل": "ml", "l": "l",
     "iu": "iu", "i.u": "iu", "وحده": "iu", "%": "%",
 }
 _UNIT_ALT = "|".join(sorted((re.escape(u) for u in _UNIT_MAP), key=len, reverse=True))
@@ -84,7 +84,7 @@ _NUM = r"\d+(?:\.\d+)?"
 # 875/125 mg  |  500mg  |  1 gm  |  250mg/5ml  |  2%
 _STRENGTH_RE = re.compile(
     rf"(?<![\w.])({_NUM}(?:\s*/\s*{_NUM})*)\s*({_UNIT_ALT})"
-    rf"(?:\s*/\s*({_NUM})?\s*(ml|مل))?(?![a-z؀-ۿ])")
+    rf"(?:\s*/\s*({_NUM})?\s*(ml|ملل|مل))?(?![a-z؀-ۿ])")
 # pack count: '14 tab', '20 caps', 'x30', '30's', 'ع 20'
 _COUNT_RE = re.compile(r"(?:(?<![\w.])x\s*(\d{1,4})\b|\b(\d{1,4})\s*'?s\b)")
 
@@ -94,10 +94,13 @@ _NOISE = {"new", "جديد", "the", "and", "for", "of", "film", "coated", "fc",
 # release modifiers are meaningful and must not be dropped silently:
 _MODIFIERS = {"sr", "xr", "er", "mr", "cr", "retard", "forte", "extra", "plus", "fort",
               "junior", "pediatric", "kids", "adult", "night", "cold", "duo", "max",
-              "اكسترا", "فورت", "بلس", "نايت", "جونيور", "اطفال", "كولد"}
+              "اكسترا", "فورت", "بلس", "نايت", "جونيور", "اطفال", "كولد",
+              # the men's and the women's of one brand are two boxes, and in a long name one letter stands between them
+              "man", "men", "مان", "رجال", "رجالي", "للرجال", "woman", "women", "ومان", "سيدات", "للسيدات", "حريمي", "نسايي", "نساء", "للنساء"}
 _MOD_CANON = {"اكسترا": "extra", "فورت": "forte", "fort": "forte", "بلس": "plus",
               "نايت": "night", "جونيور": "junior", "اطفال": "kids", "pediatric": "kids",
-              "كولد": "cold"}
+              "كولد": "cold", "man": "men", "مان": "men", "رجال": "men", "رجالي": "men", "للرجال": "men",
+              "woman": "women", "ومان": "women", "سيدات": "women", "للسيدات": "women", "حريمي": "women", "نسايي": "women", "نساء": "women", "للنساء": "women"}
 
 
 @dataclass
@@ -112,10 +115,16 @@ class ParsedName:
     content: str | None = None    # pack content: '100ml', '15g'
     modifiers: frozenset[str] = frozenset()
     skeleton: str = ""
+    price: str | None = None          # written inside the name by a supplier («... 20 قرص 640ج»)
 
 
+_N_THOUSAND = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")       # «1,000» is a thousand, as the sale reads it (app/sales/named.py)
 _N_COMMA = re.compile(r"(?<=\d),(?=\d)")
 _N_PUNCT = re.compile(r"[^\w\s.%/']")
+# a number that begins with its point: «.5 mg», «(.05%)», «,5 mg». The point of «tab.20 mg» stands after a letter and ends a word
+_N_POINT = re.compile(r"(?<![\w.])\.(?=\d)")
+_MEASURE = rf"(?=\d+\s*(?:{_UNIT_ALT})(?![a-z\u0600-\u06ff]))"
+_N_LEAD_COMMA = re.compile(r"(?<![\w.,])," + _MEASURE)
 _N_DOT = re.compile(r"(?<!\d)\.|\.(?!\d)")
 _N_DIGLET = re.compile(r"(\d)([a-z\u0600-\u06ff])")
 _N_LETDIG = re.compile(r"(?<![a-z\u0600-\u06ff])([a-wyz])\s?(\d{1,2})(?![\d.])")
@@ -129,15 +138,33 @@ def normalize_text(s: str | None) -> str:
     s = unicodedata.normalize("NFKC", s)
     s = s.translate(_AR_DIGITS).translate(_AR_NORMAL)
     s = _TASHKEEL.sub("", s).lower()
-    s = _N_COMMA.sub(".", s)                          # 2,5 -> 2.5
+    if "," in s:
+        s = _N_THOUSAND.sub(lambda m: m[0].replace(",", ""), s)
+        s = _N_LEAD_COMMA.sub("0.", _N_COMMA.sub(".", s))       # 2,5 -> 2.5
     s = _N_PUNCT.sub(" ", s)
-    s = _N_DOT.sub(" ", s)                              # keep decimal points only
+    if "." in s:
+        s = _N_POINT.sub("0.", s)                       # .5 -> 0.5: without its point half a milligram was read as five
+        s = _N_DOT.sub(" ", s)                          # keep decimal points only
     s = _N_DIGLET.sub(r"\1 \2", s)                     # 500mg -> 500 mg
     # letter->digit split ("x20", "tab14") except name codes such as vitamin
     # B12 / D3 / K2 / Q10 and Omega-3, which must stay distinct from B6 / Omega-6
     s = _N_LETDIG.sub(r"\1\2", s)
     s = _N_LETDIG2.sub(r"\1 \2", s)
     return _N_SPACES.sub(" ", s).strip()
+
+
+_GLUED = re.compile(r"^\D*?([^\W\d_]+)[.,]" + _MEASURE)
+_SHORTENED = frozenset("tab tabs tablet tablets cap caps capsule capsules amp amps ampoule ampoules vial vials syr syrup susp supp inj sach sachet sachets drop drops oint crm cream gel"
+                       " sol spray fc no pcs قرص اقراص كبسول كبسوله كبسولات امبول امبولات فيال شراب معلق كريم مرهم جل لبوس اقماع كيس اكياس نقط حقن حقنه".split())
+
+
+def point_unclear(name: str | None) -> bool:
+    """«Zanopril.5mg»: five, or a half? The point stands between the name and its first number, which is a strength. It is read as the end of the
+    word, as before, and whoever links a medicine by it asks a person first. «Tab.5 mg» and «S.R.100 mg» are words cut short, and five and a hundred."""
+    if not name or "." not in (s := unicodedata.normalize("NFKC", name).translate(_AR_DIGITS).translate(_AR_NORMAL).lower()) and "," not in s:
+        return False
+    m = _GLUED.match(s)
+    return bool(m) and len(m[1]) > 1 and m[1] not in _SHORTENED
 
 
 _SKEL_DROP = str.maketrans("", "", "اوي")
@@ -186,6 +213,9 @@ _CONTENT_FORMS = {"cream", "oint", "gel", "lotion", "shampoo", "spray"}
 _P_SLASH = re.compile(r"(?<=[a-z\u0600-\u06ff])/(?=[a-z\u0600-\u06ff])")
 _P_SR = re.compile(r"(?<![a-z])([sxemc]) r(?![a-z])")
 _P_FC = re.compile(r"(?<![a-z])f c(?![a-z])")
+# «Zanpin 5 mg 20 tab 640ج», «... -640 ج», «... 45.5 L.E»: the price, which many a supplier writes inside the name. Under 5 it may be a gram («1ج»)
+_P_PRICE = re.compile(r"(?<= )([5-9]|\d{2,6})(\.\d+)? (?:ج(?: م)?|جنيه|le|l e|egp)(?= )")
+_DASH_PRICE = re.compile(r"[-\u2013]\s*[\d.,٫٬]+\s*(?:ج|l\.?\s*e|egp)", re.I)
 
 
 def parse_name(raw: str) -> ParsedName:
@@ -198,6 +228,9 @@ def parse_name(raw: str) -> ParsedName:
         work = _P_SR.sub(r"\1r", work)
     if "f c" in work:
         work = _P_FC.sub("fc", work)     # F.C. = film coated (noise)
+    paid = _P_PRICE.search(work) if " ج " in work or " le " in work or " l e " in work or " egp " in work or " جنيه " in work else None
+    if paid:
+        work = f"{work[:paid.start()]} {work[paid.end():]}"
 
     form = None
     for rx, code, needles in _FORM_CHECKS:
@@ -219,6 +252,8 @@ def parse_name(raw: str) -> ParsedName:
         else:
             strengths.append(value)
     work = _STRENGTH_RE.sub(" ", work)
+    if paid and form in _CONTENT_FORMS and not contents and not _DASH_PRICE.search(raw):
+        work, paid = f"{work} {paid[1]} ", None          # «... cream 30ج» may be thirty grams: it stays a number that nobody explains, and is asked about
 
     pack = None
     m = _COUNT_RE.search(work)
@@ -242,7 +277,20 @@ def parse_name(raw: str) -> ParsedName:
         raw=raw, norm=norm, core=" ".join(sorted(core_tokens)), core_tokens=core_tokens,
         strength="+".join(strengths) if strengths else None, form=form, pack_count=pack,
         content="+".join(contents) if contents else None,
-        modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)))
+        modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)), price=paid and paid[1] + (paid[2] or ""))
+
+
+_RAW_PRICE = re.compile(r"\s*[-\u2013]?\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:\s?\.?\s?م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
+
+
+def new_card_name(raw: str) -> dict:
+    """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language."""
+    price = parse_name(raw).price
+    if price:
+        raw = _RAW_PRICE.sub(lambda m: " " if normalize_text(m[1]) == price else m[0], raw)
+    name = " ".join(raw.split())
+    arabic = len(re.findall("[\u0621-\u064a]", name)) > len(re.findall("[A-Za-z]", name))                    # «زانبين XR 5 مجم» is an Arabic name
+    return {"name_ar" if arabic else "name_en": name}
 
 
 # ---------------------------------------------------------------------------
@@ -293,8 +341,9 @@ def dedupe_key(name: str, strength: str | None, form: str | None, pack_size: int
     s = strength_norm(strength) if strength else p.strength
     f = form or p.form
     # exact form, not FORM_GROUP: cream vs gel vs ointment of one brand are different items
+    # a number before «ج» may be grams on a card typed by hand («400ج», «800ج»): two such cards are asked about as near ones, never refused as one
     return "|".join([p.core, s or "", f or "", p.content or "",
-                     str(p.pack_count or ""), str(pack_size)]) + _maker(manufacturer)
+                     str(p.pack_count or "") + (f"@{p.price}" if p.price else ""), str(pack_size)]) + _maker(manufacturer)
 
 
 def _maker(m: str | None) -> str:
