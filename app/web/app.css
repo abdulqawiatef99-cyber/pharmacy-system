@@ -445,6 +445,9 @@ a { color: var(--brand); }
 .tags { gap: 6px; margin-top: 6px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
 @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
+/* a customer: on a wide screen his data is always open, with no line of its own. On a phone his debt, what he pays and his account come first */
+@media (min-width: 701px) { .cu-data[open] > summary { display: none; } }
+@media (max-width: 700px) { #cAccount { order: -1; } .cu-data > summary, #shWell > summary { padding-block: 10px; min-block-size: 44px; } }
 .bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; align-items: end; height: 130px; }
 .bars > div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; }
 .bars span { display: block; width: 100%; background: var(--brand); border-radius: 4px 4px 0 0; min-height: 2px; }
@@ -528,6 +531,7 @@ input.narrow { width: 104px; }
 
 .denoms { max-width: 520px; }
 .denoms td, .denoms th { padding: 6px 8px; }
+@media screen and (max-width: 700px) { #app table.denoms input.narrow { min-block-size: 44px; } }      /* nine boxes in a row under a thumb */
 th.big { font-size: 1.5rem; }
 .result { font-size: 1.6rem; font-weight: 700; padding: 14px 18px; border-radius: 12px; }
 
@@ -1755,7 +1759,7 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
 .slQty { width: 5em; min-width: 0; }
 #slReview { scroll-margin-top: 130px; }
-#rExpBox, #erBody h2 { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
+#rExpBox, #erBody h2, #shClose { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
 
 /* «عرض التصريف»: number boxes that fit a phone */
 .clQty, .clNum { width: 6em; min-width: 0; }
