@@ -14,6 +14,7 @@ from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import pharmacy_tz
+from ..inventory.service import no_cost
 from ..sales.service import line_fixed, line_gross_as_sold, official_prices, outstanding_value, returns_history
 
 TYPES = ("cash", "card", "transfer", "credit", "delivery", "contract", "returned", "discounted", "voided", "draft")
@@ -252,7 +253,7 @@ def _figures(r: dict, lines_of: dict, allocs_of: dict, history: dict, show_cost:
             kept = {a["id"]: a["qty_base"] - a["returned_qty"] for a in allocs}
             value = outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["id"],
                                       history.get(r["id"], []), fixed=line_fixed(l))
-            if any(a["unit_cost"] is None and kept[a["id"]] for a in allocs):
+            if any(no_cost(a["unit_cost"]) and kept[a["id"]] for a in allocs):
                 r["unknown_cost"] = True
             value_sum += value
             cost_sum += sum(Decimal(a["unit_cost"] or 0) * kept[a["id"]] * 100 for a in allocs)
