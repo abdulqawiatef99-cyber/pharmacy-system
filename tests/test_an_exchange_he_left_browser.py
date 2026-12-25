@@ -59,7 +59,7 @@ const { chromium } = require('playwright');
   await box(); out.usable = await open(); const words = all;
   // the same when the answer that is late is the search of his box, with another box behind it; the ✕ of a line; and the figures «سجّل» asks for
   const row = () => p.$$eval('#exNew tbody tr', (x) => x.length); out.others = [];
-  await hold('search'); await box(false); await held(); await box(false); await find(2); await go(); await closed(0); out.others.push([await row(), await open()]);
+  await hold('search'); await box(false); await held(); await box(false); await find(2); await box(); await go(); out.others.push([await row(), await open(), await p.innerText('#exNew [data-xqty]')]); await find(1); await closed(0);
   await box(); await hold('off'); await p.click('#exNew [data-xdel]'); await held(); await find(3); await go(); await closed(0); out.others.push([await row(), await open()]); await box(); out.others.push([await row(), await open()]);
   await p.fill('#exSale [data-xr]', '1'); await wait(250); await p.fill('#exWhy', 'غيّر الصنف'); await hold('figures'); await p.click('#exGo'); await held(); await find(2); await quiet(); await go(); await closed(0); out.others.push([await row(), await open(), await said()]);
   // he is on the sale screen when the answer of his box comes: no word of the program's own on it
@@ -99,7 +99,7 @@ class AnExchangeHeLeft(APICase):
         self.assertEqual(out["anew"], [["ALPHAZETA"]])                                       # loaded again, and begun again: the new one alone
         self.assertEqual((out["second"], out["third"]), ([["ALPHAZETA"]], []))
         self.assertEqual((out["late"], out["opening"], out["usable"]), ([0, left, []], [0, left, []], [["ALPHAZETA"]]))
-        self.assertEqual(out["others"], [[0, []], [0, []], [1, [["ALPHAZETA"]]], [0, [], ""]])
+        self.assertEqual(out["others"], [[1, [["ALPHAZETA"]], "1 وحدة"], [0, []], [1, [["ALPHAZETA"]]], [0, [], ""]])      # one box on it, his second; the two of the exchange he left are on neither
         self.assertEqual(out["said"], [left, left, "", "", ""])                              # when something stood on the one he left, and only then
         # recorded behind him
         self.assertEqual((out["during"], out["recorded"]["where"], out["recorded"].get("bill"), out["recorded"].get("open")), ([0], "#/pos", 0, [["CORVANOL"]]))
