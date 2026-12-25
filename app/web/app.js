@@ -934,7 +934,7 @@ async function pinLimitedChoice(details, message) {
   leavesWithScreen(dlg).showModal();
   return await new Promise((resolve) => {
     dlg.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = e.submitter?.value || "cancel"; dlg.close(); resolve(v); }, { once: true });
-    dlg.addEventListener("close", () => resolve("cancel"), { once: true });      // Esc, or its screen is gone; after a choice the answer is given already
+    onClosed(dlg, () => resolve("cancel"));      // Esc, or its screen is gone; after a choice the answer is given already
   });
 }
 // The way back to his own password. The page is reloaded on purpose (review of item 7, P1): a box that was open
@@ -1006,7 +1006,7 @@ async function askApproval(details, message, method, path, operation) {
   dlg.querySelector("[name=pin]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
-    dlg.addEventListener("close", () => resolve(false), { once: true });      // «إلغاء», Esc, or its screen is gone; an approval has answered already
+    onClosed(dlg, () => resolve(false));         // «إلغاء», Esc, or its screen is gone; an approval has answered already
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (e.submitter?.value === "cancel") { dlg.close(); return; }
@@ -1357,8 +1357,16 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) STAND
 function leavesWithScreen(d) {
   const go = () => d.close("cancel");
   window.addEventListener("hashchange", go);
-  d.addEventListener("close", () => window.removeEventListener("hashchange", go), { once: true });
+  onClosed(d, () => window.removeEventListener("hashchange", go));
   return d;
+}
+// A box hears its own closing. The browser tells of it a frame late, and by then the same box may stand open with its next question: a second approval was
+// told «no» by the closing of the first, the owner's PIN was taken and the discount was never sent, in silence (25/12/2026). What waited for the question
+// before hears that it is closed when the next one is asked, if nobody has told it by then
+function onClosed(d, then) {
+  const tell = () => { if (!d.open) d.waiting.splice(0).forEach((heard) => heard()); };
+  if (d.waiting) tell(); else { d.waiting = []; d.addEventListener("close", tell); }
+  d.waiting.push(then);
 }
 async function withBusy(btn, fn) {
   if (btn?.disabled) return;
@@ -9042,7 +9050,8 @@ function exchangeLeft(id = exKept()) {
 }
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
-globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && !dialogOpen(), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"), onScan: (code) => EX_SCAN(code) });
+globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && (!dialogOpen() || waitsForHand()), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"),
+  onScan: (code) => { const to = EX_SCAN; onceClosed(() => to?.(code)); } });
 async function viewExchange() {
   EX_SCAN = null; exchangeLeft();
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
@@ -11965,14 +11974,16 @@ const newTab = () => (movingOn() && POS.opening.fresh ? movingOn() : openTab(nul
 // (the item card's barcode field is scanned on purpose).
 // asked at each key of a scan: the browser keeps this list, while a search would walk the whole of a long invoice each time
 const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open && !d.classList.contains("soft"));      // a «soft» card leaves the screen behind it usable
-// The Enter of the next box closed the legal warning unread, and that box was on no invoice (24/12/2026): it waits, and is added when his hand closes it
-const legalOpen = () => !!$("#regDlg")?.open;
+// The Enter of the next box closed the legal warning unread (24/12/2026), or chose the price of a lot that nobody had looked at (25/12/2026), and that box was on no invoice:
+// it waits, and is added when his hand has closed what stands there. So does one whose code was still coming when any box of the program opened
+const waitsForHand = () => !!$("#regDlg[open], .lotdlg[open]");
+const onceClosed = (then) => { const d = $("dialog[open]:not(.soft, .scan-dialog)"); if (d) d.addEventListener("close", then, { once: true }); else then(); };      // the camera's card stands open for box after box
 const posScanStop = globalThis.PharmScan?.installScanDetector({
-  active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || legalOpen()),
+  active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || waitsForHand()),
   skip: (el) => el?.id === "posQ",
   onScan: (code, el, at) => {
     POS.scanAt = at;
-    if (legalOpen()) $("#regDlg").addEventListener("close", () => POS.scan(code), { once: true }); else POS.scan(code);
+    onceClosed(() => POS.scan(code));
   },
 });
 document.addEventListener("keydown", (e) => {
@@ -12617,16 +12628,18 @@ function regAlertFresh(s) {
 function regAlert(notes) {
   let dlg = $("#regDlg");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "regDlg"; dlg.className = "reg-dlg"; document.body.append(dlg); }
-  if (dlg.open) dlg.close();
+  // what his hand has not closed yet stays in it: the warning of the next box took the place of this one, and nobody had read it (25/12/2026)
+  dlg.notes = notes = [...(dlg.open ? dlg.notes : []), ...notes];
   dlg.innerHTML = `<form method="dialog">
     <h2>⛔ تحذير: صنف ليه شروط صرف قانونية</h2>
-    ${notes.map((n) => `<div class="reg-note"><h3><bdi>${esc(n.item || n.ingredient)}</bdi>${n.group ? ` — ${esc(n.group)}` : ""}</h3>
+    ${notes.length > 1 ? `<p class="reg-names">${notes.map((n) => `<bdi>${esc(n.item || n.ingredient)}</bdi>`).join(" · ")}</p>` : ""}
+    <div class="reg-notes">${notes.map((n) => `<div class="reg-note"><h3><bdi>${esc(n.item || n.ingredient)}</bdi>${n.group ? ` — ${esc(n.group)}` : ""}</h3>
       ${n.injectable_banned ? `<p class="reg-ban">حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس</p>` : ""}
       <ul>${n.rules.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
-      ${n.source ? `<p class="small">المرجع: ${esc(n.source)}</p>` : ""}</div>`).join("")}
+      ${n.source ? `<p class="small">المرجع: ${esc(n.source)}</p>` : ""}</div>`).join("")}</div>
     <p><b>قبل الحفظ هيتطلب منك تكتب بيانات الروشتة أو المريض.</b></p>
     <button class="btn danger" value="ok" autofocus>فهمت</button></form>`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   dlg.querySelector("button").focus();
 }
 
@@ -14197,7 +14210,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
-    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
+    onClosed(dlg, () => resolve(false));         // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
@@ -14282,7 +14295,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
-    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
+    onClosed(dlg, () => resolve(false));         // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
@@ -14340,8 +14353,7 @@ function askFloatReason(details, given) {
   leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return new Promise((done) => {
-    dlg.addEventListener("close", function once() {
-      dlg.removeEventListener("close", once);
+    onClosed(dlg, () => {
       const why = (dlg.querySelector("[name=why]").value || "").trim();
       done(dlg.returnValue === "ok" && why.length >= 3 ? why : "");
     });
