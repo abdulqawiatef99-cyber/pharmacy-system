@@ -102,6 +102,9 @@ COUNTS = HEAD + r"""
   await round('in the middle of a number', 2, async () => { await first(); await p.focus(N); await p.keyboard.press('Control+A'); await p.keyboard.type('1'); await free(); await many(1); await wait(200); await p.keyboard.type('2'); await wait(150); await send([...TWO, 'Enter']); });
   // a code of no item: the number is back in its place for the right box
   await round('of no item', 1, async () => { await p.fill(N, '3'); await p.focus(Q); await send([...'6229999999999', 'Enter']); await wait(500); out.back = await p.inputValue(N); await send([...ONE, 'Enter'], 300); });
+  // and it is not put back when another box was scanned since, nor over the number he is typing for the next one
+  await round('of no item, then another', 1, async () => { await p.fill(N, '3'); await p.focus(Q); await hold('search'); await send([...'6229999999999', 'Enter']); await held(); await send([...TWO, 'Enter'], 200); await wait(150); await free(); });
+  await round('of no item, then a number', 1, async () => { await p.fill(N, '3'); await p.focus(Q); await hold('search'); await send([...'6229999999999', 'Enter']); await held(); await p.focus(N); await p.keyboard.press('Control+A'); await p.keyboard.type('5'); await free(); await wait(300); await send([...TWO, 'Enter']); });
   // one box twice: the answer of the first comes between the last figure of the second and its Enter, and finds the very code it was asked for
   await round('the same box twice', 1, async () => { await first(); await send([...ONE], 200); await free(); await many(1); await wait(200); await press('Enter', 6); await p.waitForFunction(() => parseInt(document.querySelector('#exNew [data-xqty]').innerText) === 2, null, { timeout: 4000 }).catch(() => {}); });
   // a box that has expired, and the next one before its answer: the next one is on the exchange, and what is said of the first stays in sight
@@ -125,9 +128,11 @@ class TwoBoxesOnTheExchange(APICase):
         CashDrawer(self.db).open(self.ctx, 0)
         out = run_node(self, COUNTS, "owner", OWNER_PW, SOLD, ONE, TWO, OWN, "6220000000051")
         for name, rows in (("typed for the second", [["ALPHAZETA", 1], ["CORVANOL", 3]]), ("typed for the first", [["ALPHAZETA", 3], ["CORVANOL", 1]]), ("a name", [["ALPHAZETA", 1], ["CORVANOL", 2]]),
-                           ("in the middle of a number", [["ALPHAZETA", 1], ["CORVANOL", 12]]), ("of no item", [["ALPHAZETA", 3]]), ("the same box twice", [["ALPHAZETA", 2]]), ("expired", [["ALPHAZETA", 1]])):
+                           ("in the middle of a number", [["ALPHAZETA", 1], ["CORVANOL", 12]]), ("of no item", [["ALPHAZETA", 3]]),
+                           ("of no item, then a number", [["CORVANOL", 5]]), ("the same box twice", [["ALPHAZETA", 2]]), ("expired", [["ALPHAZETA", 1]])):
             with self.subTest(name):
                 self.assertEqual(out[name], [rows, "1", ""])
+        self.assertEqual(out["of no item, then another"], [[["CORVANOL", 1]], "1", "6229999999999"])      # and the code that is on no item is still in sight
         self.assertEqual((out["back"], "GAMMAPRIM" in out["said"], "نفد" in out["said"]), ("3", True, True), out["said"])
         self.assertEqual(out["errors"], [])
 
