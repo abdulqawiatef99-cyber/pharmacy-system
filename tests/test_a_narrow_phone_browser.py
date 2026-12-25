@@ -42,6 +42,8 @@ const { chromium } = require('playwright');
   await go('#/pos', '#posQ'); const tabs = () => p.evaluate(() => document.querySelectorAll('.pos-work .tab:not(.add, .pos-book)').length); out.plus = []; const had = await tabs();
   for (let i = 1; i < 5; i++) { out.plus.push(...await free('#tabNew')); await p.tap('#tabNew'); await p.waitForFunction((n) => document.querySelectorAll('.pos-work .tab:not(.add, .pos-book)').length === n, had + i); await p.waitForTimeout(250); }
   out.tab = await free('.pos-work .tab.on', '.pos-work .tab.on .x');
+  // ---- a packed item's whole quantity stands in one band: its card is as high as on a wider phone
+  await p.tap('#posQ'); await p.keyboard.type('6221043010403'); await p.keyboard.press('Enter'); await p.waitForSelector('#posCart [data-qp]'); await p.waitForTimeout(200); out.card = await p.evaluate(() => document.querySelector('#posCart tbody tr').offsetHeight);
   // ---- a box that is not of this count: its number goes, and he scans the next
   await go('#/counts/' + count, '#cntQ'); await p.fill('#cntQ', '6221043010397'); await p.keyboard.press('Enter'); await p.waitForSelector('#cntSave'); await p.fill('#cntQty', '4'); await p.tap('#cntSave');
   await p.waitForFunction(() => /خارج نطاق/.test(document.querySelector('#toast').innerText)); out.outside = await p.evaluate(() => [document.querySelector('#cntItem').innerHTML, document.querySelector('#cntQ').value, document.activeElement.id]);
@@ -53,10 +55,12 @@ const { chromium } = require('playwright');
 @needs_browser
 class TestANarrowPhone(APICase):
     def test_a_day_at_360(self):
-        item, other = (catalog.create_item(self.db, self.ctx, {"name_en": n, "pack_size": 1, "public_price": 1000}, barcodes=[c]) for n, c in (("Phone Item", "6221043010397"), ("Counted Item", "6221043010403")))
+        item, other = (catalog.create_item(self.db, self.ctx, {"name_en": en, "name_ar": ar, "pack_size": pack, "public_price": 1000}, barcodes=[code])
+                       for en, ar, pack, code in (("Phone Item", "", 1, "6221043010397"), ("Counted Item 25 mg 30 tab", "صنف تجربة 25 مجم", 3, "6221043010403")))
         with self.db.transaction():
-            lot = inventory.get_or_create_batch(self.db, self.ctx, item, "B1", (date.today() + timedelta(days=700)).isoformat())
-            inventory.post_movement(self.db, self.ctx, item_id=item, qty_delta=50, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+            for i in (item, other):
+                lot = inventory.get_or_create_batch(self.db, self.ctx, i, "B1", (date.today() + timedelta(days=700)).isoformat())
+                inventory.post_movement(self.db, self.ctx, item_id=i, qty_delta=50, batch_id=lot, movement_type="purchase", unit_cost=Decimal("2"))
         CashDrawer(self.db).open(self.ctx, 0)
         supplier = catalog.create_supplier(self.db, self.ctx, name="مورد تجربة")
         purchasing = Purchasing(self.db, config.load())
@@ -70,4 +74,5 @@ class TestANarrowPhone(APICase):
         self.assertEqual(out["items"], [True] * 5, "the boxes of an item are not on the glass when the purchase opens")
         self.assertEqual((out["empty"], out["back"]), (0, 40), "a purchase with no supplier, and «back»")
         self.assertEqual((out["plus"], out["tab"]), ([True] * 4, [True, True]), "the button of a new invoice, or the mark that closes this one, is out of the strip")
+        self.assertLessEqual(out["card"], 140, "the quantity of a packed item takes two bands")
         self.assertEqual(out["outside"], ["", "", "cntQ"])

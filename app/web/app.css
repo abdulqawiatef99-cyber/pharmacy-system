@@ -1365,6 +1365,13 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
 }
 
+/* 360 px across: the whole quantity of a packed item in one band, as at 390. It took two, and one line and a half was in sight */
+@media screen and (max-width: 380px) {
+  #posCart .cart .qty, #posCart .cart .qty.mix { gap: 3px; font-size: .8125rem; }
+  #posCart .cart .qty .qn { inline-size: 2.75rem; padding-inline: 2px; }
+  #posCart .cart tbody tr > td.c-qty { gap: 4px; }
+}
+
 /* on a phone held upright a message stands over the bar: in the middle it covered the buttons of the finished sale, at the
    bottom the approval of the invoice */
 @media screen and (max-width: 600px) {
