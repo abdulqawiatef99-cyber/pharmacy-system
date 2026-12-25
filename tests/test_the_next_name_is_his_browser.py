@@ -3,6 +3,7 @@
 The answer of the first box used to empty the search. One that came in the middle of the next name took its first letters with it, what was left of the name («zeta» of
 «Kolzeta») found another medicine, and Enter put it on the bill, with no word; one in the middle of the next box's code left the end of that code, and it can be another item's
 own. The server's answer is held here until he has typed as much as the case wants: nothing counts a time. Every name here is invented."""
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -52,6 +53,8 @@ NAMES = HEAD + SAID + r"""
   await one('Enter before the list, 3', early({}), 3); await one('Enter before the list, typed over it, 4', early({}), 4, true);
   { // the words of that Enter, and a name that begins with them, typed over them
     const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await all(); await type('Kol'); await type('b'); const l = hold('line'); i.go(); await l.came; await type('x'); l.go(); await answered(); await listed(); out.over = { sale, box: await box() }; }
+  { // the same in one piece: a paste, a word that a phone's keyboard offers
+    const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await all(); await p.keyboard.insertText('Kolbarin5'); i.go(); await answered(); await listed(); out.piece = { sale, box: await box() }; }
   { // the search's answer in the middle of the name, the invoice's after it
     const sale = await next(); await type('Probemol'); const i = hold('items'), l = hold('line'); await enter(); await i.came; await type('Ko'); i.go(); await l.came; const seen = await box(); await type('lzeta'); await listed(1); const list = await marked(); l.go(); await answered(); out.both = { sale, seen, box: await box(), list, still: await marked() }; await enter(); await quiet(); out.both.bill = await bill(); }
   { // several are named: what he types behind them is the rest of that name
@@ -88,6 +91,8 @@ PRESSES = HEAD + SAID + r"""
     const sale = await next(); await list('Probem'); const h = hold('line'); await enter(); await h.came; await keys(PLAIN.slice(0, 9)); h.go(); await answered(); await quiet(); await keys(PLAIN.slice(9) + '\n', 0); await quiet(); out.code = { sale, bill: await bill(), box: await box() }; }
   { // the same, when the first was an Enter before its list, and its words stood in the box
     const sale = await next(); await type('Probemol'); const i = hold('items'); await enter(); await i.came; await keys(PLAIN.slice(0, 9)); i.go(); await answered(); await quiet(); await keys(PLAIN.slice(9) + '\n', 0); await quiet(); out.codeEarly = { sale, bill: await bill(), box: await box() }; }
+  { // and when the next one carries the shop's own label, which holds letters: it stands in the search in the place of those words when their answer comes
+    const sale = await next(); await type('Probemol'); const i = hold('items'); await enter(); await i.came; const j = hold('items'); await keys(square + '\n'); await j.came; i.go(); await answered(); await quiet(1); const seen = await box() === square; j.go(); await answered(2); await quiet(); out.label = { sale, bill: await bill(), box: await box(), seen }; }
   { // a name typed after a scan: the answer of the scanned box leaves the name's list as it is
     const sale = await next(), h = hold('line'); await scan(OTHER.replace('0013', '0204')); await h.came; await type('Kolz'); await listed(1); h.go(); await answered(); await quiet(); out.scanned = { sale, box: await box(), marked: await marked() }; }
   { // a scan with the cursor in another box is no press on the words that stand in the search: they stay, and their answers go, as ever
@@ -101,11 +106,14 @@ PRESSES = HEAD + SAID + r"""
 class TestTheNextNameIsHis(APICase):
     def setUp(self):
         super().setUp()
+        self.label = None                                          # what the shop's own label carries: letters and figures
         for name, code, qty, more in SHELF:
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 6000, **more}, barcodes=[code], force=True)
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+                if not self.label and qty > 1 and not more and re.search(r"\d", item[-12:]) and re.search("[a-f]", item[-12:]):
+                    self.label = item[-12:], name.split()[0].upper()
                 if name.startswith("Lastbox"):
                     self.last = item, lot
                 if name.startswith("Zeta"):
@@ -126,7 +134,7 @@ class TestTheNextNameIsHis(APICase):
 
         self.app = with_a_shelf
         try:
-            out = run_node(self, script, "seller", PW)
+            out = run_node(self, script, "seller", PW, self.label[0])
         finally:
             self.app = app
         self.assertEqual(out.pop("errors"), [])
@@ -137,7 +145,7 @@ class TestTheNextNameIsHis(APICase):
 
     def test_it_is_whole_whenever_the_answer_comes(self):
         out = self.play(NAMES)
-        over, both, rest, ahead, twice, customer, button, closed, _ = (out.pop(k) for k in ("over", "both", "rest", "ahead", "twice", "customer", "button", "closed", "stop"))
+        over, piece, both, rest, ahead, twice, customer, button, closed, _ = (out.pop(k) for k in ("over", "piece", "both", "rest", "ahead", "twice", "customer", "button", "closed", "stop"))
         first = {"typed": "KOLBARIN", "a box and a strip": "STRIPANOL", "an alternative": "KOLBARIN", "a quick button": "QUICKANOL"}
         self.assertEqual(len(out), 12)
         for name, got in out.items():
@@ -146,6 +154,7 @@ class TestTheNextNameIsHis(APICase):
                 self.assertEqual((got["box"], got["marked"], self.lines(got["sale"]), got["bill"], got["left"]), ("Kolzeta", "KOLZETA", want, want, ["", 0]))
         with self.subTest("over the words of an Enter, and beginning as they do"):
             self.assertEqual((over["box"], self.lines(over["sale"])), ("Kolbx", ["KOLBARIN"]))
+            self.assertEqual((piece["box"], self.lines(piece["sale"])), ("Kolbarin5", ["KOLBARIN"]))
         with self.subTest("two answers"):
             self.assertEqual((both["seen"], both["box"], both["list"], both["still"], both["bill"]), ("Ko", "Kolzeta", "KOLZETA", "KOLZETA", ["KOLZETA", "PROBEMOL"]))
             self.assertEqual(self.lines(both["sale"]), both["bill"])
@@ -178,9 +187,11 @@ class TestTheNextNameIsHis(APICase):
             self.assertEqual((got["next"], got["named"]), ("Kolzeta", f"«LASTBOX 20 TAB»: {got['said']}"))
             self.assertEqual((got["bill"], self.lines(got["sale"])), (["KOLZETA"], ["KOLZETA"]))
             self.assertEqual((out["early"]["box"], out["early"]["said"], out["early"]["left"], out["early"]["named"]), ("Lastbox", got["said"], "", got["named"]))
-        for name in ("code", "codeEarly"):
+        for name, second in (("code", "KOLZETA"), ("codeEarly", "KOLZETA"), ("label", self.label[1])):
             with self.subTest(name):
-                self.assertEqual((out[name]["bill"], self.lines(out[name]["sale"]), out[name]["box"]), (["KOLZETA", "PROBEMOL"], ["KOLZETA", "PROBEMOL"], ""))
+                want = sorted([second, "PROBEMOL"])
+                self.assertEqual((out[name]["bill"], self.lines(out[name]["sale"]), out[name]["box"]), (want, want, ""))
+        self.assertTrue(out["label"]["seen"])
         with self.subTest("a name after a scan"):
             self.assertEqual((out["scanned"]["box"], out["scanned"]["marked"], self.lines(out["scanned"]["sale"])), ("Kolz", "KOLZETA", ["KOLBARIN"]))
         with self.subTest("words that no press has used"):
