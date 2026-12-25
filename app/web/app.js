@@ -931,10 +931,10 @@ async function pinLimitedChoice(details, message) {
       <button class="btn secondary" value="approve">اطلب موافقة المالك أو المدير</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   return await new Promise((resolve) => {
     dlg.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = e.submitter?.value || "cancel"; dlg.close(); resolve(v); }, { once: true });
-    dlg.addEventListener("cancel", () => resolve("cancel"), { once: true });
+    dlg.addEventListener("close", () => resolve("cancel"), { once: true });      // Esc, or its screen is gone; after a choice the answer is given already
   });
 }
 // The way back to his own password. The page is reloaded on purpose (review of item 7, P1): a box that was open
@@ -1001,19 +1001,22 @@ async function askApproval(details, message, method, path, operation) {
     <p class="badge b-err" data-err hidden></p>
     <div class="row mt"><button class="btn" value="ok">موافقة</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  // the owner's PIN typed in a box left standing over the list wrote a return nobody was looking at (24/12/2026)
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=pin]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
+    dlg.addEventListener("close", () => resolve(false), { once: true });      // «إلغاء», Esc, or its screen is gone; an approval has answered already
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
+      if (e.submitter?.value === "cancel") { dlg.close(); return; }
       const who = form.who.value, pin = form.pin.value.trim(), err = dlg.querySelector("[data-err]");
       const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
         headers: { "X-Requested-With": "pharm", "Content-Type": "application/json", "X-Approver": who, "X-Approver-Pin": pin },
         body: JSON.stringify({ permission: details?.permission || "", method, path, challenge: details?.challenge,
           previous: APPROVAL && APPROVAL.id === who && APPROVAL.action === `${method} ${path}` && APPROVAL.operation === operation && APPROVAL.until > Date.now() ? APPROVAL.token : null }) });
       const d = await r.json().catch(() => ({}));
+      if (!dlg.open || !form.isConnected) return;            // he left while the number was being checked: nothing is approved from another screen
       const enough = r.ok && d.ok && d.token && (details?.permission !== "discount" || d.discount_limit_bp >= (details.requested_bp || 0));
       if (!enough) {
         err.hidden = false;
@@ -1024,7 +1027,6 @@ async function askApproval(details, message, method, path, operation) {
       if (/^GET \/api\/sales\/[^/]+$/.test(APPROVAL.action)) OPENED = APPROVAL;
       dlg.close(); resolve(true);
     });
-    dlg.addEventListener("cancel", () => resolve(false), { once: true });
   });
 }
 
@@ -1221,6 +1223,9 @@ function approvalLeftScreen() {
   return err;
 }
 
+// the screen a press was made on, as api() below knows it: a redraw is not another screen. A box that takes a PIN or a reason opens on that one alone
+const pressedHere = () => { const hash = routeHash(), epoch = SCREEN_EPOCH; return () => hash === routeHash() && epoch === SCREEN_EPOCH; };
+
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
 async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, works = false, _approvals = 0, _key = null, _asked = [] } = {}) {
@@ -1286,17 +1291,21 @@ async function api(path, { method = "GET", body, form, settleAfterNavigation = f
   const perm = data?.error?.details?.permission;
   if (!quiet403 && !r.ok && r.status === 403 && ["approval_required", "pin_session_limited"].includes(data?.error?.code)
       && _approvals < API_MAX_APPROVALS && !_asked.includes(perm) && data.error.details?.challenge) {
-    // the person left that screen: no box here, and the write is not sent again from this one
-    if (sentFrom && (sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH)) throw approvalLeftScreen();
+    // the person left that screen, before the box or with the box open: no box here, and the write is not sent again from this one
+    const left = () => (sentFrom ? sentFrom.hash !== routeHash() || sentFrom.epoch !== SCREEN_EPOCH : !current());
+    const leave = () => { if (sentFrom) throw approvalLeftScreen(); return new Promise(() => {}); };
+    if (left()) return leave();
     // UI P1-3: his own right, cut only by the PIN sign-in — his password first, the approval second
     if (data.error.code === "pin_session_limited") {
       const choice = await pinLimitedChoice(data.error.details, data.error.message);
       if (choice === "password" && await signInWithPassword()) return new Promise(() => {});   // the page reloads
+      if (left()) return leave();
       if (choice !== "approve") {
         const err = new Error(data.error.message); err.code = data.error.code; err.details = data.error.details; throw err;
       }
     }
     if (await askApproval(data.error.details, data.error.message, method, apiPath, opts.headers["Idempotency-Key"])) return api(path, { method, body, form, settleAfterNavigation, _approvals: _approvals + 1, _key: opts.headers["Idempotency-Key"], _asked: [..._asked, perm] });
+    if (left()) return leave();
   }
   if (!r.ok && opts.headers["X-Approval"] && ["approval_expired", "approval_mismatch", "approval_used", "approver_invalid"].includes(data?.error?.code)) {
     APPROVAL = OPENED = null;
@@ -2702,7 +2711,7 @@ function gsDraw(q, loading) {
   if (!q.trim()) { gsClose(); return; }
   const groups = GS_GROUPS.map(([g, title]) => [g, title, g === "screens" ? gsScreens(q) : gsRows(g, GS.data[g])])
     .filter(([, , rows]) => rows.length);
-  GS.wait = loading && !groups.some(([g, , rows]) => gsNamed(q, g, rows));       // the names are not here yet: Enter asks for them before it opens such a screen
+  GS.wait = (loading || !!GS.data.failed) && !groups.some(([g, , rows]) => gsNamed(q, g, rows));       // the names are not here yet: Enter asks for them before it opens such a screen
   groups.sort(([a, , x], [b, , y]) => gsNamed(q, b, y) - gsNamed(q, a, x));
   box.innerHTML = groups.map(([g, title, rows]) => `<div class="gs-g" data-g="${g}"><div class="gs-h">${esc(title)}</div>
     ${rows.map((r) => `<a href="${esc(r.href)}" role="option"><b>${esc(r.label)}</b>${r.sub ? ` <span class="muted small">${esc(r.sub)}</span>` : ""}</a>`).join("")}</div>`).join("")
@@ -2729,16 +2738,22 @@ function gsReset() {
   gsClose();
 }
 function gsClose() { const box = $("#gsBox"); if (box) { box.hidden = true; box.innerHTML = ""; } }
+// true when what stands on the screen now is the answer to this very text: Enter opens nothing on another's (he typed on, or pressed again), and nothing
+// when no answer came. It opened the first screen of the other text, or the one that only resembles this one (Codex on 1009).
 async function gsAsk(q) {
   const my = ++GS.seq;
   GS.data = {};
   gsDraw(q, true);
   try {
     const r = await api(`/api/search?q=${encodeURIComponent(q.trim())}`, { settleAfterNavigation: true });
-    if (my !== GS.seq || $("#gsQ")?.value !== q || GS.uid !== (ME?.user?.id ?? null)) return;   // a newer search, or someone else
+    if (my !== GS.seq || $("#gsQ")?.value !== q || GS.uid !== (ME?.user?.id ?? null)) return false;   // a newer search, or someone else
     GS.data = r.groups || {};
-  } catch { if (my !== GS.seq) return; }
+  } catch (e) {
+    if (my !== GS.seq) return false;
+    GS.data = FAR.includes(e.code) ? { failed: true } : {};             // refused is an answer too: no names for him, and the screens are his
+  }
   gsDraw(q, false);
+  return !GS.data.failed;
 }
 function gsMount() {
   const q = $("#gsQ");
@@ -2764,7 +2779,7 @@ function gsMount() {
       e.preventDefault(); e.stopPropagation();
       const pick = () => { const a = document.querySelectorAll("#gsBox a")[GS.at]; if (a && !$("#gsBox").hidden) gsGo(a.getAttribute("href")); };
       // Enter before the answer came: ask now and open the first result
-      if ((!document.querySelector("#gsBox a") || (GS.wait && !GS.at)) && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
+      if ((!document.querySelector("#gsBox a") || (GS.wait && !GS.at)) && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then((mine) => mine && pick()); }
       else pick();
     }
   });
@@ -11285,7 +11300,8 @@ function linePrice(l) {
   const text = prices.length === 1 ? money(prices[0].price) :
     prices.map((p) => `${salePriceQty(p, l.item)} × ${money(p.price)}`).join("<br>");
   const cell = typeof linePriceCell === "function" ? linePriceCell(l, text) : text;      // a press on it changes it, for whoever has the right
-  return l.other_prices ? `${cell} <span class="price-or"><span>أو</span> ${l.other_prices.map((p) => money(p.price)).join(" / ")}</span>` : cell;
+  const strips = prices.length && !prices.some((p) => p.pack);      // a strip's price beside a strip's: the box's read «30.00 أو 120.00» (25/12/2026)
+  return l.other_prices ? `${cell} <span class="price-or"><span>أو</span> ${l.other_prices.map((p) => money(strips ? p.unit ?? p.price : p.price)).join(" / ")}</span>` : cell;
 }
 // One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
 // last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
@@ -11521,7 +11537,7 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
-  const FEW = 8, ALL = 60;                                               // how many answers are asked for; all of them when he asks for them
+  const FEW = 8, ALL = 60, MOST = 200;                                   // how many answers are asked for; sixty more each time he asks for them, up to what the server gives
   let shown = [], few = FEW, liveSeq = 0, liveT = null, { burst = "", burstAt = 0 } = POS.keys || {};      // a code that was half typed when the invoice he asked for opened goes on in the new box
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
@@ -11547,7 +11563,7 @@ function drawPos(tabs) {
   };
   // «↓» on the last of them, or a press on the line under them: the rest of the names that hold what he typed
   const allAnswers = async (at = -1) => {
-    few = ALL;
+    few = Math.min(few < ALL ? ALL : few + ALL, MOST);
     const kept = pick;
     await search(false, true).catch((er) => toast(er.message, true));
     if (!q.isConnected || q.value.trim() !== shownFor) return;
@@ -11588,7 +11604,7 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
-      const work = addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
+      const work = addItem({ ...res[0], scan: v }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
     }
@@ -11617,7 +11633,7 @@ function drawPos(tabs) {
         ${packAsk(r) && canFixPack() ? `<button class="btn small secondary" data-search-pack="${i}">${PACK_QUESTIONS[packAsk(r)][0]}</button>` : ""}
         ${r.is_service ? "" : `<button class="btn small ${r.stock_qty ? "secondary" : ""}" data-alt="${i}" title="المثيل والبديل">↔ مثيل / بديل</button>`}</div>`).join("")
       + (found.hidden_no_stock ? `<p class="muted small">${found.hidden_no_stock} صنف رصيده صفر مش ظاهر — <a href="#" id="posShowZero">اعرضهم</a></p>` : "")
-      + (found.more ? `<p class="small res-more">${found.more} صنف آخر بهذا الاسم على الرف — <a href="#" id="posMore">اعرضهم</a></p>` : "")
+      + (found.more ? `<p class="small res-more">${found.more} صنف آخر بهذا الاسم على الرف — ${few < MOST ? `<a href="#" id="posMore">اعرضهم</a>` : "<span>اكتب حروفًا أكثر من الاسم</span>"}</p>` : "")
       || `<p class="muted">لا توجد نتائج</p>`;
     $("#posMore")?.addEventListener("click", (e) => { e.preventDefault(); allAnswers(); });
     $("#posShowZero")?.addEventListener("click", (e) => { e.preventDefault(); $("#posAll").checked = true; $("#posAll").dispatchEvent(new Event("change")); });
@@ -12176,7 +12192,8 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   SALE = update;
   if (update.said) note = [note, update.said].filter(Boolean).join(" · ");
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
-  if (MISSED.has(sid)) MISSED.set(sid, missedNow().filter((m) => !m.ids.includes(item.id)));      // it is on the invoice after all
+  // it is on the invoice after all: that very box (its own code again), or the one of several he has chosen. Another box of the item says nothing of an expired one in the bag
+  if (MISSED.has(sid)) MISSED.set(sid, missedNow().filter((m) => m.code !== item.scan && !(m.ids.length > 1 && m.ids.includes(item.id))));
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
     toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
@@ -12525,7 +12542,7 @@ function renderCart(findings = null) {
           ${l.problem ? `<span class="badge b-err refusal">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}${l.last_month ? `<span class="badge b-warn refusal" role="note">آخر شهر في صلاحيته: عرّف العميل</span>` : ""}</div>
           <div class="line-more" data-of="${l.line_no} · ${esc(upperEn(l.item.name_en || l.item.name_ar || ""))}">${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${PREFS.names === "both" && l.item.name_en && l.item.name_ar ? `<bdi class="strip-only">${esc(l.item.name_ar)}</bdi>` : ""}
-          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> <span>بسعر</span> <bdi>${money(p.price)}</bdi>`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
+          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> <span>بسعر</span> <bdi>${money(p.price)}</bdi>${l.item.pack_size > 1 ? " <span>للعلبة</span>" : ""}`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
           ${l.item.sale_note ? `<span class="badge b-info strip-only">📝 ${esc(l.item.sale_note)}</span>` : ""}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"${boxesTitle(b.boxes, l.item)}><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi>${boxesOff(b.boxes)}</span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
@@ -13741,7 +13758,7 @@ async function viewShift(opts = {}) {
     if (matchMedia("(pointer: fine)").matches) $("#shOpen").v.select();      // the count is typed at once; a phone's keyboard waits to be asked
     $("#shOpen").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const openBody = { opening_cash: toPiasters(e.target.v.value) || 0 };
+      const openBody = { opening_cash: toPiasters(e.target.v.value) || 0 }, here = pressedHere();
       const opened = (r) => {
         const w = r.opening_warning;
         if (w) {
@@ -13758,6 +13775,7 @@ async function viewShift(opts = {}) {
       try { opened(await api("/api/cash/open", { method: "POST", body: openBody })); }
       catch (err) {
         if (err.code === "deliveries_unchecked_open") {
+          if (!here()) { approvalLeftScreen(); return; }
           await openWithDeliveryOverride(openBody, err.details, err.message, opened);
           return;
         }
@@ -13883,7 +13901,7 @@ async function viewShift(opts = {}) {
   });
   $("#shClose")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const den = {};
+    const den = {}, here = pressedHere();
     document.querySelectorAll("[data-d]").forEach((inp) => { if (+inp.value) den[inp.dataset.d] = +inp.value; });
     if (!Object.keys(den).length && !confirm("لم تكتب أي فئة — أي أن الخزينة فارغة. هل تتابع؟")) return;
     if ((keeps || e.target.ho.checked) && Object.keys(den).length) {     // QA-31: say what stays and what moves before saving
@@ -13905,6 +13923,7 @@ async function viewShift(opts = {}) {
       const pv = await api("/api/cash/float-preview", { method: "POST", body: { denominations: den, shift_id: sh.id,
         ...(own != null ? { float_left: own } : {}) } }).catch(() => null);
       if (pv && pv.short > 0) {
+        if (!here()) { toast("الفكة للشيفت الجاي ناقصة", "warn"); return; }
         const why = await askFloatReason({ short: pv.short, target: pv.target }, f.note.value || "");
         if (!why) return;                                   // no confirmation: no close
         f.note.value = why;
@@ -13939,6 +13958,7 @@ async function viewShift(opts = {}) {
       // written reason and his PIN, and the box takes both; the same close then goes again. Leaving the box at any
       // point writes nothing, so the drawer stays as it is and the shift stays open.
       if (err.code === "deliveries_unsettled") {
+        if (!here()) { approvalLeftScreen(); return; }
         await closeWithDeliveryOverride(body, err.details, err.message, showClosed);
         return;
       }
@@ -13949,6 +13969,7 @@ async function viewShift(opts = {}) {
       // close goes again with both. Nothing was saved on the refused attempt (no status, no money), so the retry is
       // the first close, not a second one.
       if (err.code === "float_short_needs_ack" || err.code === "float_short_needs_reason") {
+        if (!here()) { toast(err.message, true); return; }
         const why = await askFloatReason(err.details, err.code === "float_short_needs_ack" ? body.note : "");
         if (!why) return;
         try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
@@ -14061,14 +14082,17 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
     <p class="badge b-err" data-err hidden></p>
     <div class="row mt"><button class="btn" value="ok">اعتماد وتقفيل الشيفت</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
+    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
-      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
+      // the box is gone, by «إلغاء» or with its screen: nothing more is sent from it, and no other box opens (Codex P1 on #1021). Only who left the screen is told
+      const here = pressedHere(), left = () => !dlg.open || !form.isConnected;
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (left()) toast(text, true); };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       let why = form.why.value.trim();
       const who = form.who.value, pin = form.pin.value.trim();
@@ -14076,7 +14100,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
       let stopped = false;
       const floatAgain = async (e) => {
         if (e.code !== "float_short_needs_ack" && e.code !== "float_short_needs_reason") return false;
-        const short = await askFloatReason(e.details, why);
+        const short = left() ? "" : await askFloatReason(e.details, why);
         if (!short) { stopped = true; say(e.message); return true; }
         why = short;
         return true;
@@ -14092,6 +14116,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
         } catch (e1) {
           if (await floatAgain(e1)) { if (stopped) return; continue; }
           if (e1.code !== "deliveries_unsettled" || !e1.details?.challenge) { say(e1.message); return; }
+          if (left()) { if (!here()) approvalLeftScreen(); return; }
           challenge = e1.details.challenge;
         }
         const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
@@ -14102,6 +14127,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
           say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
           form.pin.value = ""; form.pin.focus(); return;
         }
+        if (left()) { if (!here()) approvalLeftScreen(); return; }      // while the number was being checked
         APPROVAL = { id: who, action: "POST /api/cash/close", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
         try {
           const out = await api("/api/cash/close", { method: "POST", body: payload, _key: key });
@@ -14114,7 +14140,6 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
       }
       say("مقدرناش نكمل: الفكة الناقصة وفواتير المندوب محتاجين إقرارين — راجع الفكة في الشاشة وأعد المحاولة");
     });
-    dlg.addEventListener("cancel", () => resolve(false), { once: true });
   });
 }
 
@@ -14142,14 +14167,17 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
     <p class="badge b-err" data-err hidden></p>
     <div class="row mt"><button class="btn" value="ok">اعتماد وفتح الشيفت</button><button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div>
   </form>`;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
+    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
-      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; };
+      // the box is gone, by «إلغاء» or with its screen: nothing more is sent from it, and no other box opens (Codex P1 on #1021). Only who left the screen is told
+      const here = pressedHere(), left = () => !dlg.open || !form.isConnected;
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (left()) toast(text, true); };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value.trim();
       if (why.length < 3) { say("اكتب سبب الفتح (٣ حروف على الأقل)"); form.why.focus(); return; }
@@ -14160,6 +14188,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
         dlg.close(); resolve(true); return;
       } catch (e1) {
         if (e1.code !== "deliveries_unchecked_open" || !e1.details?.challenge) { say(e1.message); return; }
+        if (left()) { if (!here()) approvalLeftScreen(); return; }
         challenge = e1.details.challenge;
       }
       const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
@@ -14170,13 +14199,13 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
         say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
         form.pin.value = ""; form.pin.focus(); return;
       }
+      if (left()) { if (!here()) approvalLeftScreen(); return; }
       APPROVAL = { id: who, action: "POST /api/cash/open", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
       try {
         const out = await api("/api/cash/open", { method: "POST", body: payload, _key: key });
         APPROVAL = null; dlg.close(); opened(out); resolve(true);
       } catch (e3) { APPROVAL = null; say(e3.message); }
     });
-    dlg.addEventListener("cancel", () => resolve(false), { once: true });
   });
 }
 
@@ -14197,7 +14226,7 @@ function askFloatReason(details, given) {
     <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
   if (kept) dlg.querySelector("[name=why]").value = kept;
-  dlg.showModal();
+  leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return new Promise((done) => {
     dlg.addEventListener("close", function once() {
@@ -15049,9 +15078,12 @@ async function viewSupplierReturns(arg) {
     <section class="panel" id="srRep"><div class="row between"><h2>المرتجعات للموردين</h2>${reportTools("sr")}</div>${rangeBar("srRange")}<div id="srBox"></div></section>`;
   supMetaSet(sups); supPicker($("#srSup"));
   // ---- new return
-  const lines = [];
+  // A saved return leaves an empty form at the same address, so what was still on its way for it (a price, a lot, an item's card)
+  // comes back here all the same: its form is gone then, and it draws nothing over the lines of the next one.
+  const lines = [], form = $("#srLines"), gone = () => !form?.isConnected;
+  let coming = 0;                                              // items he picked whose card has not come yet
   const draw = () => {
-    if (!$("#srLines")) return;
+    if (gone()) return;
     // a redraw while a value field is focused (an answer arriving) puts the focus back, so typing goes on there
     const focused = document.activeElement?.dataset?.sv;
     const sup = $("#srSup")?.value;
@@ -15095,7 +15127,9 @@ async function viewSupplierReturns(arg) {
     document.querySelectorAll("[data-sx]").forEach((x) => x.addEventListener("click", () => { lines.splice(+x.dataset.sx, 1); draw(); }));
   };
   const addItem = async (itemId) => {
-    const c = await api(`/api/items/${itemId}/card`);
+    coming++;
+    const c = await api(`/api/items/${itemId}/card`).finally(() => { coming--; });
+    if (gone()) return;
     const batches = (c.batches || []).filter((b) => b.qty > 0);
     if (!batches.length) { toast("هذا الصنف ليس له رصيد", true); return; }
     const ps = c.pack_size || 1, b = batches.find((x) => x.qty >= ps);
@@ -15121,12 +15155,14 @@ async function viewSupplierReturns(arg) {
     $("#srQ").addEventListener("input", () => { clearTimeout(t); t = setTimeout(async () => {
       const v = $("#srQ").value.trim(); if (v.length < 2) { $("#srRes").innerHTML = ""; return; }
       const r = await findItems(v, 8);
+      if (gone()) return;
       $("#srRes").innerHTML = r.items.map((it) => `<button class="btn small secondary" data-pick="${esc(it.id)}">${itemHtml(it)}</button>`).join("") || `<p class="muted">لا يوجد</p>`;
       document.querySelectorAll("[data-pick]").forEach((x) => x.addEventListener("click", () => { $("#srRes").innerHTML = ""; $("#srQ").value = ""; addItem(x.dataset.pick).catch((e) => toast(e.message, true)); }));
     }, 250); });
     $("#srGo").addEventListener("click", async () => {
       if (SR.busy) return;
       if (!$("#srSup").value) { toast("اختر المورد", true); return; }
+      if (coming) { toast("انتظر لحظة: الصنف الذي اخترته لم يظهر في القائمة بعد", true); return; }
       if (!lines.length) { toast("أضف صنفًا واحدًا على الأقل", true); return; }
       const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
       if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
@@ -15140,12 +15176,15 @@ async function viewSupplierReturns(arg) {
             ...(l.zero_reason && !l.box_value ? { zero_reason: l.zero_reason } : {}) })) } });
         toast(`✓ مرتجع رقم ${r.return_no} تم التسجيل`);
         printDoc("supplier-return", r.id);            // the return is saved: the slip goes to the printer (or asks)
+        if (gone()) return;                           // he went on to another screen while it was being saved: he stays there
+        lines.length = 0; $("#srNote").value = ""; draw();           // nothing of it is left here to be sent again, whatever becomes of the page
         // the empty form, with this return first in the list under it. The address is this screen's own, so going to it drew nothing: the
         // lines stayed with the button under the cursor, and Enter four seconds later wrote the same return again (24/12/2026)
         if (location.hash !== "#/supplier-returns") { location.hash = "#/supplier-returns"; return; }
-        await viewSupplierReturns();
+        await viewSupplierReturns().catch(() => {});                // no network just then: this form stays, empty, and the word is «saved»
         $("#srNew input")?.focus();                                 // the next return begins with its supplier
       } catch (err) {
+        if (gone()) { toast(err.message, true); return; }
         SR.busy = false;
         const at = lines[err.details?.line];                        // by its place: one item and lot may stand on two lines
         if (at && err.code === "zero_reason_required") {           // bought, and typed 0: why does it go back for nothing

@@ -141,6 +141,18 @@ class Moves(Box):
         d = self.refused(self.send("POST", path(other), {"reason": "آجل من الأول"}), "sales.delivery_to_credit")       # a colleague's: as everywhere
         self.assertNotIn("450", self.told(d))
         self.assertNotIn("عميل التوصيل", self.told(d))
+        # what goes on the account is exact: the rounding of the cash is not part of it
+        with self.db.transaction():
+            self.db.execute("UPDATE sales SET paid_cash=paid_cash+25, total=total+25, rounding=25 WHERE id=?", (mine,))
+        said = self.said(self.refused(self.send("POST", path(mine), {"reason": "آجل من الأول"}), "sales.delivery_to_credit"))
+        self.assertIn(("آجل على حسابه", "450.00 ج"), said)
+        # and whoever may not read the invoices reads nothing of his own here either
+        people.set_exception(self.db, self.ctx, self.asst, "sales.read", "deny")
+        d = self.refused(self.send("POST", path(mine), {"reason": "آجل من الأول"}), "sales.delivery_to_credit")
+        self.assertNotIn("450", self.told(d))
+        self.assertNotIn("عميل التوصيل", self.told(d))
+        d = self.refused(self.send("POST", f"/api/sales/{mine}/void", {"reason": "إلغاء"}), "sales.void")              # nor in its twin
+        self.assertNotIn("450", self.told(d))
 
     def test_another_pharmacys_things_are_not_named(self):
         _, octx = self.second_tenant()

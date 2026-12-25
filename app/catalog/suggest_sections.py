@@ -149,8 +149,10 @@ def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str
     when the pharmacy's own items prove it right (TRUST), and raises one when it says another kind of thing than the name
     does. A brand, an active ingredient or a nameless group only puts the likeliest section first: it settles nothing.
     An injection is asked for: no name says «not in the fridge», and a vaccine of an unknown name stood among the sure ones for
-    «حقن», where anybody may take it back (24/12/2026). It is sure when he has already put the same medicine among the injections
-    (`filed`: {item: "inj" or "fridge"}), and the fridge comes first when something of its brand or ingredient is kept there."""
+    «حقن», where anybody may take it back (24/12/2026). It is sure when he has already put the same medicine, in another size, among
+    the injections (`filed`: {item: "inj" or "fridge"}). The same ingredient of another maker is asked for (one is kept cold and one is
+    not), and the fridge comes first when something of its brand or ingredient is kept there. His answer is about the cold alone: an
+    ampoule that is drunk, or a name that says no form, is still asked for."""
     by_group, by_brand, by_ingredient = defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
     warm, cold = set(), set()
     keys = {}
@@ -169,8 +171,8 @@ def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str
         if (filed.get(iid) or j.kind) == "fridge":
             cold.update({keys[iid][2], ("made of", it["ingredient_key"])})
         elif filed.get(iid) == "inj" and j.kind == "inj":
-            warm.update({_words(it), ("made of", it["ingredient_key"])})
-    warm, cold = ({k for k in s if k and k != ("made of", None)} for s in (warm, cold))
+            warm.add(_words(it))              # this medicine in its other sizes; another maker's of the same ingredient may be a cold one
+    warm, cold = warm - {()}, {k for k in cold if k and k != ("made of", None)}
     trusted = asked >= TRUST_FROM and agree >= TRUST * asked
     other_things = {"care", "beauty", "supplies", "milk"}
 
@@ -196,7 +198,7 @@ def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str
         if j.kind == "inj" and cold & {brand, ("made of", ingredient)}:
             j = Judged("fridge", False, ("inj",), j.word)
         elif j.kind == "inj":
-            j = Judged("inj", bool(warm & {_words(it), ("made of", ingredient)}), ("fridge", *j.others), j.word)
+            j = Judged("inj", j.sure and _words(it) in warm, ("fridge", *j.others), j.word)
         out[it["id"]] = j
     return out
 

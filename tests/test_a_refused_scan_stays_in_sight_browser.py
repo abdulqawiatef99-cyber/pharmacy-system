@@ -49,6 +49,11 @@ const { chromium } = require('playwright');
   const first = await p.evaluate(() => document.querySelector('.tab.on').dataset.tab), slow = async (r) => { await new Promise((ok) => setTimeout(ok, 500)); await r.continue(); };
   await p.route('**/api/items?**', slow); await p.focus('#posQ'); await p.keyboard.type(expired, { delay: 4 }); await p.keyboard.press('Enter'); await p.keyboard.press('Insert'); await p.waitForTimeout(1100);
   out.next = { missed: await missed(), said: await toast() }; await p.unroute('**/api/items?**', slow); await p.click(`[data-tab="${first}"]`); await p.waitForTimeout(600); out.back = await missed();
+  // an expired box and a good one of the same item, each by its square code: the good one is on the invoice, and what is said of the other stays. Then one code on
+  // two items: his choice of one of them ends its line
+  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700); await p.focus('#posQ'); await scan(process.argv[4]); out.lots = [await missed()]; await scan(process.argv[5]); out.lots.push(await missed(), await bill());
+  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700); await p.focus('#posQ'); await scan(process.argv[6]); out.twins = [await missed()]; await p.click('#posRes [data-add]'); await p.waitForSelector('#posCart [data-rm]'); await p.waitForTimeout(300); out.twins.push(await missed());
+  await p.keyboard.press('Control+Delete'); await p.waitForTimeout(700);
   // the legal warning, and the next box behind it
   await p.focus('#posQ'); await scan(legal); await p.waitForSelector('#regDlg[open]'); await scan(good); out.warned = { open: await p.locator('#regDlg[open]').count(), bill: await bill() };
   await p.keyboard.press('Enter'); await p.waitForFunction(() => !document.querySelector('#regDlg[open]')); await p.waitForTimeout(800); out.read = await bill();
@@ -73,6 +78,19 @@ class TestARefusedScan(APICase):
         with self.db.transaction():
             self.db.execute("UPDATE items SET status='inactive' WHERE id=?", (self.items["Stopexil"],))
         CashDrawer(self.db).open(self.ctx, 0)
+        # one item in two lots, one of them expired, each with its square code; and one barcode on two items
+        lots, day = cat.create_item(self.db, self.ctx, {"name_en": "Lotarex 5mg 20 tab", "pack_size": 1, "public_price": 3000}, barcodes=["6220000000086"], force=True), lambda n: local_today() + timedelta(days=n)
+        self.square = []
+        for batch, days in (("OLD1", -40), ("NEW1", 400)):
+            with self.db.transaction():
+                lot = inv.get_or_create_batch(self.db, self.ctx, lots, batch, day(days).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=lots, qty_delta=4, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+            self.square.append(f"010{'6220000000086'}17{day(days):%y%m%d}10{batch}")
+        twins = [cat.create_item(self.db, self.ctx, {"name_en": f"Twinadol {n}mg 20 tab", "pack_size": 1, "public_price": 3000}, barcodes=["6220000000079"] if n == 5 else [], force=True) for n in (5, 10)]
+        for item in twins:
+            self.stock(item, 5, 300)
+        with self.db.transaction():
+            self.db.execute("INSERT INTO item_barcodes (org_id, barcode, item_id) VALUES (?,?,?)", (self.ctx.org_id, "06220000000079", twins[1]))      # the same number, written with its fourteen digits
 
         # what comes from the supplier while the screen is open: asked for by the script in its own moment
         app, arrived = self.app, []
@@ -86,7 +104,7 @@ class TestARefusedScan(APICase):
 
         self.app = with_stock
         try:
-            out = run_node(self, SCRIPT, "owner", OWNER_PW)
+            out = run_node(self, SCRIPT, "owner", OWNER_PW, *self.square, "06220000000079")
         finally:
             self.app = app
         self.assertEqual((out["errors"], len(arrived)), ([], 1))
@@ -107,4 +125,8 @@ class TestARefusedScan(APICase):
         self.assertEqual((out["next"]["missed"], len(out["back"])), ([], 1))
         self.assertIn("لم يُضف إلى الفاتورة السابقة", out["next"]["said"])
         self.assertIn("LAPSODRIN 10MG 20 TAB — منتهية الصلاحية لا تُباع", out["back"][0])
+        self.assertEqual((len(out["lots"][0]), out["lots"][1], out["lots"][2]), (1, out["lots"][0], ["LOTAREX"]))
+        self.assertIn("LOTAREX", out["lots"][0][0])
+        self.assertEqual((len(out["twins"][0]), out["twins"][1]), (1, []), out["twins"])
+        self.assertIn("الكود على أكثر من صنف", out["twins"][0][0])
         self.assertEqual((out["warned"], out["read"]), ({"open": 1, "bill": ["PREGALIN"]}, ["PREGALIN", "ZENTROVEX"]))

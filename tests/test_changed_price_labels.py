@@ -333,7 +333,7 @@ class TestTheScreens(LabelCase):
 
     def test_an_item_that_cannot_be_printed_never_stops_the_others(self):
         """Review of 925: one item without a code refused the whole job, and the dialog closed as if it had printed."""
-        good, bad = self.item("Good Tab", 1000), self.item("Codeless Tab", 1000, code=None)
+        good, bad = self.item("Good Tab", 1000), self.item("Codeless Tab", 1000, code="TOO-LONG-FOR-A-LABEL-1")
         self.changed(good, bad)
         out = run_node(self, LEFT, "owner", OWNER_PW, "good")
         self.assertEqual((out["press"]["job"], out["press"]["open"], out["press"]["ticked"]), ([1, 1], True, 0))
@@ -345,7 +345,7 @@ class TestTheScreens(LabelCase):
         self.assertEqual(json.loads(out["after"]), {good: 1})                          # what was printed is remembered, and nothing else
 
     def test_when_nothing_was_printed_nothing_is_remembered(self):
-        self.changed(self.item("Codeless One", 1000, code=None), self.item("Codeless Two", 1000, code=None))
+        self.changed(self.item("Codeless One", 1000, code="TOO-LONG-FOR-A-LABEL-1"), self.item("Codeless Two", 1000, code="TOO-LONG-FOR-A-LABEL-2"))
         out = run_node(self, LEFT, "owner", OWNER_PW)
         for r in (out["press"], out["again"]):
             self.assertEqual((r["job"], r["open"], r["ticked"]), (None, True, 0))

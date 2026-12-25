@@ -408,6 +408,16 @@ def letters_similarity(db: Database, org_id: str, raw_name: str, item_id: str, s
                default=0.0)
 
 
+_SKIN = frozenset(form for form, group in FORM_GROUP.items() if group == "topical")
+
+
+def _another_shape(q_form: str | None, it_form: str | None) -> bool:
+    """The cream, the ointment, the gel and the lotion of one brand are four medicines: on a real list of 2,724 names each of the twelve lines
+    that would have been linked by themselves to another item was such a pair (25/12/2026). In the other groups the words are written one for
+    the other («tab» for a capsule, «syrup» for a suspension), and they stay one shape."""
+    return q_form in _SKIN and it_form != q_form and it_form in _SKIN
+
+
 def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
     sim = max(name_similarity(q, p) for p in it.parsed)
     score, reasons = sim, []
@@ -425,6 +435,9 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
     attr(q.strength, it.strength, "strength", 0.35)
     qf, itf = FORM_GROUP.get(q.form or "", q.form), FORM_GROUP.get(it.form or "", it.form)
     attr(qf, itf, "form", 0.6)
+    if _another_shape(q.form, it.form):
+        score *= 0.94
+        reasons.append("form_differs")
     attr(q.content, it.content, "content", 0.6)
     attr(q.pack_count, it.pack_count, "pack", 0.6)
     if q.modifiers != it.modifiers:
@@ -441,14 +454,14 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
 
 def _asked(q: ParsedName) -> tuple:
     """What `_factor` needs of a query, worked out once."""
-    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q)
+    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form
 
 
 def _factor(asked: tuple, it: _IndexedItem) -> float:
     """What score_item multiplies the name similarity by for this item: exactly its strength, form, pack
     content, pack count, modifier and name-number rules, without the name comparison (which is the cost)."""
-    qs, qf, qc, qp, qm, qn = asked
-    f = 1.0
+    qs, qf, qc, qp, qm, qn, shape = asked
+    f = 0.94 if _another_shape(shape, it.form) else 1.0
     for qv, iv, miss in ((qs, it.strength, 0.35), (qf, FORM_GROUP.get(it.form or "", it.form), 0.6),
                          (qc, it.content, 0.6), (qp, it.pack_count, 0.6)):
         if qv and iv:
