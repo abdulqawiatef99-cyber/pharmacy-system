@@ -13338,10 +13338,10 @@ const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id 
 const saveTyped = (el = document.activeElement) => { if (el?.dataset?.dl || el?.dataset?.pa || el?.closest?.("[data-qline], [data-qty]") || isDiscField(el)) el.blur(); };
 // A read belongs to the screen it was asked on: when he has left that screen it never comes back (api). «إتمام البيع» waited for one for good, and when he was back the sale screen
 // looked as always, but every box he scanned was on no invoice, with no word, and the button did nothing, until the page was loaded again (25/12/2026). What it reads ends here with the screen
-function whileHere(read) {
+function whileHere(work) {
   let go;
   const left = new Promise((ok) => LEAVING.add(go = () => ok(null)));
-  return Promise.race([read, left]).finally(() => LEAVING.delete(go));
+  return Promise.race([work(), left]).finally(() => LEAVING.delete(go));
 }
 // He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
 // and nothing said so (25/12/2026). He is told where he stands
@@ -13379,7 +13379,7 @@ async function complete(findings = null) {
     // the typed text is not saved: the screen shows the invoice as it is now and the cashier presses again.
     if (active && (active.closest?.("[data-qline], [data-qty]") || isDiscField(active))) {
       let now = null;
-      try { now = await whileHere(api(`/api/sales/${sid}`)); } catch { now = null; }
+      try { now = await whileHere(() => api(`/api/sales/${sid}`)); } catch { now = null; }
       if (now && SALE?.id === sid && now.version !== SALE.version) {
         POS.again = false;                       // not a refused completion: the cashier looks first
         SALE = now; renderCart(); renderSide();
@@ -13521,7 +13521,7 @@ async function finishSale(findings, sid) {
     toast(`✓ تم البيع — فاتورة رقم ${done.sale_no}${done.kind === "delivery" ? (done.delivery?.cash_due ? ` (توصيل: ${money(done.delivery.cash_due)} ج نقدي مع مندوب التوصيل حتى يسلّمها)` : " (توصيل: مدفوعة من غير نقدي، مفيش فلوس مع المندوب)") : ""}`);
     if (SALE?.id === sid) SALE = null;
     try {
-      if (location.hash.startsWith("#/pos")) await whileHere(viewPos(true, sid));
+      if (location.hash.startsWith("#/pos")) await whileHere(async () => { await viewPos(true, sid); });
     } catch {
       // the sale is saved; a screen that did not redraw must not be reported as a failed sale
       toast("تم البيع، لكن الشاشة لم تتحدث — افتح شاشة البيع من جديد", "warn", 8000);
@@ -13554,12 +13554,12 @@ async function finishSale(findings, sid) {
     if (["price_changed", "payment_mismatch", "stale_version"].includes(er.code)) {
       try {
         const was = SALE.total;
-        await whileHere(askSale("")); renderCart(); renderSide();
+        await whileHere(() => askSale("")); renderCart(); renderSide();
         if (er.code === "payment_mismatch" && SALE.total !== was) toast("تغيّر إجمالي الفاتورة، راجع الإجمالي الجديد ثم أتمم البيع", true);
       } catch { /* the message is already shown */ }
     }
     if (er.code === "credit_only_customer") {      // marked «آجل فقط» since the screen was drawn: show it as it is now
-      try { posPay().why = null; await whileHere(askSale("")); renderCart(); renderSide(); } catch { /* the message is already shown */ }
+      try { posPay().why = null; await whileHere(() => askSale("")); renderCart(); renderSide(); } catch { /* the message is already shown */ }
     }
     if (er.code === "delivery_details") {      // the cursor where the answer is typed
       POS.details = true; $("#posDetails")?.classList.add("on"); $("#posDetailsToggle")?.setAttribute("aria-expanded", "true");
