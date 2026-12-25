@@ -6632,13 +6632,12 @@ async function viewCountSession(id, knownPage = null) {
     ${entry ? `<p class="muted">امسح الباركود بالقارئ أو اكتب الاسم. الكميات بالعلبة والوحدة زي شاشة البيع وللصنف اللي ملوش عبوة بالوحدة.</p>
     <div class="row cnt-scan">
       <label class="f grow">باركود أو اسم الصنف <input id="cntQ" autocomplete="off" autofocus></label>
-      ${"BarcodeDetector" in window || globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
+      ${globalThis.PharmBarcode ? `<button class="btn secondary" id="cntCam" type="button">كاميرا</button>` : ""}
     </div>` : noEntryNote}
     <div class="row between mt cnt-prog">
       <span id="cntProg" class="badge b-info" hidden></span>
       ${entry ? `<button class="btn secondary small" id="cntNext" type="button" hidden>التالي الذي لم يُجرد بعد</button>` : ""}
     </div>
-    <video id="cntVideo" playsinline hidden class="scanvideo"></video>
     <div id="cntPick"></div>
     <div id="cntItem" class="mt"></div>
   </section>
@@ -6855,6 +6854,7 @@ async function viewCountSession(id, knownPage = null) {
       if (foundMode && r.no_cost) toast("لا توجد تكلفة مسجلة لهذا الصنف: التكلفة غير معروفة، وليست صفرًا", true);
       markCounted(COUNT_ITEM.id);         // the list row and the «جُرد X من Y» counter follow the saved entry
       $("#cntItem").innerHTML = ""; q.value = ""; q.focus();
+      CAM?.next();                        // he counts a shelf by the camera: it is ready for the next box
     } catch (err) {
       // a failure that lands after the cashier left this count is not his to answer either: no question on another
       // count's screen, and no retry that would post this screen's item and quantity to the count he left
@@ -6874,7 +6874,7 @@ async function viewCountSession(id, knownPage = null) {
       toast(err.message, true);
     } finally { saving = false; }
   };
-  const lookup = async () => {
+  const lookup = async () => {               // false: the code or the name is on no item
     const v = q.value.trim();
     if (!v) return;
     // a barcode (from the scanner or the camera) answers only with the item it is; a name typed by hand searches
@@ -6882,8 +6882,8 @@ async function viewCountSession(id, knownPage = null) {
     const found = await findItems(v, 8, "", false, scanOnly), res = found.items;
     if (!current()) return;
     if (res.length === 1 && !found.hint) return chooseItem(res[0]);
-    if (!res.length) return toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
-      : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true);
+    if (!res.length) { toast(scanOnly ? "الكود ليس على صنف: امسحه مرة أخرى أو ابحث بالاسم"
+      : "الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return false; }
     $("#cntPick").innerHTML = hintHtml(found.hint) + `<div class="cands">${res.map((r, i) => `<button class="btn secondary small" data-pk="${i}">${itemHtml(r)}</button>`).join("")}</div>`;
     $("#cntPick").querySelectorAll("[data-pk]").forEach((b) => b.addEventListener("click", () => chooseItem(res[+b.dataset.pk])));
   };
@@ -6927,29 +6927,15 @@ async function viewCountSession(id, knownPage = null) {
       scroll: { win: Math.round(window.scrollY || 0) },
     },
   }) : null;
-  // The camera reads through the program's one reader (app/web/barcode-engine.js), the same one the sale screen
-  // and the purchase invoice use: the browser's own detector when it can read a medicine box's DataMatrix, the
-  // copy inside the program when it cannot. What it reads goes into the search box and through the same lookup
-  // the keyboard scanner uses.
-  $("#cntCam")?.addEventListener("click", async () => {
-    const video = $("#cntVideo");
-    let reading = null;
-    const close = () => {
-      reading?.stop();
-      const s = video.srcObject;
-      if (s) s.getTracks().forEach((t) => t.stop());
-      video.srcObject = null; video.hidden = true;
-    };
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      video.srcObject = stream; video.hidden = false; await video.play();
-      reading = await globalThis.PharmBarcode.watch(video, {
-        onCode: (code, format) => { close(); takeCameraCode(code, format, (v) => { if (!current()) return; q.value = v; lookup(); }); },
-        onUnreadable: () => { close(); if (current()) toast("الكود غير مقروء، قرّب الكاميرا أو نظّفها", true); },
-        onError: () => { close(); if (current()) toast("تعذر قراءة الباركود من الكاميرا", true); },
-      });
-    } catch { close(); toast("تعذر فتح الكاميرا (تحتاج إلى HTTPS أو تصريح الكاميرا)", true); }
-  });
+  // The program's one camera, as the purchase invoice uses it: what it reads goes into the search box and through the same lookup the keyboard scanner
+  // uses; it steps aside while the number is written and comes back by itself after «حفظ», with its sound and its light (24/12/2026: it closed after
+  // every box, a press and a new aim for each of the fifteen on a shelf). A code that is on no item brings it back at once
+  const camera = {
+    title: "امسح صنف بالكاميرا", steps: true, onManual: () => q.focus(),
+    onCode: (code, format) => takeCameraCode(code, format, (v) => { if (!current()) return; q.value = v; lookup().then((ok) => { if (ok === false && current()) { beep(false); CAM?.next(); } }); }),
+  };
+  $("#cntCam")?.addEventListener("click", () => openCameraScan(camera));
+  if (entry) CAM?.use(camera);             // this count was drawn again under an open camera
   let zeroNoteTimer = null;
   const showVariances = async () => {
     clearTimeout(zeroNoteTimer);

@@ -1415,7 +1415,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .cnt-work > .cnt-head > .row > a { grid-column: 2; order: 0; }
   .cnt-work > .cnt-head > .tourbtn { justify-self: start; }
   .cnt-work > .cnt-head > .row > button { order: 6; justify-self: start; margin-block-start: 12px; }
-  .cnt-work > :is(.cnt-scan, #cntVideo) { order: 1; }
+  .cnt-work > .cnt-scan { order: 1; }
   .cnt-work > :is(#cntPick, #cntItem) { order: 2; scroll-margin-block-start: 220px; }
   .cnt-work > .cnt-prog { order: 3; padding-block: 6px; }
   .cnt-scan { flex-wrap: nowrap; align-items: end; }
