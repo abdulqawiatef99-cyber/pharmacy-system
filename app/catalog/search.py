@@ -420,7 +420,7 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
 # and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»; 5: «40-12.5 مجم», «24 قرص #2شريط», «30قراص», «#وحدة», «ثلاجة», «1 ج»
 READING, READING_KEY = 5, "names_reading"
 _READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s*e|egp|ق(?!\w)|م(?!\w)|ملل|مل[يى]|مكجم|ميكروجم)|جيل|امبول[ةه]"
-                             r"|[0-9٠-٩]\s*[-\u2013÷]\s*[0-9٠-٩]|شر+ا?يط|strip|قرا[صس]|[تث]لاج|يرتجع|وحد|[sxemcf]\.?\s?[rc]\.?[0-9]", re.I)            # what a name must hold for a new reading to touch it
+                             r"|[0-9٠-٩]\s*[-\u2013÷]\s*[0-9٠-٩]|شر+ا?يط|strip|قرا[صس]|[تث]لاج|يرتجع|وحد", re.I)            # what a name must hold for a new reading to touch it
 
 
 def _read_again(db: Database) -> None:
