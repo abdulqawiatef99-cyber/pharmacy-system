@@ -20,7 +20,7 @@ class TestEachIsItsOwn(Skin):
         cream = self.card("Zanfuc 2% cream 15 gm")
         m = self.match("ZANFUC 2% CREAM 15GM")
         self.assertEqual((m.item_id, m.status), (cream, "auto"))
-        for raw in ("ZANFUC 2% OINT 15 GM", "ZANFUC 2% GEL 15 GM", "ZANFUC 2% LOTION 15 GM", "ZANFUC OINTMENT 2% 15GM"):
+        for raw in ("ZANFUC 2% OINT 15 GM", "ZANFUC 2% GEL 15 GM", "ZANFUC 2% LOTION 15 GM", "ZANFUC 2% SHAMPOO 15 GM", "ZANFUC OINTMENT 2% 15GM"):
             m = self.match(raw)
             self.assertEqual((m.item_id, m.status, m.candidates[0].reasons), (cream, "suggested", ["form_differs"]), raw)      # offered, and a person says
         self.assertEqual(self.match("ZANFUC 2%").candidates[0].reasons, ["form_missing", "content_missing"])                         # a line that names no form, as before

@@ -163,6 +163,7 @@ ACTION_LABELS = {
     "expense.record": "تسجيل مصروف", "expense_schedule.create": "بند مصروف مجدول", "expense_schedule.skip": "تخطي مصروف مجدول",
     "expense_schedule.update": "تعديل مصروف مجدول", "import.analyze": "تحليل ملف استيراد", "import.apply": "تطبيق استيراد",
     "import.decide": "قرار في الاستيراد", "import.discard": "إلغاء استيراد", "item.alias_remap": "ربط اسم صنف",
+    "item.merge": "دمج صنفين", "item.merge_undo": "رجوع في دمج صنفين", "settings.item_merge": "فتح/قفل دمج الأصناف",
     "item.names_spaced": "ضبط كتابة أسماء الأصناف", "item.check_left": "ملاحظة فحص اتسابت زي ما هي", "item.barcode_add": "إضافة باركود", "item.barcode_remove": "إزالة باركود", "item.category": "تغيير قسم صنف",
     "item.create": "صنف جديد", "shortage_book.post": "كتابة في كشكول النواقص", "staff_msg.post": "رسالة أو مهمة لموظف", "staff_msg.state": "تغيير حالة مهمة", "shortage_book.convert": "تحويل رسالة إلى صنف ناقص", "shortage_book.mark": "علامة مطلوب/وصل على صنف في الكشكول", "shortage_book.suggestion": "قرار في اقتراح مساعد الكشكول", "settings.shortage_chat": "فتح/إغلاق كشكول النواقص بالشكل الجديد", "item.stock_reprice": "إعادة تسعير الرصيد", "item.stock_reprice_revert": "رجوع عن إعادة تسعير الرصيد", "item.flags": "علامات أصناف", "item.shortage": "علامة ناقص", "item.update": "تعديل صنف", "org.create": "إنشاء الصيدلية",
     "payment_channel.save": "جهاز / محفظة", "payroll.advance": "سلفة", "payroll.approve": "اعتماد مرتب", "payroll.pay": "صرف مرتب",
