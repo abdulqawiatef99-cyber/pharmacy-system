@@ -39,12 +39,24 @@ EVERY = ENTER + r"""
     for (const i of document.querySelectorAll('#app input:not(.spIn)')) if (/\d/.test(i.value) && i.clientWidth && i.scrollWidth > i.clientWidth + 1) bad.push(`[${i.value}]`);
     return [n, bad.length, bad.slice(0, 4)];
   };
-  const out = { cut: {}, figures: 0, errors };
+  // a figure and its Arabic words, read from the right, line by line, say what is written: «29 علبة + 2 وحدة» stood as «علبة + 2 وحدة 29»
+  const turned = () => {
+    const bad = [], w = document.createTreeWalker(document.querySelector('#app'), NodeFilter.SHOW_TEXT);
+    for (let t; (t = w.nextNode());) {
+      if (!/\d/.test(t.data) || !/[\u0621-\u064a]/.test(t.data) || /[a-z]/i.test(t.data) || !t.parentElement.getClientRects().length || t.parentElement.closest('option, script, style')) continue;
+      const at = [...t.data.matchAll(/\S*[\d\u0621-\u064a]\S*/g)].map((m) => { const r = document.createRange(); r.setStart(t, m.index); r.setEnd(t, m.index + m[0].length); return [m[0], r.getBoundingClientRect()]; });
+      const read = [...at].sort(([, a], [, b]) => Math.abs(a.top - b.top) > a.height / 2 ? a.top - b.top : b.right - a.right).map(([word]) => word).join(' ');
+      if (read !== at.map(([word]) => word).join(' ')) bad.push(`${t.data.trim().slice(0, 40)}: ${read.slice(0, 40)}`);
+    }
+    return bad;
+  };
+  const out = { cut: {}, turned: {}, figures: 0, errors };
   for (const width of [390, 360]) {
     await p.setViewportSize({ width, height: 844 }); await p.goto(base + '/#/home'); await p.reload(); await p.waitForSelector('#app h1, #app h2');
     for (const screen of JSON.parse(list)) {
       await p.evaluate((h) => { location.hash = h; }, '#/' + screen); await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {}); await p.waitForTimeout(150);
       const [n, cut, some] = await p.evaluate(look); out.figures += n; if (cut) out.cut[`${width} ${screen}`] = [cut, ...some];
+      const wrong = await p.evaluate(turned); if (wrong.length) out.turned[`${width} ${screen}`] = wrong.slice(0, 4);
     }
   }
 """ + LEAVE
@@ -93,6 +105,7 @@ class TestNoFigureIsCutOnAPhone(DBTestCase):
         self.assertGreater(out["figures"], 2000, "the screens were empty")
         self.maxDiff = None
         self.assertEqual(out["cut"], {})
+        self.assertEqual(out["turned"], {}, "a figure and its words are read in another order")
 
     def test_what_a_table_did_the_cards_do(self):
         days.TestEveryScreen.every_screen(self)
