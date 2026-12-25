@@ -105,7 +105,7 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
   // A stop too long for a code that is not beyond doubt yet, in the box that reads its own scans: what came before it at a scanner's pace is kept in mind (head). When a box of the program
   // opened in that stop, or in what came after it, the rest was read by itself: «044» of «70044», and that can be another item's own code. With its first part it is the whole code.
   // Figures alone: letters before a code are a name that a hand was typing
-  const before = (now) => (watching && !head && now - last <= pause && /^\d+$/.test(buf) ? { buf, snap, worst } : null);
+  const before = (now) => (watching && now - last <= pause && /^\d+$/.test(buf) ? { buf: (head?.buf || "") + buf, snap: head?.snap || snap, worst: Math.max(worst, head?.worst || 0) } : null);
   const arm = () => { if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; flush(); }, sure() ? pause : gap * 3); };
 
   function keydown(e) {

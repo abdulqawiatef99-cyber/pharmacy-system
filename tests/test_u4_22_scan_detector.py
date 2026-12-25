@@ -195,7 +195,9 @@ Object.assign(out, { haltsLong: [2, 3, 4, 5, 6, 7].flatMap((at) => BOX.map((_, i
   haltsShort: [2, 3, 4, 5].map((cut) => opens(halted("70044", 2, 6), cut)), haltsNoBox: opens(halted("6220000000044", 6, 20), 99),
   // figures of a hand, then a whole code: the screen is told where the code begins; and a hand's own figures on both sides of the box are nobody's code
   haltsHand: opens([["1", 1000], ["5", 1030], ...halted("6220000000044", 99, 6).map(([k, t]) => [k, t + 500])], 6), haltsTwoHands: [...opens([["1", 1000], ["5", 1030], ["3", 1700], ["0", 1730], ["Enter", 1900]], 2), opens.typed],
-  haltsLate: opens(halted("70044", 2, 6, 1200), 3) });
+  haltsLate: opens(halted("70044", 2, 6, 1200), 3), haltsTwice: opens(halted("6220000000044", 2, 20).map(([k, t], i) => [k, t + (i >= 4 ? 300 : 0)]), 7),
+  // letters, or figures at a hand's pace, right before a scan: the code is the code, and they stay where he typed them
+  haltsName: opens([...[..."pana"].map((c, i) => [c, 1000 + i * 25]), ...burst("6220000000044", 1500, 6)], 9), haltsHandShort: opens([["1", 1000], ["5", 1030], ...burst("70044", 1500, 6)], 4) });
 console.log(JSON.stringify(out));
 """
 
@@ -357,6 +359,8 @@ class TestScanDetector(unittest.TestCase):
         self.assertEqual(self.out["haltsHand"], ["156220000000044 (6220000000044)", "", "", True])
         self.assertEqual(self.out["haltsTwoHands"], ["", "15", "3Enter", False, "30"])
         self.assertEqual(self.out["haltsLate"], ["044", "70", "", True])                           # longer than a scanner is waited for: as before
+        self.assertEqual(self.out["haltsTwice"], ["6220000000044 (000000044)", "", "", True])
+        self.assertEqual((self.out["haltsName"], self.out["haltsHandShort"]), (["6220000000044", "pana", "", True], ["70044", "15", "", True]))
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):

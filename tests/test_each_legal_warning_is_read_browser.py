@@ -32,7 +32,8 @@ const { chromium } = require('playwright');
     const e = key === 'Enter' ? { key, code: key, windowsVirtualKeyCode: 13, text: '\r' } : { key, code: 'Digit' + key, windowsVirtualKeyCode: key.charCodeAt(0), text: key };
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', timestamp: clock, ...e }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', timestamp: clock + 0.001, ...e, text: undefined });
   };
-  const scan = async (code, at = -1, then = null) => { for (const [i, k] of [...code, 'Enter'].entries()) { if (i === at) await then(); await press(k, i ? 6 : 0); } };
+  const scan = async (code, at = -1, then = null, stop = 0) => { for (const [i, k] of [...code, 'Enter'].entries()) { if (i === at) await then(); await press(k, i ? 6 + (i === at ? stop : 0) : 0); } };      // stop: the scanner stands still there, ms
+  const hand = async (figures) => { for (const [i, k] of [...figures].entries()) await press(k, i ? 30 : 0); await wait(150); };      // typed right before the box is scanned
   // the answers that put these boxes on the bill wait in the page until they are let go, one by one
   const INIT = () => { if (window.H) return; const ask = window.fetch; window.H = { hold: 0, q: [] }; window.fetch = async (...a) => { const r = await ask(...a); if (H.hold && /\/lines$/.test(String(a[0])) && a[1]?.method === 'POST') { H.hold -= 1; await new Promise((ok) => H.q.push(ok)); } return r; }; };
   await p.addInitScript(INIT); await p.evaluate(INIT);
@@ -52,6 +53,9 @@ SALE = HEAD + r"""
   await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
   // the warning opens in the middle of the next box's code: after its first figure, before the end that is another item's code, before its Enter alone
   for (const [code, at] of [[NEXT, 1], [NEXT, 9], [NEXT, 13], [OWN, 1], [OWN, 5]]) await round(async () => { await held(LAW); await wait(200); await scan(code, at, opens); });
+  // the scanner stops at its first figures, and the warning opens in that stop: what comes after it («0044») is another medicine's own code. And figures he had typed before a whole code
+  for (const at of [1, 2]) await round(async () => { await held(LAW); await wait(200); await scan(OWN, at, opens, 200); });
+  await round(async () => { await held(LAW); await wait(200); await hand('15'); await scan(NEXT, 6, opens); });
   // two medicines with a legal rule, one right after the other, and a box scanned behind the first warning: the second one's words stand under the first one's, and the box waits for his hand
   await round(async () => { await held(LAW, LAW2); await wait(200); await opens(); out.first = await p.locator('#regDlg h3').count(); await scan(NEXT); await wait(200); await waits(); await opens(); await wait(500); out.behind = [await names(), await p.locator('#regDlg h3').count()]; });
   // three medicines with a legal rule: the second and the third scanned while the warning of the first is open
@@ -88,7 +92,7 @@ EXCHANGE = HEAD + r"""
   const was = await p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab); await p.keyboard.press('F9'); await p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was);
   await p.goto(base + '/#/exchange'); await p.waitForSelector('#exF'); await p.fill('#exF [name=q]', '1'); await p.keyboard.press('Enter');
   await p.waitForFunction(() => document.querySelector('#exAdd') || document.querySelector('[data-xs]')); if (!await p.$('#exAdd')) await p.click('[data-xs]'); await p.waitForSelector('#exAdd'); await wait(200);
-  await p.focus(Q); await held(LAW); await wait(200); await scan(NEXT, 9, opens); out.rounds.push([await read(), await names(), await p.inputValue(Q)]);
+  await p.focus(Q); await held(LAW); await wait(200); await hand('15'); await scan(NEXT, 9, opens); out.rounds.push([await read(), await names(), await p.inputValue(Q)]);
   // a whole box scanned while the warning is open waits for his hand too
   await p.focus(Q); await scan(LAW2); await p.waitForSelector(legal); await wait(200); await scan(LAW3); await wait(200); out.rounds.push([await read(), await names(), await p.inputValue(Q)]);
 """ + TAIL
