@@ -75,13 +75,34 @@ ALIVE = HEAD + r"""
   await way('approval', async () => { refuse = { code: 'approval_required', message: 'يحتاج إلى موافقة', details: { permission: 'sales.totals', label: 'إجمالي', challenge: 'c' } }; const h = hold('approvers'); await f9(); await h.came; return h; });
 """ + TAIL
 
+# he has left, and the next screen is still being read: the invoice stands for a moment more, and the answer comes in it. What needs his eyes is not settled there
+STANDS = HEAD + r"""
+  await gate('open', /\/api\/sales\/[0-9a-f-]{12,}$/, 'GET'); await gate('home', '**/api/home', 'GET');
+  const f9 = () => p.keyboard.press('F9'), state = (id) => p.evaluate(async (x) => { const s = await (await fetch(`/api/sales/${x}`)).json(); return [s.status, s.lines.map((l) => l.qty_base)]; }, id);
+  const leave = async (h) => {
+    const next = hold('home'); await p.evaluate(() => { location.hash = '#/home'; }); await next.came; h.go();
+    await p.waitForFunction(() => !document.querySelector('#toast').hidden, null, { timeout: 5000 }).catch(() => {}); await wait(300); const told = await said();
+    next.go(); await p.waitForFunction(() => !document.querySelector('#posQ')); await quiet(); return told;
+  };
+  // a quantity typed here, another one put on the same line by another screen, and he is gone before the invoice was read again
+  { await box(); const sale = await on(); await p.focus('#posCart [data-qty]'); await p.keyboard.press('Control+A'); await p.keyboard.type('5');
+    await p.evaluate(async (id) => { const s = await (await fetch(`/api/sales/${id}`)).json(); const r = await fetch(`/api/sales/${id}/lines/${s.lines[0].id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: '{"qty_base":3}' }); await r.text(); }, sale);
+    const h = hold('open'); await f9(); await h.came; out.typed = { there: await leave(h), left: await state(sale) };
+    await go('#/pos'); await quiet();
+    if (out.typed.left[0] === 'draft') { out.typed.shown = +await p.inputValue('#posCart [data-qty]'); await p.focus('#posQ'); await f9(); await p.waitForSelector('#saleDone'); await quiet(); out.typed.sold = await state(sale); } }
+  // the answer is a warning that he has to read: when he is back and presses again it stands before him
+  { await p.focus('#posQ'); await p.keyboard.type('6220000000075', { delay: 4 }); await p.keyboard.press('Enter'); await p.waitForSelector('#posCart [data-rm]'); await quiet(); await p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+    const sale = await on(), h = hold('check'); await f9(); await h.came; out.warned = { there: await leave(h), left: await state(sale) };
+    await go('#/pos'); await quiet(); await p.focus('#posQ'); await f9(); await p.waitForSelector('#posSafety [data-dec]'); await quiet(); out.warned.again = await state(sale); }
+""" + TAIL
+
 
 @needs_browser
 class TestF9AndHeLeaves(APICase):
     def setUp(self):
         super().setUp()
-        for name, code in (("Corvanol 5mg 30 tab", "6220000000044"), ("Notarex 5mg 30 tab", "6220000000068"), ("Zentrovex 20mg 20 tab", "6220000000013")):
-            item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 6000}, barcodes=[code], force=True)
+        for name, code in (("Corvanol 5mg 30 tab", "6220000000044"), ("Notarex 5mg 30 tab", "6220000000068"), ("Zentrovex 20mg 20 tab", "6220000000013"), ("Vastorimel 10mg 20 tab", "6220000000075")):
+            item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 6000, "rx_required": code.endswith("75")}, barcodes=[code], force=True)
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
@@ -108,3 +129,13 @@ class TestF9AndHeLeaves(APICase):
         self.assertIn("البيع", out["sold"]["there"])
         self.assertEqual([(r["status"], r["total"]) for r in (self.db.one("SELECT status, total FROM sales WHERE id=?", (out[c]["sale"],)) for c in ("check", "sold", "back"))], [("completed", 6000), ("completed", 12000), ("completed", 6000)])
         self.assertEqual(self.db.one("SELECT count(*) c FROM sales WHERE status='completed'")["c"], 3)
+
+    def test_nothing_is_sold_unseen_while_the_next_screen_is_read(self):
+        out = run_node(self, STANDS, "owner", OWNER_PW)
+        self.assertEqual(out["errors"], [])
+        typed, warned = out["typed"], out["warned"]
+        with self.subTest("typed"):
+            self.assertEqual((typed["left"][0], typed["there"]), ("draft", TOLD), "another screen's change was never compared with what he typed")
+            self.assertEqual(typed["sold"], ["completed", [typed["shown"]]], "what is sold is what stands on the invoice he came back to")
+        with self.subTest("warned"):
+            self.assertEqual((warned["left"][0], warned["there"], warned["again"][0]), ("draft", TOLD, "draft"), "a warning is read before the sale, and never lost with the screen he left")

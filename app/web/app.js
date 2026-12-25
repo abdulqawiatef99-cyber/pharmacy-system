@@ -13345,9 +13345,12 @@ function whileHere(work) {
 }
 // He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
 // and nothing said so (25/12/2026). He is told where he stands
+function sayUnsold(sid) {
+  if (SALE?.id === sid && SALE.lines.length) toast("لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى", true);
+}
 function leftUnsold(sid) {
   if (SALE?.id === sid && $("#posDone")) return false;
-  if (SALE?.id === sid && SALE.lines.length) toast("لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى", true);
+  sayUnsold(sid);
   return true;
 }
 async function complete(findings = null) {
@@ -13368,7 +13371,7 @@ async function complete(findings = null) {
   const btn = $("#posDone");
   // a second press sees that it is working: a button that looks dead is what the owner pressed twice (night 06/12)
   if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
-  const sid = SALE.id;
+  const sid = SALE.id, here = onThisScreen();
   try {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
     posScanStop?.flush?.();                       // typing held back by the scan detector goes back first
@@ -13380,6 +13383,8 @@ async function complete(findings = null) {
     if (active && (active.closest?.("[data-qline], [data-qty]") || isDiscField(active))) {
       let now = null;
       try { now = await whileHere(() => api(`/api/sales/${sid}`)); } catch { now = null; }
+      // he left before it was read, and the invoice may still stand while the next screen comes: whether another screen changed it is not known, so nothing is sold on what he typed
+      if (!here()) { sayUnsold(sid); return; }
       if (now && SALE?.id === sid && now.version !== SALE.version) {
         POS.again = false;                       // not a refused completion: the cashier looks first
         SALE = now; renderCart(); renderSide();
@@ -13476,6 +13481,7 @@ async function finishSale(findings, sid) {
     // launch day 21/11 (owner): only a real risk stops the sale; «no data» notes (no active ingredient, no
     // interaction list) and look-alike hints never ask for a click
     if (blocking.length || r.findings.some((f) => f.code === "item_recall_pending")) {   // a recall: always shown
+      if (!location.hash.startsWith("#/pos")) { sayUnsold(sid); return; }      // the next screen is coming: a warning drawn on the one he left goes with it, unread
       renderCart(r.findings); return;
     }
     findings = r.findings;
