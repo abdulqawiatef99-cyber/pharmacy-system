@@ -402,7 +402,9 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     return {"items": list(found.values())[:limit], "hint": hint}
 
 
-POINTS_READ = "names_read_with_their_point"              # in org_settings: how many cards were read again
+# in org_settings: how many cards were read again. Release 43 read the points alone and wrote «names_read_with_their_point»: a name of its own, so that
+# the thousands are read after it too
+POINTS_READ = "names_read_with_their_point_and_comma"
 _WITH_POINT = "{0} GLOB '*[.,٫٬،][0-9٠-٩]*'"
 
 
@@ -444,7 +446,7 @@ def backfill_search_keys(db: Database) -> int:
     try:
         _read_points(db)
     except Exception:                     # it never keeps the program from starting: the keys stay as they were, and the next start asks again
-        log.exception("the names with a number that begins with its point were not read again")
+        log.exception("the names with a point or a comma before a digit were not read again")
     rows = db.all("SELECT id, name_ar FROM items WHERE name_ar_norm IS NULL AND name_ar IS NOT NULL"
                   " AND name_ar <> ''")
     if not rows:

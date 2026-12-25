@@ -111,6 +111,26 @@ class TestWhatWasKeptBefore(Cards):
             self.start()
         self.assertEqual(self.row(self.quarter)["name_norm"], "again")                         # once
 
+    def test_a_program_that_read_the_points_alone_reads_the_commas_after_it(self):
+        """Release 43 read «.25» again and wrote that it had; «1,000 mg» was still one milligram to it."""
+        thousand, twin = self.card("Zanmet 1,000 mg 30 tab"), self.card("Zanrol 0.25 mg 30 tab")
+        cat.add_alias(self.db, self.ctx, thousand, "ZNMT 1,000MG"), cat.add_alias(self.db, self.ctx, twin, "ZNRL 0.25 MG"), cat.add_alias(self.db, self.ctx, twin, "ZNRL 0.25MG X")
+        alias = {r["alias_raw"]: r["id"] for r in self.db.all("SELECT id, alias_raw FROM item_aliases")}
+        doubled = {"dedupe_key": f"zanrol|0.25mg|tab||30|1|dup:{self.quarter}", "name_norm": "zanrol 0.25 mg 30 tab", "name_ar_norm": "زانرول 0.25 مجم 30 قرص", "strength_norm": "0.25mg"}
+        self.old("items", self.quarter, **doubled)                                             # two cards of one name, as it left them
+        self.old("items", thousand, name_norm="zanmet 1.000 mg 30 tab", strength_norm="1mg", dedupe_key="zanmet|1mg|tab||30|1")
+        self.old("item_aliases", alias["ZNMT 1,000MG"], alias_norm="znmt 1.000 mg")
+        self.old("item_aliases", alias["ZNRL 0.25MG X"], alias_raw="ZNRL .25MG", alias_norm=f"znrl 0.25 mg|{alias['ZNRL 0.25MG X']}")
+        with self.db.transaction():
+            self.db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,'names_read_with_their_point','1')", (self.ctx.org_id,))
+        self.start()
+        self.assertEqual([self.row(thousand)[k] for k in ("name_en", "name_norm", "strength_norm", "dedupe_key")], ["Zanmet 1,000 mg 30 tab", "zanmet 1000 mg 30 tab", "1000mg", "zanmet|1000mg|tab||30|1"])
+        self.assertEqual({k: self.row(self.quarter)[k] for k in doubled}, doubled)
+        self.assertEqual({r["id"]: r["alias_norm"] for r in self.db.all("SELECT id, alias_norm FROM item_aliases")},
+                         {alias["ZNMT 1,000MG"]: "znmt 1000 mg", alias["ZNRL 0.25 MG"]: "znrl 0.25 mg", alias["ZNRL 0.25MG X"]: f"znrl 0.25 mg|{alias['ZNRL 0.25MG X']}"})
+        matching.invalidate(self.ctx.org_id)
+        self.assertEqual((self.linked("ZANMET 1000 MG 30 TAB"), self.linked("ZANMET 1 MG 30 TAB")), (thousand, None))
+
     def test_a_strength_written_in_its_own_box(self):
         said = self.card("Zanfield 30 tab", strength="٫٥ مجم")
         self.old("items", said, strength_norm="5mg", dedupe_key="zanfield|5mg|tab||30|1")
