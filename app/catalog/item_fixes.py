@@ -27,7 +27,7 @@ FIELDS = ("name_ar", "name_en", "strength", "public_price", "base_unit_name", "b
 KEPT = (*FIELDS, "no_price")                                                                   # what taking it back restores
 DOSE_OF = {"tab": "قرص", "cap": "كبسولة", "chew": "قرص", "lozenge": "قرص", "eff": "قرص", "supp": "لبوسة", "amp": "امبول", "vial": "فيال", "sachet": "كيس"}
 IN_STRIPS = {"tab", "cap", "chew", "lozenge", "supp"}
-_COUNTED = re.compile(r"(?<![\d.])(\d{1,4})(\s*/?\s*)(?=(?:قرص|اقراص|أقراص|قراص|قراس|كبسول|امبول|أمبول|فيال|لبوس|كيس|اكياس|أكياس|فيلم|tab|cap|amp|vial|supp|sach|film)[a-z\u0621-\u064a]*)", re.I)
+_COUNTED = re.compile(r"(?<![\d.])(\d{1,4})(\s*/?\s*)(?=((?:قرص|اقراص|أقراص|قراص|قراس|كبسول|امبول|أمبول|فيال|لبوس|كيس|اكياس|أكياس|فيلم|tab|cap|amp|vial|supp|sach|film)[a-z\u0621-\u064a]*))", re.I)
 _MEASURED = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)(\s*)(مجم|ملجم|مج|جم|جرام|mg|gm|g)(?![a-z\u0621-\u064a])", re.I)
 _GRAMS = {"جم", "جرام", "gm", "g"}
 _AMOUNTS = re.compile(r"^((?:\d+(?:\.\d+)?/)*\d+(?:\.\d+)?)mg$")
@@ -68,7 +68,9 @@ def _small_unit(it) -> str | None:
         return None
     n = next(iter(said), None)
     if n == pack:
-        return DOSE_OF.get(form)
+        # the word the number stands before says what is counted: «12 كيس فوار» are sachets, whatever fizzes in them
+        doses = {DOSE_OF.get(_parsed(m.group(3)).form) for name in (it["name_ar"], it["name_en"]) for m in _COUNTED.finditer(name or "")} - {None}
+        return None if len(doses) > 1 else doses.pop() if doses else DOSE_OF.get(form)
     if form in IN_STRIPS:
         return "شريط" if n and n > pack and n % pack == 0 else None
     return DOSE_OF.get(form) if n is None and form != "eff" else None

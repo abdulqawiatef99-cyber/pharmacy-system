@@ -20,6 +20,7 @@ from ..catalog import repack
 from ..core import audit
 from ..core.clock import local_today, paper_day_sql
 from ..core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from ..core.expiry_rules import LAST_DAY
 from ..core.permissions import Context
 from ..db import Database, new_id
 
@@ -281,7 +282,6 @@ def board(db: Database, ctx: Context) -> dict:
 def to_ask(db: Database, org_id: str, today: date) -> tuple[int, str | None]:
     """For the bell: how many expired lots can still be asked for in time and have units that are not in the register, and the last day of
     the nearest."""
-    from ..core.expiry_rules import LAST_DAY
     last = f"date(b.expiry_date,'+{RULES['request_days']} days')"
     r = db.one(f"SELECT count(*) n, min({last}) first FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key AND b.org_id=sb.org_id WHERE sb.org_id=? AND sb.qty>0"
                f" AND coalesce(b.owner,'pharmacy')='pharmacy' AND {LAST_DAY}<? AND {last}>=?"
@@ -417,6 +417,10 @@ def ask(db: Database, ctx: Context, supplier_id, rows, requested_on=None) -> dic
         found = _rows(db, ctx, " AND r.request_id IS NULL AND r.supplier_id=? AND r.id IN (SELECT value FROM json_each(?))", (supplier_id, json.dumps(rows)))
         if len(found) != len(set(rows)):
             raise Conflict("سطر من المختار دخل طلبًا آخر أو تغيّر مورده. حدّث الشاشة", code="expired_row_asked")
+        ended = db.one(f"SELECT max({LAST_DAY}) d FROM expired_register r JOIN batches b ON b.id=r.batch_id AND b.org_id=r.org_id WHERE r.org_id=?"
+                       " AND r.id IN (SELECT value FROM json_each(?))", (ctx.org_id, json.dumps(rows)))["d"]
+        if ended and day < ended:                      # the days of the request are counted from it, and the papers carry it
+            raise ValidationFailed(f"تاريخ الطلب قبل انتهاء صلاحية صنف منه ({ended[8:10]}/{ended[5:7]}/{ended[:4]})", code="asked_before_expiry")
         for r in found:                                # the pack was corrected after the row was written: its receipt would be refused
             if repack.lot_before_correction(db, ctx.org_id, r["item_id"], r["batch_id"]):
                 raise Conflict(_stuck(r["name_en"] or r["name_ar"], f"أخرجها من السجل، ثم {WRITE_OFF}"), code="pack_corrected_after", details={"row": r["id"]})

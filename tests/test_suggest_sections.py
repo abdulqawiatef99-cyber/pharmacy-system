@@ -13,12 +13,13 @@ class TestSuggest(DBTestCase):
         r = sg.suggest(self.db, self.ctx)
         where = {it["id"]: g["category"] for g in r["groups"] for it in g["items"]}
         self.assertEqual(where[ids["ins"]], "ثلاجة")
-        self.assertEqual(where[ids["amp"]], "حقن")
+        self.assertNotIn(ids["amp"], where)                    # an injection is asked for: the fridge or not, no name says it
+        self.assertEqual([[o["name"] for o in d["options"]][:2] for d in r["doubtful"]["rows"] if d["id"] == ids["amp"]], [["حقن", "ثلاجة"]])
         self.assertEqual(where[ids["milk"]], "ألبان وأغذية أطفال")
         self.assertEqual(where[ids["sh"]], "عناية واستعمال شخصي")
         self.assertEqual(where[ids["tab"]], "أدوية")
         self.assertEqual(where[ids["imod"]], "أدوية")          # "IM" inside IMODIUM is not "IM" injection
         self.assertEqual(where[ids["ar"]], "مستلزمات طبية")
         self.assertNotIn(ids["x"], where)
-        self.assertEqual(r["unmatched"], 1)
+        self.assertEqual(r["unmatched"], 2)
         self.assertIsNone(self.db.one("SELECT category_id FROM items WHERE id=?", (ids["amp"],))["category_id"])   # nothing filed

@@ -16,9 +16,22 @@ from ..core.numbers import normalize_digits
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _STRENGTH = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)*")      # the first number of a name, «80/12.5» together
-_POINT = re.compile(r"(?<![\d.])\.(?=\d)")                 # «.5» is 0.5
+_SEPARATORS = str.maketrans({"٫": ".", "٬": ",", "،": ",", "½": " 1/2", "¼": " 1/4", "¾": " 3/4"})
+_POINT = re.compile(r"^(\D*)\.(?=\d)|(?<![\w.])\.(?=\d)")                         # «.5» is 0.5; past its first number the point of «tab.20» ends a word
+_THOUSANDS = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")             # «1,000» is a thousand; «2,5» is 2.5 and «0,125» 0.125
+_FRACTION = re.compile(r"(?<![\w.,/])(?:(\d+) +)?(1/2|1/4|3/4)(?![.,/]?\d)")      # «1/2» is a half, «2 1/2» two and a half; «1/250» is two strengths
+_PARTS = {"1/2": ".5", "1/4": ".25", "3/4": ".75"}
+_ODD = re.compile(r"(?:^|\D)[.٫]\d|\d[,٬،]\d{3}|\d/\d|[½¼¾]")                     # a name to be read again: any that may hold one of these
 _SIGN = re.compile(r"[^\w\s.%+/-]")                        # «i]n»: a key that is a sign on the other keyboard, so what he typed is no name there
 WHOLE_WORD = 5                                             # from so many letters on, a word he typed may be a whole name
+
+
+def as_written(text: str) -> str:
+    """`normalize_text` with each number as a person reads it. By itself it drops a point with no digit before it and makes a point of every
+    comma: «Alzolin .5 mg» was 5 and went on the bill for «alzolin 5» (24/12/2026)."""
+    text = _POINT.sub(lambda m: (m[1] or "") + "0.", normalize_digits(text).translate(_SEPARATORS))
+    text = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), text)
+    return normalize_text(_FRACTION.sub(lambda m: (m[1] or "0") + _PARTS[m[2]], text))
 
 
 def _words(text: str) -> list[str]:
@@ -46,7 +59,7 @@ class Typed:
             said = said[1:].strip().partition(" ")[2]
         self.guess = hint.get("kind") in ("spelling", "fuzzy") or bool(hint.get("guess")) or (layout and bool(_SIGN.search(said)))
         self.pieces = [p for p in re.split(r"[\s%]+", normalize_text(said)) if p]
-        text = normalize_text(_POINT.sub("0.", said))
+        text = as_written(said)
         self.words = _words(text)
         self.numbers = [Decimal(n) for n in (w.strip("%") for w in self.words) if _NUMBER.fullmatch(n)]
         self.phrase = re.compile(r"(?:^|[\s/])" + re.escape(text) + (r"(?!\.?\d)" if text[-1:].isdigit() else ""))
@@ -57,8 +70,9 @@ class Typed:
         CORBACMOL). What came by its code, its barcode or its label is named (2)."""
         if self.guess or item.get("match") == "spelling":
             return 0
-        names = [n for n in (item.get("name_norm") or normalize_text(item.get("name_en")),
-                             item.get("name_ar_norm") or normalize_text(item.get("name_ar"))) if n]
+        found = [(name, norm or normalize_text(name)) for name, norm in ((item.get("name_en") or item.get("name_ar"), item.get("name_norm")),
+                                                                         (item.get("name_ar"), item.get("name_ar_norm")))]      # as the search reads them
+        names = [as_written(name) if name and _ODD.search(name) else norm for name, norm in found if norm]
         have = _words(" ".join(names))
         if self.words and all(any(_begins(w, h) for h in have) for w in self.words):
             strength = {Decimal(n) for name in names for s in _STRENGTH.findall(name)[:1] for n in _NUMBER.findall(s)}
@@ -69,4 +83,4 @@ class Typed:
         code = (item.get("code") or "").lower()
         if self.code in (code, code.removeprefix("e"), str(item.get("id"))[-12:]):
             return 2
-        return 0 if all(any(p in n for n in names) for p in self.pieces) else 2      # not one of its words: no name brought it
+        return 0 if all(any(p in norm for _, norm in found) for p in self.pieces) else 2      # not one of its words: no name brought it
