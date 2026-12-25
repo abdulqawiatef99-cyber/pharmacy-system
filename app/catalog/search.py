@@ -462,18 +462,21 @@ def _read_again(db: Database) -> None:
                 db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
                            " AND match_status='auto'", (org, lid))
         # what an earlier release linked by itself, in a list that is still compared or an invoice not approved yet, asked by the rules of today: these alone are looked at again
-        doubted = lambda sql: [r["id"] for r in db.all(sql, (org,)) if not matching.still_linked(                                              # noqa: E731
+        doubted = lambda sql: [r for r in db.all(sql, (org,)) if not matching.still_linked(                                                    # noqa: E731
             db, org, raw_name=r["raw_name"], item_id=r["item_id"], method=r["match_method"], supplier_id=r["supplier_id"])]
         listed = doubted("SELECT x.id, x.raw_name, x.item_id, x.match_method, l.supplier_id FROM supplier_list_lines x JOIN supplier_lists l ON l.id=x.list_id"
                          " WHERE x.org_id=? AND l.org_id=x.org_id AND l.status='current' AND x.match_status='auto'")
-        bought = doubted("SELECT x.id, x.raw_name, x.item_id, x.match_method, p.supplier_id FROM purchase_invoice_lines x JOIN purchase_invoices p ON p.id=x.invoice_id"
-                         " WHERE x.org_id=? AND p.org_id=x.org_id AND p.status='draft' AND x.match_status='auto'")
+        bought = doubted("SELECT x.id, x.raw_name, x.raw_code, x.raw_barcode, x.item_id, x.match_method, x.match_score, p.supplier_id FROM purchase_invoice_lines x"
+                         " JOIN purchase_invoices p ON p.id=x.invoice_id WHERE x.org_id=? AND p.org_id=x.org_id AND p.status='draft' AND x.match_status='auto'")
         with db.transaction():
-            for lid in listed:
+            for r in listed:
                 db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
-                           " AND match_status='auto'", (org, lid))
-            for lid in bought:                                      # its card stays beside it, and the invoice is not approved before a person says yes or another
-                db.execute("UPDATE purchase_invoice_lines SET match_status='suggested' WHERE org_id=? AND id=? AND match_status='auto'", (org, lid))
+                           " AND match_status='auto'", (org, r["id"]))
+            for r in bought:                                        # as an invoice read today: the card that the paper names first. Never by itself, and no line loses its card
+                m = matching.match_line(db, org, raw_name=r["raw_name"], raw_code=r["raw_code"], raw_barcode=r["raw_barcode"], supplier_id=r["supplier_id"])
+                now = (m.item_id, m.method, m.score) if m.item_id else (r["item_id"], r["match_method"], r["match_score"])
+                db.execute("UPDATE purchase_invoice_lines SET item_id=?, match_method=?, match_score=?, match_status='suggested' WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (*now, org, r["id"]))
             # «غير موجود», or a guess, in a list that is still compared: the item may be found by the new reading, and nobody has answered it yet
             db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND match_status IN"
                        " ('suggested','unmatched') AND list_id IN (SELECT id FROM supplier_lists WHERE org_id=? AND status='current')", (org, org))
