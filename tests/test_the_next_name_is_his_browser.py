@@ -63,9 +63,10 @@ NAMES = HEAD + SAID + r"""
 """ + TAIL
 
 PRESSES = HEAD + SAID + r"""
-  { // Enter again before the answer is the same press, on the empty box too; after a scan it is for the payment, as ever
-    const sale = await next(); await list('Probem'); const h = hold('line'); await enter(); await h.came; await wait(200); await enter(); await wait(200); await enter(); const o = out.again = { sale, box: await box(), at: await cursor() }; h.go(); await answered(); await quiet(); o.bill = await bill();
-    const l = hold('line'); await p.focus('#posQ'); await list('Kolz'); await enter(); await l.came; const s = hold('line'); await scan(OTHER.replace('0013', '0204')); await s.came; await wait(200); await enter(); o.pay = await cursor(); s.go(); l.go(); await quiet(); }
+  { // until the answer comes Enter is the same press again, and Delete takes no other line out; after a scan Enter is for the payment, as ever
+    const sale = await next(); await scan(PLAIN); await answered(); await quiet(); await list('Probem'); const h = hold('line'); await enter(); await h.came; for (const k of ['Enter', 'Enter', 'Delete']) { await wait(200); await p.keyboard.press(k); }
+    const o = out.again = { sale, box: await box(), at: await cursor() }; await quiet(1); h.go(); await answered(2); await quiet(); o.bill = await bill();
+    await list('Corvanol 5'); const l = hold('line'); await enter(); await l.came; const s = hold('line'); await scan(OTHER.replace('0013', '0204')); await s.came; await wait(200); await enter(); o.pay = await cursor(); s.go(); l.go(); await quiet(); }
   { // refused, for the other counter has sold the last one: the words are back with their answers, and Enter asks again
     const sale = await next(); await list('Lastb'); await shelf(-1); const h = hold('line'); await enter(); await h.came; const o = out.refused = { sale, away: await box() }; h.go(); await quiet();
     Object.assign(o, { box: await box(), marked: await marked(), said: await said() }); await hush(); await enter(); await quiet(); o.again = await said(); await hush();
@@ -150,8 +151,9 @@ class TestTheNextNameIsHis(APICase):
         out = self.play(PRESSES)
         with self.subTest("the same press"):
             got = out["again"]
-            self.assertEqual((got["box"], got["at"], got["bill"], got["pay"]), ("", "posQ", ["PROBEMOL"], "payGiven"))
-            self.assertEqual([r["q"] for r in self.db.all("SELECT qty_base q FROM sale_lines WHERE sale_id=? ORDER BY line_no", (got["sale"],))], [1, 1, 1])
+            self.assertEqual((got["box"], got["at"], got["bill"], got["pay"]), ("", "posQ", ["KOLZETA", "PROBEMOL"], "payGiven"))
+            self.assertEqual({r["n"].split()[0]: r["q"] for r in self.db.all("SELECT i.name_en n, l.qty_base q FROM sale_lines l JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (got["sale"],))},
+                             {"Kolzeta": 1, "Probemol": 1, "Corvanol": 1, "Kolbarin": 1})
         with self.subTest("refused"):
             got = out["refused"]
             self.assertEqual((got["away"], got["box"], got["marked"]), ("", "Lastb", "LASTBOX"))

@@ -11843,6 +11843,7 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
+      if (press && doing === v) doing = null;                // its words are used up now: the same name written again is another box
       const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
@@ -11906,12 +11907,11 @@ function drawPos(tabs) {
     }
     liveT = setTimeout(() => search(false, true).catch(() => {}), 250);
   });
-  // doing: the press whose search, or whose box, is on its way. Enter again on its words, or on the box they have left, is the same press: each one used to add
+  // doing: the words whose search is on its way. Enter again on them is the same press, and so is Enter on the box that they have left (wordsUsed): each one used to add
   // a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
   let lastEnter = -Infinity, doing = null;
-  const presses = new Set();                                            // all that are on their way. over: he has written over the words of that press since (wordsUsed)
-  const typedOver = (all) => presses.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
-  const once = (press, work) => { presses.add(doing = press); Promise.resolve(work).finally(() => { presses.delete(press); if (doing === press) doing = null; }); };
+  const asked = new Set();                                              // the Enters whose search is on its way. over: he has written over the words of that one since
+  const typedOver = (all) => asked.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
   q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
   q.addEventListener("keydown", (e) => {
     if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; POS.keys = { burst, burstAt }; }
@@ -11925,33 +11925,34 @@ function drawPos(tabs) {
     const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
-    if ((q.value && e.repeat) || q.value.trim() === doing?.words.trim()) return;
+    if (q.value && (e.repeat || q.value.trim() === doing)) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = shown[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
-      if (r) once({ words: "" }, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
+      if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
     // Enter there finishes the sale. Scan, Enter, Enter = sold at the exact amount.
     // Not on a held key, nor on the second Enter of a scanner that sends two (CR+LF) right after the code.
     if (!v) {
-      if (e.repeat || e.timeStamp - prevEnter < 150 || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
+      if (e.repeat || q.sent || e.timeStamp - prevEnter < 150 || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
       if (SALE?.lines.length || pendingPosAdds(SALE?.id).length) ($("#payGiven:not([disabled])") || $("#posDone:not([disabled])"))?.focus();
       return;
     }
     if (/^\d{3,}$/.test(v) || /^01\d{14}/.test(v)) {                  // a scan: free the field at once for the next one
-      q.value = ""; delete q.dataset.searched; typedOver(true); doing = null;      // the Enter after a scan is for the payment
+      q.value = ""; delete q.dataset.searched; typedOver(true);
       if (movingOn() || !SALE) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
       return;
     }
     if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
     const press = { q, words: q.value, over: false };
-    once(press, trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)));
+    asked.add(press); doing = v;
+    trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)).finally(() => { asked.delete(press); if (doing === v) doing = null; });
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
@@ -12275,7 +12276,7 @@ document.addEventListener("keydown", async (e) => {
   if (act === "cancel_sale") return go(() => document.querySelector(`[data-close="${SALE?.id}"]`)?.click());
   if (typing) return;
   if ((k === "ArrowUp" || k === "ArrowDown") && POS.walkAnswers?.(k === "ArrowDown" ? 1 : -1)) { e.preventDefault(); return; }      // the answers first
-  const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !q.value;
+  const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !(q.value || q.sent);
   if ((k === "ArrowUp" || k === "ArrowDown") && onEmptySearch && SALE?.lines.length) {
     return go(() => {
       const n = SALE.lines.length;
@@ -12417,32 +12418,33 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  const back = scanned || !SALE || (sid && !item.press) ? null : wordsUsed(item.press);
-  if (!sid && movingOn()) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); back?.(); });
+  const words = scanned || !SALE || (sid && !item.press) ? null : wordsUsed(item.press);
+  if (!sid && movingOn()) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); words?.back(); });
   const on = sid || SALE.id;
   let work = addPosLine({ ...item, box, sid: on }, packs, units, scanned, note);
-  if (back) work = work.catch((er) => { if (!back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });
+  if (words) work = work.then(words.gone, (er) => { if (!words.back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });
   return trackPosAdd(Object.assign(work, { sid: on }));
 }
 
 // The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
 // that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
 // press: an Enter whose search was on its way until now. Its words stand in the box still, and what he has typed behind them, or over them, is the next name.
-// Gives what to do when the box is refused: its words come back, or false when he has typed since, and then the refusal says which box it speaks of
+// q.sent: until the answer, or his next letter, the box is no empty one: Enter there is the same press again, and Delete takes no other line out.
+// back: the box was refused. Its words return, or it says false when he has typed since, and then the refusal has to say which box it speaks of
 function wordsUsed(press) {
   const q = press ? press.q : $("#posQ"), all = q?.value || "", words = !press ? all : press.over || !all.startsWith(press.words) ? "" : press.words;
-  if (press) press.words = "";
-  if (!words) return () => !press;                 // no words were there to come back, or he has written over them
-  const searched = q.dataset.searched;
-  let since = words !== all;
+  if (!words) return { gone: (r) => r, back: () => !press };      // none were there, or he has written over them
+  const searched = q.dataset.searched, mine = q.sent = {}, end = () => { if (q.sent === mine) q.sent = null; };
+  let since = false;
+  q.addEventListener("input", () => { since = true; end(); }, { once: true });
   q.value = all.slice(words.length); delete q.dataset.searched;
-  if (since) q.dispatchEvent(new Event("input", { bubbles: true }));      // the next name is looked up by itself
-  else q.addEventListener("input", () => { since = true; }, { once: true });
-  return () => {
+  if (q.value) q.dispatchEvent(new Event("input", { bubbles: true }));      // the next name, looked up by itself
+  return { gone: (r) => { end(); return r; }, back: () => {
+    end();
     if (since || q.value) return false;
     q.value = words; if (searched) q.dataset.searched = searched;
     return true;
-  };
+  } };
 }
 
 async function addPosLine(item, packs, units, scanned, note = "") {
