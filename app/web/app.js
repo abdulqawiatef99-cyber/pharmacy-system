@@ -5114,6 +5114,54 @@ const FORMS = [["tab", "أقراص"], ["cap", "كبسول"], ["eff", "فوار"]
 const formName = (c) => (FORMS.find((f) => f[0] === c) || [c, c || ""])[1];
 
 // المثيل والبديل: one panel for the cashier and the item card. onAdd(item, packs, units) adds to the sale.
+// Two cards of one item: the open card stays, and the other's stock, barcodes and codes come to it. The look first, one press, and
+// one press back. Off until the owner opens it; a merge that was done keeps its way back whatever the switch says.
+function mergePanel(id, c, box) {
+  const here = c.merged_here || [];
+  if (!box || !(c.may_merge || here.length)) return;
+  box.innerHTML = `<section class="panel"><h2>الصنف ده متسجل مرتين؟</h2>
+    ${here.map((m) => `<div class="row mt"><span>اتدمج فيه</span><b>${bidi(m.name)}</b>${m.code ? `<span class="chip">كود ${esc(m.code)}</span>` : ""}<span class="muted">${esc(dayDmy(m.at))}</span><button type="button" class="btn small secondary" data-unmerge="${esc(m.id)}">رجّع الدمج</button>
+      ${m.returned > 0 ? `<span class="t-warn">⚠ رجع ${m.returned} وحدة على البطاقة القديمة من مرتجع</span><button type="button" class="btn small" data-bring="${esc(m.id)}">هاتهم هنا</button>` : ""}</div>`).join("")}
+    ${c.may_merge ? `<p class="muted">الصنف اللي فاتحه هو اللي هيفضل. رصيد التاني وباركوداته وأكواده بييجوا عليه، وفواتيره القديمة بتفضل زي ما هي.</p>
+      <label class="f">اكتب اسم أو كود الصنف التاني <input id="mgQ" autocomplete="off"></label><div id="mgList" class="row mt"></div><div id="mgLook"></div>` : ""}</section>`;
+  box.querySelectorAll("[data-unmerge]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
+    try {
+      const r = await api(`/api/item-merges/${b.dataset.unmerge}/undo`, { method: "POST", body: {} });
+      toast(r.stayed ? `✓ رجعوا صنفين. ${r.stayed} وحدة اتباعت بعد الدمج فضلت على الصنف ده` : "✓ رجعوا صنفين زي ما كانوا");
+      viewItem(id);
+    } catch (er) { toast(er.message, true); }
+  })));
+  box.querySelectorAll("[data-bring]").forEach((b) => b.addEventListener("click", () => withBusy(b, async () => {
+    try { const r = await api(`/api/item-merges/${b.dataset.bring}/bring`, { method: "POST", body: {} }); toast(`✓ اتنقل ${r.units} وحدة`); viewItem(id); } catch (er) { toast(er.message, true); }
+  })));
+  if (!c.may_merge) return;
+  let wait, asked = 0;
+  const show = async (other) => {
+    $("#mgList").innerHTML = "";
+    const r = await api(`/api/items/${id}/merge?with=${encodeURIComponent(other)}`), both = [r.kept, r.gone];
+    const line = (label, f) => `<tr><th>${label}</th>${both.map((x) => `<td>${f(x)}</td>`).join("")}</tr>`;
+    $("#mgLook").innerHTML = `<table class="mt"><thead><tr><th></th><th>اللي هيفضل</th><th>اللي هيتدمج فيه</th></tr></thead><tbody>
+        ${line("الاسم العربي", (x) => bidi(x.name_ar || "—"))}${line("الاسم الإنجليزي", (x) => bidi(x.name_en || "—"))}${line("الكود", (x) => bidi(x.code || "—"))}
+        ${line("السعر", (x) => money(x.public_price))}${line("العبوة", (x) => `${x.pack_size} ${esc(unitName(x))}`)}${line("الرصيد", (x) => esc(packs(x.stock, x)) || "0")}${line("آخر شراء", (x) => (x.bought ? esc(dayDmy(x.bought)) : "—"))}</tbody></table>
+      ${r.why_not.length ? r.why_not.map((w) => `<p class="t-err">✕ ${esc(w)}</p>`).join("")
+        : `${r.mind.map((w) => `<p class="t-warn">⚠ ${esc(w)}</p>`).join("")}<button type="button" class="btn mt" id="mgGo">ادمجهم في صنف واحد</button>`}`;
+    $("#mgGo")?.addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+      try { await api(`/api/items/${id}/merge`, { method: "POST", body: { gone: other, units: r.units } }); toast("✓ بقوا صنف واحد. «رجّع الدمج» في نفس المكان"); viewItem(id); }
+      catch (er) { toast(er.message, true); }
+    }));
+  };
+  const offer = (rows, none) => {
+    $("#mgList").innerHTML = rows.filter((x) => x.id !== id).map((x) => `<button type="button" class="btn small secondary" data-other="${esc(x.id)}">${itemHtml(x)}${x.code ? ` · ${bidi(x.code)}` : ""}</button>`).join("") || none;
+    $("#mgList").querySelectorAll("[data-other]").forEach((b) => b.addEventListener("click", () => show(b.dataset.other).catch((er) => toast(er.message, true))));
+  };
+  api(`/api/items/${id}/merge`).then((r) => { if (!asked && $("#mgList")) offer(r.likely, ""); }).catch(() => {});      // the ones that look like it, before he types
+  $("#mgQ").addEventListener("input", (e) => { clearTimeout(wait); const v = e.target.value.trim(), n = ++asked; wait = setTimeout(async () => {
+    $("#mgLook").innerHTML = "";
+    const found = v ? (await api(`/api/items?q=${encodeURIComponent(v)}&limit=8`).catch(() => [])) : [];
+    if (n === asked && $("#mgList")) offer(found, v ? `<span class="muted">مفيش صنف تاني بالاسم ده</span>` : "");
+  }, 250); });
+}
+
 async function altPanel(itemId, box, onAdd = null) {
   box.innerHTML = `<p class="muted">جارٍ البحث…</p>`;
   let r;
@@ -5461,7 +5509,7 @@ async function viewItem(id) {
     <div><a href="#/items">الأصناف</a>
       <h1 class="ltr-name">${esc(c.name_en || c.name_ar)}</h1>
       ${c.name_en && c.name_ar ? `<p class="muted">${esc(c.name_ar)}</p>` : ""}
-      <div class="row tags">${c.category ? `<span class="chip">${esc(c.category)}</span>` : `<span class="chip">بدون قسم</span>`}${markChip(c.mark)}${c.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${c.hidden ? `<span class="badge b-warn">🔒 مخفي</span>` : ""}${c.hide_on_receipt ? `<span class="badge">🙈 لا يظهر في الإيصال</span>` : ""}${c.rx_required ? `<span class="badge b-err">📋 بوصفة طبية فقط</span>` : ""}${c.misuse_risk ? `<span class="badge b-warn">⚠ يُساء استخدامه</span>` : ""}${c.sale_note ? `<span class="badge b-info">📝 ${esc(c.sale_note)}</span>` : ""}
+      <div class="row tags">${c.category ? `<span class="chip">${esc(c.category)}</span>` : `<span class="chip">بدون قسم</span>`}${markChip(c.mark)}${c.is_service ? `<span class="badge b-info">🛎 خدمة</span>` : ""}${c.hidden ? `<span class="badge b-warn">🔒 مخفي</span>` : ""}${c.merged_into ? `<span class="badge b-warn"><span>اتدمج في</span> <a href="#/items/${esc(c.merged_into.item_id)}">${bidi(c.merged_into.name)}</a></span>` : ""}${c.hide_on_receipt ? `<span class="badge">🙈 لا يظهر في الإيصال</span>` : ""}${c.rx_required ? `<span class="badge b-err">📋 بوصفة طبية فقط</span>` : ""}${c.misuse_risk ? `<span class="badge b-warn">⚠ يُساء استخدامه</span>` : ""}${c.sale_note ? `<span class="badge b-info">📝 ${esc(c.sale_note)}</span>` : ""}
         ${c.no_return ? `<span class="chip mk-nr">✕ لا يُقبل إرجاعه ولا استبداله</span>` : ""}
         ${c.manufacturer ? `<span class="chip">${esc(c.manufacturer)}</span>` : ""}${c.code ? `<span class="chip">كود ${esc(c.code)}</span>` : ""}
         ${c.active_ingredient ? `<span class="chip"><bdi dir="ltr">${esc(c.active_ingredient)}</bdi></span>` : ""}${c.strength_norm || c.dosage_form ? `<span class="chip"><bdi dir="ltr">${esc(c.strength_norm || "")}</bdi> ${esc(formName(c.dosage_form))}</span>` : ""}${c.quick_pin ? `<span class="chip">📌 بيع سريع</span>` : ""}
@@ -5504,7 +5552,7 @@ async function viewItem(id) {
           <td>${esc(dmy(sp.last_date || ""))}</td><td>${sp.discount_bp != null ? pct(sp.discount_bp) + "%" : "—"}</td><td>${money(sp.unit_net_price)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا يوجد شراء مسجل بعد</td></tr>`}</tbody></table>` : ""}
       ${c.price_history?.length ? `<h2 class="mt">آخر تغييرات السعر</h2><ul class="plain">${c.price_history.map((h) => `<li>${esc(dayDmy(h.observed_at))}: ${h.previous_price != null ? `${money(h.previous_price)} <bdi>←</bdi> ` : ""}<b>${money(h.public_price)}</b> <span class="muted">${h.source === "manual" ? "يدوي" : h.source === "purchase_invoice" ? "من فاتورة شراء" : h.source === "revert" ? "رجوع" : "استيراد"}</span></li>`).join("")}</ul>` : ""}
     </section></div>
-  ${c.is_service ? "" : `<div id="altBox"></div>`}
+  ${c.is_service ? "" : `<div id="altBox"></div><div id="mergeBox"></div>`}
   ${ME.permissions.includes("inventory.adjust") && c.batches ? `<section class="panel" id="adjBox"><h2>تسوية الرصيد (تصفير، تالف، منتهي، مفقود…)</h2>
     <form id="adjForm" class="row"><label class="f">التشغيلة <select name="b"><option value="">كل التشغيلات (الأقرب صلاحية الأول)</option>${c.batches.filter((b) => b.qty > 0).map((b) => `<option value="${esc(b.batch_id || "")}">${esc(b.batch_no || "بدون تشغيلة")} — ${esc(dmy((b.expiry_date || "").slice(0, 7)))} — ${esc(packs(b.qty, c))}</option>`).join("")}</select></label>
       <label class="f">العملية <select name="mode"><option value="out">نقص كمية</option><option value="zero">تصفير</option><option value="in">زيادة كمية</option></select></label>
@@ -5520,6 +5568,7 @@ async function viewItem(id) {
     <div id="mvBox"></div><div id="mvEs"></div></section>` : ""}`;
   document.querySelectorAll(".bars [data-h]").forEach((el) => { el.style.height = `${el.dataset.h}%`; });
   if ($("#altBox")) altPanel(id, $("#altBox"));
+  mergePanel(id, c, $("#mergeBox"));
   if ($("#adjForm")) {
     const f = $("#adjForm");
     // review 14/12/2026 F6: units found on the shelf go on a lot with their date, typed here (increase, no lot chosen)
@@ -10211,8 +10260,8 @@ async function viewItemHealth() {
       $("#ihOut").innerHTML = rows.length ? `<table class="phone-rows"><thead><tr><th>الصنف</th><th>المشكلة</th><th>التفاصيل</th><th></th></tr></thead><tbody>
         ${rows.map((x, i) => `<tr data-row="${i}"><td>${esc(x.name)}${x.code ? ` <span class="muted small">${esc(x.code)}</span>` : ""}${x.sold ? `<div class="muted small">اتباع في ${x.sold} فاتورة</div>` : ""}</td>
           <td><span class="badge ${x.status === "bad" ? "b-err" : "b-warn"}">${esc(IH_KEYS[x.key] || x.key)}</span></td>
-          <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}</td>
-          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}/edit">صحّح</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
+          <td>${esc(x.text)}${x.open_credit ? `<div class="t-warn small">⚠ ${x.open_credit} فاتورة آجل لعملاء عليهم رصيد اتباع فيها بالعبوة دي</div>` : ""}${x.merge === false ? `<div class="muted small">دمج صنفين في واحد بيتفتح من «المستخدمون»</div>` : ""}</td>
+          <td><div class="row">${can ? (x.fixes || []).map((f, fi) => `<button type="button" class="btn small ${fi ? "secondary" : ""}" data-take="${fi}">${ihWords(f.changes)}</button>`).join("") : ""}<a class="btn small ${can && (x.fixes || []).length ? "secondary" : ""}" href="#/items/${esc(x.item_id)}${x.merge ? "" : "/edit"}">${x.merge ? "ادمجهم من بطاقته" : "صحّح"}</a>${["pack_vs_name", "sold_in_parts"].includes(x.key) && ME.permissions.includes("inventory.adjust") && ME.permissions.includes("items.write")
             ? `<button class="btn small secondary" data-fix="${esc(x.item_id)}" data-s="${esc((x.suggest || [])[0] || "")}" data-ask="${esc(x.ask || "")}">صحّح العبوة</button>` : ""}${can ? `<button type="button" class="btn small secondary" data-leave>سيبه كده</button>` : ""}</div></td></tr>`).join("")}</tbody></table>
         ${all > rows.length ? `<p><button class="btn secondary" id="ihMore">اعرض أكتر (${rows.length} من ${all})</button></p>` : ""}`
         : `<p class="t-ok">مفيش مشاكل${only ? " من النوع ده" : ""} في ${r.items_checked} صنف.</p>`;
@@ -17918,7 +17967,11 @@ async function viewUsers() {
   ${ME.permissions.includes("settings.manage") ? `<section class="panel"><h2>سعر الجمهور والرصيد الموجود</h2>
     <label class="chk"><input type="checkbox" id="spOn"> تطبيق السعر الجديد على الرصيد الموجود (مقفول افتراضيًا)</label>
     <p class="muted">لما يكون مقفول، تغيير سعر الجمهور بيغيّر سعر الكارت بس، ومن غير سؤال عن الرصيد.</p>
-    <button class="btn small secondary" id="spSave">احفظ</button></section>` : ""}
+    <button class="btn small secondary" id="spSave">احفظ</button></section>
+    <section class="panel"><h2>دمج صنفين متسجلين لنفس العلبة</h2>
+    <label class="chk"><input type="checkbox" id="mgOn"> الدمج من بطاقة الصنف (مقفول افتراضيًا)</label>
+    <p class="muted">لما يكون مفتوح، بطاقة الصنف بتسأل «الصنف ده متسجل مرتين؟». الرصيد والباركود والكود بييجوا على صنف واحد، والفواتير القديمة مابتتغيّرش، والدمج بيرجع بضغطة.</p>
+    <button class="btn small secondary" id="mgSave">احفظ</button></section>` : ""}
   ${ME.permissions.includes("settings.manage") ? `<section class="panel"><h2>زر ضريبة الأصناف في الشراء</h2>
     <label class="chk"><input type="checkbox" id="vatBtnOn"> تشغيل زر «ضريبة الأصناف» في فاتورة الشراء (مقفول افتراضيًا)</label>
     <p class="muted">لما يتفتح، الزر بيكتب ضريبة كل سطر من نسبة ضريبة صنفه على صافي السطر كله، وفيه «تراجع». وهو مقفول، الشاشة زي ما هي بالضبط.</p>
@@ -17970,6 +18023,14 @@ async function viewUsers() {
         if (repriced && !confirm(`فيه ${repriced} صنف اتغيّر رصيدهم بالميزة دي. القفل بيوقف السؤال الجديد بس، والرجوع هيفضل ممكن من الكارت. تقفل؟`)) return;
       }
       try { await api("/api/settings/stock-price", { method: "PUT", body: { stock_reprice: spOn.checked } }); toast("تم الحفظ"); }
+      catch (er) { toast(er.message, true); }
+    });
+  }
+  const mgOn = $("#mgOn");
+  if (mgOn) {
+    api("/api/settings/item-merge").then((v) => { mgOn.checked = v.on; }).catch(() => {});
+    $("#mgSave").addEventListener("click", async () => {
+      try { await api("/api/settings/item-merge", { method: "PUT", body: { on: mgOn.checked } }); toast("تم الحفظ"); }
       catch (er) { toast(er.message, true); }
     });
   }
