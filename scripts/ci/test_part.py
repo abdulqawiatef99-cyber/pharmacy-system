@@ -9,10 +9,12 @@ tests/test_ci_parts.py checks that nothing is left out. The full suite on one ma
 from __future__ import annotations
 
 import ast
+import importlib
 import sys
 import time
 import traceback
 import unittest
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,12 +57,38 @@ class _Timed(unittest.TextTestResult):
         super().stopTest(test)
 
 
+def today() -> date:
+    """The day on the clock the suite runs on: the pharmacy's (tests/__init__.py)."""
+    return date.today()
+
+
+class _EachOnItsDay(unittest.TestSuite):
+    """The files one after the other, each read when its turn comes. Many of them take «today» while they are read: read all at once, a run
+    begun before midnight and ended after it was red in 41 tests of nine files, with nothing wrong in the code (26/12/2026). So when the day has
+    turned, what was read the day before is read again."""
+
+    def __init__(self, names: list[str]):
+        super().__init__()
+        self.names = names
+
+    def run(self, result, debug=False):
+        tests = importlib.import_module("tests")            # it sets the clock
+        day = today()
+        for name in self.names:
+            if day != today():
+                day = today()
+                for old in [m for m in sys.modules if m.startswith("tests.")]:
+                    del sys.modules[old]
+                    vars(tests).pop(old[6:], None)          # `from tests import x` looks here first
+            unittest.defaultTestLoader.loadTestsFromName(f"tests.{name}").run(result)
+        return result
+
+
 def main(part: int, of: int) -> int:
     names = parts(of)[part - 1]
     print(f"part {part} of {of}: {len(names)} of {len(modules())} test files", flush=True)
     try:
-        suite = unittest.defaultTestLoader.loadTestsFromNames([f"tests.{n}" for n in names])
-        result = unittest.TextTestRunner(resultclass=_Timed).run(suite)
+        result = unittest.TextTestRunner(resultclass=_Timed).run(_EachOnItsDay(names))
     except SystemExit:          # a file that calls sys.exit() while it is read would end the part as if it had passed
         traceback.print_exc()
         return 1
