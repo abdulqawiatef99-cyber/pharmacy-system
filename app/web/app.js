@@ -3986,7 +3986,7 @@ function bindQuickAdd() {
   });
   picker.addEventListener("purchase-scan", ({ detail }) => {
     if (picker.dataset.refused) {                                // the line before it is not in the invoice yet: this scan would have wiped it
-      toast("لم تُضف هذه العلبة: السطر الذي قبلها ما زال مرفوضًا. صحّحه، أو اضغط على خانة الصنف لتتركه", true);
+      toast("لم تُضف هذه العلبة: السطر الذي قبلها لم يدخل الفاتورة بعد. صحّحه وأضفه، أو اضغط على خانة الصنف لتتركه", true);
       return;
     }
     q.focus();
@@ -4045,8 +4045,9 @@ function bindQuickAdd() {
     return missing.length > 0;
   };
   picker.addEventListener("input", (e) => {
-    if (picker.dataset.refused && !picker.querySelector("[aria-invalid=true]")) $("#qaErr", picker).textContent = "";      // it named no box: any correction answers it
-    delete picker.dataset.refused;
+    // it named no box: any correction answers its words. But the line is kept from the next scan until it is in the invoice or he leaves it: a
+    // quantity put right while the date was still wrong let the next box wipe it (Codex on 1008)
+    if (picker.dataset.refused && !picker.querySelector("[aria-invalid=true]")) $("#qaErr", picker).textContent = "";
     if (e.target.getAttribute("aria-invalid") !== "true") return;
     const pair = { qaDisc: "#qaNet", qaNet: "#qaDisc" }[e.target.id];
     [e.target, pair && $(pair, picker)].forEach((x) => x?.removeAttribute("aria-invalid"));
