@@ -2702,7 +2702,7 @@ function gsDraw(q, loading) {
   if (!q.trim()) { gsClose(); return; }
   const groups = GS_GROUPS.map(([g, title]) => [g, title, g === "screens" ? gsScreens(q) : gsRows(g, GS.data[g])])
     .filter(([, , rows]) => rows.length);
-  GS.wait = loading && !groups.some(([g, , rows]) => gsNamed(q, g, rows));       // the names are not here yet: Enter asks for them before it opens such a screen
+  GS.wait = (loading || !!GS.data.failed) && !groups.some(([g, , rows]) => gsNamed(q, g, rows));       // the names are not here yet: Enter asks for them before it opens such a screen
   groups.sort(([a, , x], [b, , y]) => gsNamed(q, b, y) - gsNamed(q, a, x));
   box.innerHTML = groups.map(([g, title, rows]) => `<div class="gs-g" data-g="${g}"><div class="gs-h">${esc(title)}</div>
     ${rows.map((r) => `<a href="${esc(r.href)}" role="option"><b>${esc(r.label)}</b>${r.sub ? ` <span class="muted small">${esc(r.sub)}</span>` : ""}</a>`).join("")}</div>`).join("")
@@ -2729,16 +2729,22 @@ function gsReset() {
   gsClose();
 }
 function gsClose() { const box = $("#gsBox"); if (box) { box.hidden = true; box.innerHTML = ""; } }
+// true when what stands on the screen now is the answer to this very text: Enter opens nothing on another's (he typed on, or pressed again), and nothing
+// when no answer came. It opened the first screen of the other text, or the one that only resembles this one (Codex on 1009).
 async function gsAsk(q) {
   const my = ++GS.seq;
   GS.data = {};
   gsDraw(q, true);
   try {
     const r = await api(`/api/search?q=${encodeURIComponent(q.trim())}`, { settleAfterNavigation: true });
-    if (my !== GS.seq || $("#gsQ")?.value !== q || GS.uid !== (ME?.user?.id ?? null)) return;   // a newer search, or someone else
+    if (my !== GS.seq || $("#gsQ")?.value !== q || GS.uid !== (ME?.user?.id ?? null)) return false;   // a newer search, or someone else
     GS.data = r.groups || {};
-  } catch { if (my !== GS.seq) return; }
+  } catch (e) {
+    if (my !== GS.seq) return false;
+    GS.data = FAR.includes(e.code) ? { failed: true } : {};             // refused is an answer too: no names for him, and the screens are his
+  }
   gsDraw(q, false);
+  return !GS.data.failed;
 }
 function gsMount() {
   const q = $("#gsQ");
@@ -2764,7 +2770,7 @@ function gsMount() {
       e.preventDefault(); e.stopPropagation();
       const pick = () => { const a = document.querySelectorAll("#gsBox a")[GS.at]; if (a && !$("#gsBox").hidden) gsGo(a.getAttribute("href")); };
       // Enter before the answer came: ask now and open the first result
-      if ((!document.querySelector("#gsBox a") || (GS.wait && !GS.at)) && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then(pick); }
+      if ((!document.querySelector("#gsBox a") || (GS.wait && !GS.at)) && q.value.trim()) { clearTimeout(GS.timer); gsAsk(q.value).then((mine) => mine && pick()); }
       else pick();
     }
   });
