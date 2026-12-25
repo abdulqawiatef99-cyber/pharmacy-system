@@ -1,8 +1,9 @@
 """Item matching: map a raw invoice line to an item in the pharmacy catalog.
 
 Order of evidence (strongest first):
-  1. barcode            -> auto, unless the names clearly disagree
-  2. supplier item code -> auto, same sanity check
+  1. barcode            -> auto, unless the name on the paper denies the card (`_denied`): another strength, shape, size,
+                           count or «extra», other letters, or a name that is another card's own
+  2. supplier item code -> auto, same check. What a person has said of this very writing comes before a denied code
   3. learned alias      -> auto (a human confirmed this exact spelling before)
   4. fuzzy name         -> 'suggested' (needs a human click) unless near-certain
 A fuzzy match never becomes 'auto' if strength, form, pack count, pack content
@@ -28,6 +29,9 @@ from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text
 AUTO_FUZZY_MIN = 0.97
 SUGGEST_MIN = 0.55
 NAME_CONFLICT_MAX = 0.45   # identifier hit but names this different -> ask the user
+# a supplier's code is learned together with his name for the item, so a name far from that one and from the card's is another box under an old code
+CODE_CONFLICT_MAX = 0.75
+_DENIALS = frozenset(("strength_mismatch", "form_mismatch", "form_differs", "content_mismatch", "pack_mismatch", "modifier_mismatch"))
 
 
 @dataclass
@@ -694,6 +698,28 @@ def _label_score(db: Database, org_id: str, item_id: str, raw_name: str) -> floa
     return max(name_similarity(q, p) for p in it.parsed)
 
 
+def paper_score(db: Database, org_id: str, item_id: str, raw_name: str) -> float:
+    """How well the card is what the paper names, its strength, shape and count with it."""
+    it = _index(db, org_id).items.get(item_id)
+    return score_item(parse_name(raw_name), it).score if it and raw_name else 1.0
+
+
+def _denied(db: Database, org_id: str, raw_name: str, item_id: str, supplier_id: str | None) -> bool:
+    """A barcode or a code leads to this card, and the paper's own name says another box. A barcode typed wrong in a supplier's file linked «10 mg» to the
+    card of 5 mg with no question, and again after a person had corrected it: of 20,000 pairs of medicines taken at random 12% were near enough for that,
+    and nearly every pair of one brand (25/12/2026). `supplier_id`: the code was this supplier's own."""
+    it = _index(db, org_id).items.get(item_id)
+    if not raw_name or it is None:
+        return False
+    q = parse_name(raw_name)
+    near, card, numbers = max(name_similarity(q, p) for p in it.parsed), score_item(q, it), _numbers(q)
+    if supplier_id and near < CODE_CONFLICT_MAX:
+        near = max([near, *(name_similarity(q, parse_name(a["alias_raw"])) for a in db.all(
+            "SELECT alias_raw FROM item_aliases WHERE org_id=? AND item_id=? AND supplier_key=?", (org_id, item_id, supplier_id)))])
+    return (near < (CODE_CONFLICT_MAX if supplier_id else NAME_CONFLICT_MAX) or not _DENIALS.isdisjoint(card.reasons)
+            or bool(numbers) and any(it.numbers) and numbers not in it.numbers)                                   # B12 and B6
+
+
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
                raw_barcode: str | None = None, supplier_id: str | None = None,
                limit: int = 5) -> MatchResult:
@@ -702,37 +728,50 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     # 0.92 up may be missing from what the decision looks at (SURE_FROM, the default, is below that)
     cands = fuzzy_candidates(db, org_id, raw_name, limit) if raw_name else []
 
-    def identified(item_id: str, method: str, score: float) -> MatchResult:
-        sim = _label_score(db, org_id, item_id, raw_name)
-        status = "auto"
-        if raw_name and sim < NAME_CONFLICT_MAX:
-            status = "suggested"
-            warnings.append(f"{method}_name_conflict")
-        top = [c for c in cands if c.item_id != item_id]
+    norm = normalize_text(raw_name)
+    said = db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
+                  " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
+                  " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1", (org_id, norm, supplier_id or "")) if norm else None
+
+    def result(item_id: str, method: str, score: float, status: str) -> MatchResult:
         label = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=?", (item_id,))["n"]
         return MatchResult(item_id, method, score, status,
-                           [Candidate(item_id, label, score, [method])] + top[:limit - 1], warnings)
+                           [Candidate(item_id, label, score, [method])] + [c for c in cands if c.item_id != item_id][:limit - 1], warnings)
+
+    def by_writing() -> MatchResult:
+        if _label_score(db, org_id, said["item_id"], raw_name) >= NAME_CONFLICT_MAX:
+            return result(said["item_id"], "alias", 0.97, "auto")
+        warnings.append("alias_name_conflict")
+        return result(said["item_id"], "alias", 0.97, "suggested")
+
+    def by_code(item_id: str, method: str, score: float) -> MatchResult:
+        paper = paper_score(db, org_id, item_id, raw_name)
+        named = cands[0] if cands and not cands[0].reasons and cands[0].score >= max(AUTO_FUZZY_MIN, paper + 0.02) else None     # another card is the very name
+        if said and said["item_id"] == item_id or not (named or _denied(db, org_id, raw_name, item_id, supplier_id if method == "supplier_code" else None)):
+            return result(item_id, method, score, "auto")
+        warnings.append(f"{method}_name_conflict")
+        if said:                                     # a person has said what this very writing is, and the code says a card that the writing denies
+            return by_writing()
+        card = result(item_id, method, paper, "suggested")
+        if named:                                    # the card that the paper names is offered first, and the code's beside it
+            card.item_id, card.method, card.score = named.item_id, "fuzzy", named.score
+            card.candidates.sort(key=lambda c: c is not named)
+        return card
 
     bc = normalize_barcode(raw_barcode)
     if bc:
         r = db.one("SELECT b.item_id FROM item_barcodes b JOIN items i ON i.id=b.item_id"
                    " WHERE b.org_id=? AND b.barcode=? AND i.status='active'", (org_id, bc))
         if r:
-            return identified(r["item_id"], "barcode", 1.0)
+            return by_code(r["item_id"], "barcode", 1.0)
     if raw_code and supplier_id:
         r = db.one("SELECT c.item_id FROM supplier_item_codes c JOIN items i ON i.id=c.item_id"
                    " WHERE c.org_id=? AND c.supplier_id=? AND c.code=? AND i.status='active'",
                    (org_id, supplier_id, str(raw_code).strip()))
         if r:
-            return identified(r["item_id"], "supplier_code", 0.99)
-    norm = normalize_text(raw_name)
-    if norm:
-        r = db.one("SELECT a.item_id FROM item_aliases a JOIN items i ON i.id=a.item_id"
-                   " WHERE a.org_id=? AND a.alias_norm=? AND a.supplier_key IN (?, '')"
-                   " AND i.status='active' ORDER BY a.supplier_key DESC LIMIT 1",
-                   (org_id, norm, supplier_id or ""))
-        if r:
-            return identified(r["item_id"], "alias", 0.97)
+            return by_code(r["item_id"], "supplier_code", 0.99)
+    if said:
+        return by_writing()
 
     if not cands or cands[0].score < SUGGEST_MIN:
         return MatchResult(None, None, cands[0].score if cands else 0.0, "unmatched", cands)
