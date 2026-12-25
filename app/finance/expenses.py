@@ -16,6 +16,7 @@ from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..core.clock import local_today
+from ..inventory.service import no_cost
 
 DEFAULT_CATEGORIES = ["إيجار", "كهرباء ومياه", "رواتب وأجور", "مستهلكات (أكياس، إيصالات، حبر)", "نظافة",
                       "صيانة", "مواصلات وتوصيل", "تليفون وإنترنت", "ضرائب ورسوم", "أخرى"]
@@ -237,7 +238,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     for a in db.all("SELECT a.unit_cost, sum(a.qty_base) q, count(*) n FROM sale_allocations a JOIN sale_lines l"
                     " ON l.id=a.sale_line_id JOIN sales x ON x.id=l.sale_id WHERE x.org_id=? AND x.branch_id=?"
                     " AND x.status='completed' AND x.completed_at>=? AND x.completed_at<? GROUP BY a.unit_cost", p):
-        if a["unit_cost"] is None:
+        if no_cost(a["unit_cost"]):
             unknown += a["n"]
         else:
             cost += Decimal(a["unit_cost"]) * a["q"] * 100
