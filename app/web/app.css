@@ -1151,7 +1151,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posSafety > .panel { margin: 0; }
   /* over the foot of the invoice; its last line is still scrolled clear of it */
   #posMissed:not(:empty) { grid-area: lines; align-self: end; z-index: 2; margin: 6px; max-block-size: 45%; }
-  .pos-work:has(#posMissed:not(:empty)) #posCart .invoice-lines { padding-block-end: 4rem; }
+  .pos-work:has(#posMissed:not(:empty)) #posCart .invoice-lines { padding-block-end: max(4rem, calc(var(--missed, 0px) + 12px)); }
   .pos-details:not(.on) { display: none; }
   .pos-bar {
     grid-area: pay; position: sticky; inset-block-end: 0; display: grid; align-items: center; column-gap: 6px;

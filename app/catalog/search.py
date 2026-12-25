@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 
 from ..core.numbers import normalize_digits
@@ -17,6 +18,8 @@ from ..core.permissions import Context
 from ..db import Database
 from . import gs1
 from .normalize import normalize_barcode, normalize_text, parse_name, spelling_key, spelling_sql
+
+log = logging.getLogger("pharm.search")
 
 # Windows Arabic (101) layout: English key -> Arabic character
 _EN_AR = {
@@ -399,8 +402,47 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     return {"items": list(found.values())[:limit], "hint": hint}
 
 
+POINTS_READ = "names_read_with_their_point"              # in org_settings: how many cards were read again
+_WITH_POINT = "({0} GLOB '[.٫][0-9٠-٩]*' OR {0} GLOB '*[^0-9٠-٩][.٫][0-9٠-٩]*')"
+
+
+def _read_points(db: Database) -> None:
+    """«.5 mg» was kept as 5 and «.25» as 25 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
+    suppliers' lists that are written so are read again, once in each pharmacy: their keys only, never a name. A line of a list that the
+    program had linked by itself is looked at again; what a person linked stays."""
+    from .service import read_from_names
+    for org in [r["id"] for r in db.all("SELECT id FROM organizations")]:
+        if db.one("SELECT 1 FROM org_settings WHERE org_id=? AND key=?", (org, POINTS_READ)):
+            continue
+        again = 0
+        with db.transaction():
+            written = " OR ".join(map(_WITH_POINT.format, ("name_en", "name_ar", "strength")))
+            for it in map(dict, db.all(f"SELECT * FROM items WHERE org_id=? AND ({written}) ORDER BY rowid", (org,))):
+                keys = {**read_from_names(it), "name_ar_norm": normalize_text(it["name_ar"]) or None}
+                if keys["dedupe_key"] != it["dedupe_key"] and db.one("SELECT 1 FROM items WHERE org_id=? AND dedupe_key=?", (org, keys["dedupe_key"])):
+                    keys["dedupe_key"] += f"|dup:{it['id']}"          # «.5» beside «0.5»: one name now, and still two cards
+                if any(it[k] != v for k, v in keys.items()):
+                    again += 1
+                    db.execute(f"UPDATE items SET {', '.join(f'{k}=?' for k in keys)} WHERE org_id=? AND id=?", (*keys.values(), org, it["id"]))
+            for a in db.all(f"SELECT id, supplier_key, alias_raw, alias_norm FROM item_aliases WHERE org_id=? AND {_WITH_POINT.format('alias_raw')}", (org,)):
+                norm = normalize_text(a["alias_raw"])
+                if norm != a["alias_norm"]:
+                    if db.one("SELECT 1 FROM item_aliases WHERE org_id=? AND supplier_key=? AND alias_norm=?", (org, a["supplier_key"], norm)):
+                        norm += f"|{a['id']}"                         # the right writing is known already: this one answers nobody
+                    db.execute("UPDATE item_aliases SET alias_norm=? WHERE org_id=? AND id=?", (norm, org, a["id"]))
+            for l in db.all(f"SELECT id, raw_name FROM supplier_list_lines WHERE org_id=? AND {_WITH_POINT.format('raw_name')}", (org,)):
+                db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, l["id"]))
+                db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (org, l["id"]))
+            db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?)", (org, POINTS_READ, str(again)))
+
+
 def backfill_search_keys(db: Database) -> int:
     """Fill name_ar_norm for items saved before Arabic search existed (runs once, fast)."""
+    try:
+        _read_points(db)
+    except Exception:                     # it never keeps the program from starting: the keys stay as they were, and the next start asks again
+        log.exception("the names with a number that begins with its point were not read again")
     rows = db.all("SELECT id, name_ar FROM items WHERE name_ar_norm IS NULL AND name_ar IS NOT NULL"
                   " AND name_ar <> ''")
     if not rows:
