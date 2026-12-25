@@ -133,7 +133,10 @@ class TestWhatIsFound(Pharmacy):
             ("Zanu 30 tab", 3, "شريط"), ("Zanv 6 amp", 6, "امبول"), ("Zanw cream", 1, "علبة"), ("Zanx", 4, None),
             # counted by the tablet, the capsule, the effervescent tablet: one of its units is that, and never a strip or a sachet (Codex on 971)
             ("Zany 30 tab", 30, "قرص"), ("Zanz 20 cap", 20, "كبسولة"), ("زانكيو 12 قرص فوار", 12, "قرص"), ("Zanr 10 supp", 2, "شريط"), ("Zans 10 supp", 10, "لبوسة"),
-            ("Zant amp", 5, "امبول"), ("Zano 30 tab", 7, None), ("Zanp tab", 3, None), ("Zank 20 eff tab", 2, None))}
+            ("Zant amp", 5, "امبول"), ("Zano 30 tab", 7, None), ("Zanp tab", 3, None), ("Zank 20 eff tab", 2, None),
+            # the word after the number is what was counted: a sachet that fizzes was offered as a tablet (REVIEW, 24/12/2026)
+            ("زانج فوار 12 كيس", 12, "كيس"), ("زانك 12 كيس فوار", 12, "كيس"), ("Zanl eff 12 sachets", 12, "كيس"), ("زانم فوار 10 أكياس", 10, "كيس"))}
+        units[self.item(name_en="Zantwo 12 tab", name_ar="زانتو 12 كيس", pack_size=12, base_unit_name="وحدة")] = None      # two names, two things: he says which
         with self.db.transaction():
             for it in units:
                 inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=12, batch_id=None, movement_type="opening", unit_cost=Decimal("1"))

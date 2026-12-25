@@ -6,6 +6,7 @@ import io
 import re
 import zipfile
 
+from ...core import uploads
 from ...core.errors import ValidationFailed
 from ...core.messages import msg
 from ..model import ExtractedInvoice
@@ -164,20 +165,19 @@ def read_pdf(data: bytes) -> tuple[list[list], list[str], bool]:
 
 
 def _read_pdf(data: bytes, supplier: SupplierPdf | None = None) -> tuple[list[list], list[str], bool]:
-    import pdfplumber
     grid: list[list] = []
     texts: list[str] = []
     try:
-        with pdfplumber.open(io.BytesIO(data)) as pdf:
+        with uploads.reading_pdf(data) as pdf:
             if len(pdf.pages) > MAX_PDF_PAGES:
                 raise ValidationFailed(f"ملف PDF فيه {len(pdf.pages)} صفحة؛ الحد {MAX_PDF_PAGES}. قسّم الفاتورة",
                                        code="pdf_too_long")
-            for page in pdf.pages:
+            for page in uploads.pdf_pages(pdf):
                 t = page.extract_text() or ""
                 texts.extend(t.splitlines())
                 if supplier is not None and supplier.add_page(page):
                     continue
-                for table in page.extract_tables():
+                for table in uploads.pdf_tables(page):
                     grid.extend(table)
     except ValidationFailed:
         raise

@@ -395,9 +395,11 @@ class Counting:
     def record(self, ctx: Context, sid: str, *, item_id: str, qty: int, batch_id: str | None = None,
                location: str = "", mode: str = "set", recount: bool = False,
                device: str | None = None, confirm_repeat: bool = False, reason: str | None = None,
-               confirm_big_difference: bool = False,
+               confirm_big_difference: bool = False, ask_before_replace: bool = False,
                new_batch: tuple[str | None, str | None, str | None] | None = None) -> dict:
-        """new_batch: (batch_no, iso expiry, precision) of a lot the shelf has but the books do not (an item found
+        """ask_before_replace: the screen's own flag. The same person writing another number over his own entry of the
+        same place is asked first (24/12/2026): three boxes found later replaced the nine he had counted, in silence.
+        new_batch: (batch_no, iso expiry, precision) of a lot the shelf has but the books do not (an item found
         with no balance). The lot is made here, once the session and the item are checked, and counted like any
         other batch; it makes a batch with 0 stock, so only a person who can approve the surplus may do it."""
         ctx.require("inventory.count")
@@ -470,6 +472,9 @@ class Counting:
                     new_qty = live["qty"] + qty
                 elif live["counted_by"] != ctx.user_id and not recount:
                     raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="already_counted",
+                                   details={"qty": live["qty"], "counted_at": live["counted_at"]})
+                elif ask_before_replace and not recount:          # the same number too: nine more are not the same nine
+                    raise Conflict("هذا الصنف جُرد من قبل في المكان نفسه", code="counted_before",
                                    details={"qty": live["qty"], "counted_at": live["counted_at"]})
             if new_qty > COUNT_HARD_MAX:         # "add" on top of an earlier entry
                 raise ValidationFailed(_too_big(new_qty), code="count_qty_over_ceiling")
@@ -833,11 +838,13 @@ class Counting:
                      difference=expected_now - system)
             c = self.db.one("SELECT avg_cost FROM item_costs WHERE org_id=? AND branch_id=? AND item_id=?",
                             (ctx.org_id, s["branch_id"], item_id))
-            costed = bool(c and c["avg_cost"])
+            costed = bool(c) and not inventory.no_cost(c["avg_cost"])
             worth = Decimal(c["avg_cost"]) * r["difference"] if costed else None
             if costed and per_lot and r["difference"]:       # the very boxes the approval takes or adds (ADR-032)
-                worth = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
-                                        r["difference"], Decimal(c["avg_cost"]), bool(bk)) or worth
+                own = self._own_worth(ctx, s["branch_id"], item_id, bk or (assigned.get(item_id) or {}).get("id"),
+                                      r["difference"], Decimal(c["avg_cost"]), bool(bk))
+                if own is not None:
+                    worth, costed = own, bool(own)           # boxes at 0.00 have none, whatever the item's mean is
             r["value"] = str(worth.quantize(Decimal("0.01"), ROUND_HALF_UP)) \
                 if costed and ctx.can("costs.read") else None
             # the same figure in integer piasters, through the sale's own cost rule and nothing of its own: the
@@ -850,8 +857,7 @@ class Counting:
             # U3-5: the order of the report is by value (cost of the difference), high -> low, whoever reads it;
             # the figure itself is shown only with costs.read
             # items with a cost rank by money; an item without one comes after them, by units (review P2)
-            r["_order"] = (1, abs(worth)) if c and c["avg_cost"] and Decimal(c["avg_cost"]) \
-                else (0, Decimal(abs(r["difference"])))
+            r["_order"] = (1, abs(worth)) if costed else (0, Decimal(abs(r["difference"])))
             if bk:          # the lot a line is about (a lot found on the shelf shows as «جديدة»: the books had none)
                 b = self.db.one("SELECT batch_no, expiry_date, expiry_precision FROM batches WHERE id=? AND org_id=?",
                                 (bk, ctx.org_id))
@@ -1264,14 +1270,14 @@ class Counting:
                 posted += 1
                 if diff < 0:
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units - diff, loss_value + value
-                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], r["item_id"]) is None:
+                    if not r["cost_known"]:
                         loss_nocost += 1
             if zero_uncounted:
                 for u in v["uncounted_with_stock"]:
                     value = self._post_adjust(ctx, s, u["item_id"], None, -u["system_qty"], sid, zero_reason)
                     posted += 1
                     loss_lines, loss_units, loss_value = loss_lines + 1, loss_units + u["system_qty"], loss_value + value
-                    if adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"]) is None:
+                    if inventory.no_cost(adjust.avg_cost(self.db, ctx.org_id, s["branch_id"], u["item_id"])):
                         loss_nocost += 1
             # the reason is demanded for the ITEM's total across its batches and places (review v12), so the
             # notice speaks the same figure: 8,000 in two batches of one item is 16,000 and must not pass

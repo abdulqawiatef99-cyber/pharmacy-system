@@ -14,8 +14,8 @@ from ..core.messages import day_read
 from ..core.permissions import Context
 from ..db import Database
 from ..sales.estock_returns import day_returns
-from ..sales.service import (RETURN_ACTIVITY, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
-                             outstanding_value, retail_value, returns_history)
+from ..sales.service import (RETURN_ACTIVITY, cancelled_later, cost_piasters, kept_at, line_fixed, local_day_bounds, local_today,
+                             of_an_earlier_day, outstanding_value, retail_value, returns_history)
 from ..core.clock import pharmacy_tz, same_time_on
 
 
@@ -72,14 +72,26 @@ def sales_report(db: Database, ctx: Context, date_from: str, date_to: str) -> di
         add_day(when, r)
     for x in day_returns(db, *p):                          # of the old program's invoices
         add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {"returns": x["refund"], "refund_total": x["refund"]})
+    people = {r["id"]: dict(r) for r in db.all(
+        f"SELECT u.id, u.full_name name, count(*) n, sum(s.total) total, sum(s.discount_total) discount{base.replace('FROM sales s', 'FROM sales s JOIN users u ON u.id=s.created_by')}"
+        " GROUP BY s.created_by", p)}
+    late = cancelled_later(db, *p)                         # an order that came back on a later day: on its day, and off the day it was cancelled
+    for x in late:
+        add_day(accounts.parse_iso(x["at"]).astimezone(pharmacy_tz()), {k: x["sign"] * x[of] for k, of in (
+            ("n", "one"), ("total", "total"), ("cash", "paid_cash"), ("card", "paid_card"), ("transfer", "paid_transfer"), ("credit", "on_credit"),
+            ("discount", "discount_total"), ("rounding", "rounding"))})
+        hour = accounts.parse_iso(x["completed_at"]).astimezone(pharmacy_tz()).hour
+        who = people.setdefault(x["created_by"], {"id": x["created_by"], "name": x["by_name"], "n": 0, "total": 0, "discount": 0})
+        for of in (hours.setdefault(hour, {"hour": hour, "n": 0, "total": 0}), who):
+            of["n"] += x["sign"]
+            of["total"] += x["sign"] * x["total"]
+        who["discount"] += x["sign"] * x["discount_total"]
     daily = [days[k] for k in sorted(days)]
     by_hour = [hours[k] for k in sorted(hours)]
-    by_user = [dict(r) for r in db.all(
-        f"SELECT u.full_name name, count(*) n, sum(s.total) total, sum(s.discount_total) discount{base.replace('FROM sales s', 'FROM sales s JOIN users u ON u.id=s.created_by')}"
-        " GROUP BY s.created_by ORDER BY 3 DESC", p)]
-    top = _top_items(db, ctx, p)
+    by_user = [{k: v for k, v in r.items() if k != "id"} for r in sorted(people.values(), key=lambda r: -r["total"])]
+    top = _top_items(db, ctx, p, late)
     totals = {k: sum(d[k] for d in daily) for k in ("n", "total", "returns", "refund_total", "discount", "rounding")}
-    return {"from": d1.isoformat(), "to": d2.isoformat(), "totals": totals, "daily": daily, "by_user": by_user,
+    return {"from": d1.isoformat(), "to": d2.isoformat(), "totals": totals, "daily": daily, "by_user": by_user, "cancelled_later": of_an_earlier_day(late, lo),
             "by_hour": by_hour, "top_items": top}
 
 
@@ -106,7 +118,7 @@ def units_sold(sold: dict, pack: int | None) -> tuple[int, int]:
     return int(boxes * pack), pack
 
 
-def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[dict]:
+def _top_items(db: Database, ctx: Context, p: tuple, late: list[dict] = (), limit: int = 50) -> list[dict]:
     """Items sold in the period, net of their returns through the period end.
 
     A line with returns uses `outstanding_value`; refunds of earlier sales appear in the financial
@@ -165,6 +177,23 @@ def _top_items(db: Database, ctx: Context, p: tuple, limit: int = 50) -> list[di
                     item["costs"].append((a["unit_cost"], restored))
         item["revenue"] += outstanding_value(allocs, kept, l["discount_bp"], l["line_total"], l["line_id"],
                                              [r for r in events if r["returned_at"] < end], fixed=line_fixed(l))
+    # 4. an order that still stood when the period ended and was cancelled after it (`cancelled_later`): nothing of it came back before that
+    for x in late:
+        if x["sign"] < 0 or x["voided_at"] < end:
+            continue
+        took: dict[str, list[dict]] = {}
+        for a in db.all(f"SELECT {cols} FROM sale_lines l LEFT JOIN sale_allocations a ON a.sale_line_id=l.id WHERE l.org_id=? AND l.sale_id=?", (ctx.org_id, x["id"])):
+            took.setdefault(a["line_id"], []).append(dict(a))
+        for rows in took.values():
+            l, item, allocs = rows[0], of(rows[0]["item_id"]), [a for a in rows if a["id"]]
+            # its recorded total, or for a line of before it was recorded what its boxes were sold for, as in 3
+            item["revenue"] += outstanding_value(allocs, {a["id"]: a["qty_base"] for a in allocs}, l["discount_bp"], l["line_total"], l["line_id"], [], fixed=line_fixed(l))
+            for a in allocs:
+                item["sold"][a["pack_size"]] = item["sold"].get(a["pack_size"], 0) + a["qty_base"]
+                if a["unit_cost"] is None:
+                    item["unknown"] += 1
+                else:
+                    item["costs"].append((a["unit_cost"], a["qty_base"]))
     # equal money: by item id, so the fiftieth place does not depend on the order the database answered in
     ranked = sorted(by_item.values(), key=lambda d: (-d["revenue"], d["item_id"]))[:limit]
     names = {r["id"]: dict(r) for r in db.all(

@@ -56,6 +56,31 @@ def draw_medicine_box(path: Path) -> None:
     im.resize((n * side, n * side), Image.Resampling.NEAREST).save(path)
 
 
+def draw_on_dark(folder: Path) -> None:
+    """The four codes the shop meets, each printed light on dark: white on black, and white on the blue of an insulin's box. As the
+    camera hands them over: the dots of a picture, four bytes each."""
+    from PIL import Image
+    from app.core import qr
+    from app.printing import barcode as bc
+    box = [[c == "#" for c in row] for row in MEDICINE_BOX]
+    codes = {"data_matrix": box, "qr_code": [[bool(c) for c in row] for row in qr.matrix("(01)06223456789013(17)270531")],
+             "ean_13": [[c == "1" for c in bc.ean13_modules("6223456789013")]] * 40, "code_128": [[c == "1" for c in bc.code128_modules("4321")]] * 40}
+    sizes = {}
+    for name, rows in codes.items():
+        for ground, colour in (("black", (12, 12, 12)), ("blue", (20, 60, 150))):
+            side, quiet = 6, 12
+            w, h = len(rows[0]) + 2 * quiet, len(rows) + 2 * quiet
+            im = Image.new("RGB", (w, h), colour)
+            for y, row in enumerate(rows):
+                for x, dark in enumerate(row):
+                    if dark:
+                        im.putpixel((x + quiet, y + quiet), (245, 245, 245))
+            im = im.resize((w * side, h * side), Image.Resampling.NEAREST).convert("RGBA")
+            (folder / f"{name}-{ground}").write_bytes(im.tobytes())
+            sizes[f"{name}-{ground}"] = im.size
+    (folder / "sizes.json").write_text(json.dumps(sizes), encoding="utf-8")
+
+
 HARNESS = r"""
 const fs = require("node:fs");
 const { fileURLToPath } = require("node:url");
@@ -141,6 +166,14 @@ const out = {};
   await PharmBarcode.detectImage({ width: 8, height: 8 });
   out.nativePartial = { engine: planPartial.engine, formats: planPartial.formats, seen: FakePartial.seen };
 
+  // 6b) codes printed light on dark, through the bundled reader and as the camera hands a picture over
+  setDetector(null);
+  out.onDark = {};
+  const DARK = process.argv[4] + "/";
+  for (const [name, [width, height]] of Object.entries(JSON.parse(fs.readFileSync(DARK + "sizes.json", "utf8")))) {
+    out.onDark[name] = await PharmBarcode.detectFrame({ width, height, data: new Uint8ClampedArray(fs.readFileSync(DARK + name)) });
+  }
+
   // 7) a code that is not a code: never searched for
   out.plausible = {
     ean13: PharmBarcode.plausible("6223001234567"),
@@ -166,8 +199,9 @@ class TestBarcodeEngine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             picture = Path(tmp) / "medicine_box.png"
             draw_medicine_box(picture)
+            draw_on_dark(Path(tmp))
             r = subprocess.run([shutil.which("node"), "-e", HARNESS, str(WEB / "barcode-engine.js"), str(WEB),
-                                str(picture)], capture_output=True, text=True, timeout=120)
+                                str(picture), tmp], capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stderr
         cls.out = json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -211,6 +245,16 @@ class TestBarcodeEngine(unittest.TestCase):
         self.assertEqual(o["seen"], o["formats"])
         self.assertNotIn("aztec", o["formats"])
         self.assertIn("data_matrix", o["formats"])
+
+    def test_a_code_printed_light_on_dark_is_read(self):
+        """White on black, and white on blue: the square ones, and the lines, which the reader alone does not read so."""
+        says = {"data_matrix": "(01)06223456789013(17)270531(10)AB1234", "qr_code": "(01)06223456789013(17)270531",
+                "ean_13": "6223456789013", "code_128": "4321"}
+        self.assertEqual(len(self.out["onDark"]), 8)
+        for name, codes in self.out["onDark"].items():
+            kind = name.rsplit("-", 1)[0]
+            with self.subTest(name=name):
+                self.assertEqual(codes, [{"raw": says[kind], "format": kind}])
 
     def test_a_half_read_code_is_never_taken_for_a_barcode(self):
         p = self.out["plausible"]
