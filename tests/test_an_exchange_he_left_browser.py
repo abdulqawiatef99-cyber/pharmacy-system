@@ -49,6 +49,7 @@ const { chromium } = require('playwright');
   await start('#/exchange'); await find(1); await box(); await sale(); out.first = await next();
   await start('#/exchange'); await find(1); await box(); await p.reload(); await p.waitForSelector('#exF'); await sale(); out.again = await next();
   await start('#/exchange'); await find(1); await box(); await p.evaluate(() => { history.replaceState(null, '', '#/home'); location.reload(); }); await p.waitForFunction(() => !document.querySelector('#exF')); await wait(500); await sale(); out.elsewhere = await next();
+  await start('#/exchange'); await find(1); await box(); await p.reload(); await find(1); await box(); await closed(1); out.anew = await open();
   // another invoice is opened on the exchange: its own new item stays, the last one's goes; and a box whose answer comes after that is not on it
   await start('#/exchange'); await find(1); await box(); await find(2); const told = [out.said]; await box(); await closed(1); out.second = await open(); await find(3); told.push(out.said); await closed(0); out.third = await open(); await find(1); told.push(out.said); out.said = told;
   await hold('/lines'); await box(false); await held(); const all = out.said; await find(2); all.push(out.said); await go(); await closed(0); out.late = [await p.$$eval('#exNew tbody tr', (x) => x.length), await said(), await open()];
@@ -61,8 +62,9 @@ const { chromium } = require('playwright');
   const fill = async (why) => { await p.fill('#exSale [data-xr]', '1'); await p.fill('#exWhy', why); await wait(250); };
   await start('#/pos'); await p.waitForSelector('#posQ'); await wait(300); await p.keyboard.press('F7'); await find(1); await box(); await fill('غيّر الصنف'); await hold('/exchange'); await p.click('#exGo'); await held(); await sale(); out.during = await tabs(); await go();
   out.recorded = { where: await p.evaluate(() => location.hash), ...await next() };
-  // refused, with him there: he corrects it and records it, by two quick presses. Then refused after he has left: he is told what was not recorded, and nothing of it stays open
-  await start('#/exchange'); await find(2); await box(); await fill(''); await p.click('#exGo'); await wait(400); out.refused = [await said(), await open()]; await fill('غيّر الصنف');
+  // refused, with him there, and he leaves it so. Refused, and he corrects it and records it, by two quick presses. Then refused after he has left: he is told what was not recorded, and nothing of it stays open
+  await start('#/exchange'); await find(2); await box(); await fill(''); await p.click('#exGo'); await wait(400); out.refused = [await said(), await open()]; await sale(); out.gone = await open();
+  await start('#/exchange'); await find(2); await box(); await fill(''); await p.click('#exGo'); await wait(400); await fill('غيّر الصنف');
   await p.evaluate(() => { const b = document.querySelector('#exGo'); b.click(); b.click(); }); await p.waitForFunction(() => /^#\/sales\//.test(location.hash), null, { timeout: 5000 }).catch(() => {}); await wait(700); out.twice = [await said(), await open()];
   await start('#/exchange'); await find(3); await box(); await fill(''); await hold('/exchange'); await p.click('#exGo'); await held(); await sale(); await go(); await closed(1); out.not = { ...await next() };
   // he presses it with a box still on its way, and leaves before it could be sent
@@ -87,6 +89,7 @@ class AnExchangeHeLeft(APICase):
         for way, said in (("back", left), ("first", left), ("again", ""), ("elsewhere", ""), ("sale", left)):
             with self.subTest(way):                                                          # one empty invoice, and the next customer's box alone on it
                 self.assertEqual(out[way], {"tabs": [0], "bill": 0, "said": said, "open": [["CORVANOL"]]})
+        self.assertEqual(out["anew"], [["ALPHAZETA"]])                                       # loaded again, and begun again: the new one alone
         self.assertEqual((out["second"], out["third"]), ([["ALPHAZETA"]], []))
         self.assertEqual((out["late"], out["opening"], out["usable"]), ([0, left, []], [0, left, []], [["ALPHAZETA"]]))
         self.assertEqual(out["said"], [left, left, "", "", ""])                              # when something stood on the one he left, and only then
@@ -96,6 +99,7 @@ class AnExchangeHeLeft(APICase):
         # refused
         self.assertEqual(out["refused"][1], [["ALPHAZETA"]])
         self.assertNotIn("لم يُسجَّل المرتجع", out["refused"][0])
+        self.assertEqual(out["gone"], [[]])                                                  # the empty one of the sale screen, and nothing else
         self.assertIn("✓ اتسجل", out["twice"][0])
         self.assertEqual(out["twice"][1], [])
         self.assertIn("لم يُسجَّل المرتجع والاستبدال: ", out["not"]["said"])
