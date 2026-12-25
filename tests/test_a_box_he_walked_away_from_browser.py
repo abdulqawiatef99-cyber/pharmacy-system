@@ -64,6 +64,8 @@ WALKED = HEAD + r"""
   await left('plain', PLAIN); await left('note', NOTE); await left('nobody', NOBODY); await left('expired', EXPIRED); await left('elsewhere', PLAIN, '#posCust');
   { // a name and Enter, before its list has come
     const sale = await next(), h = hold('items'); await p.keyboard.type('corvanol', { delay: 5 }); await p.keyboard.press('Enter'); await h.came; await home(); h.go(); await quiet(); await back(); out.name = { sale, bill: await bill() }; }
+  { // letters he is still typing are for the screen they were typed on: their list is not drawn over the one he has come back to
+    await next(); const h = hold('items'); await p.keyboard.type('corva', { delay: 5 }); await h.came; await home(); await go('#/pos'); h.go(); await quiet(); out.typing = await p.evaluate(() => document.querySelector('#posRes').innerText.trim()); }
   { // back before the answer, and «إتمام البيع»
     const sale = await next(); await scan(OTHER); await p.waitForSelector('#posCart [data-rm]'); await quiet(); const h = hold('items'); await scan(PLAIN); await h.came; await home(); await go('#/pos');
     await p.keyboard.press('F9'); await p.waitForFunction(() => document.querySelector('#posDone')?.getAttribute('aria-busy') === 'true'); h.go(); await p.waitForSelector('#saleDone'); await quiet(); out.sold = { sale }; }
@@ -172,7 +174,7 @@ class TestABoxHeWalkedAwayFrom(APICase):
                 self.assertIn(f"{name} — {why}", out[case]["red"][0])
         self.assertEqual((self.db.one("SELECT status FROM sales WHERE id=?", (out["sold"]["sale"],))["status"], self.lines(out["sold"]["sale"])), ("completed", ["CORVANOL", "ZENTROVEX"]))
         self.assertEqual(out["behindSave"]["asked"], out["behindSave"]["sale"])
-        self.assertEqual(out["came"]["red"], [])
+        self.assertEqual((out["came"]["red"], out["typing"]), ([], ""))
 
     def test_the_invoice_it_was_for_was_not_open_yet(self):
         self.assertEqual(self.play(OPENING), dict.fromkeys(("new", "tab", "closed", "elsewhere"), NOT_OPEN))

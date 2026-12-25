@@ -11423,7 +11423,7 @@ async function openDraft(id) {
 // He leaves this invoice: for another by its tab, Insert or Ctrl+Tab, or by closing it. The invoice a box is for is settled by the scan itself: from this press on
 // it is the one that comes, though the last one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
 function moveOn(work, fresh = false) {
-  const mine = POS.opening = { here: onThisScreen(), fresh };
+  const mine = POS.opening = { here: onThisScreen(), fresh, left: new Promise((ok) => window.addEventListener("hashchange", () => ok(null), { once: true })) };
   mine.done = (async () => {
     try {
       const done = work(), box = $("#posQ");       // what he was typing in a box of the invoice he leaves is saved first (openDraft)
@@ -11434,8 +11434,9 @@ function moveOn(work, fresh = false) {
   })();
   return mine.done;
 }
-// the answer for a screen he has left never comes (api): back on the sale, nothing waits for it
-const movingOn = () => (POS.opening?.here() ? POS.opening.done : null);
+// the answer for a screen he has left never comes (api): what waits for this invoice hears that he left (a box he had scanned was on none, with no word: 25/12/2026),
+// and back on the sale nothing waits for it
+const movingOn = () => (POS.opening?.here() ? Promise.race([POS.opening.done, POS.opening.left]) : null);
 const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; }, !id);
 // a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
@@ -11443,13 +11444,7 @@ const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduc
 // no item). Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan (the scanner's own,
 // or a busy screen) left the end of the code by itself, and that can be another item's own code
 const scanOf = (all, last) => (/^\d{8,}$/.test(last) && all !== last && all.endsWith(last) && (/\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all))) ? last : all);
-const noInvoice = () => { toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return null; };
-const nextInvoice = async () => {
-  const gone = new Promise((ok) => window.addEventListener("hashchange", () => ok(null), { once: true }));      // he left the screen before it was open: he is told there
-  let id;
-  while (movingOn()) id = await Promise.race([movingOn(), gone]);
-  return id || noInvoice();
-};
+const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
 
 async function viewPos(afterCheckout = false, doneId = null) {
   QUICK = null;      // stock may have changed since the last visit (a purchase approved): no stale "نفد" (11/01; «ناقص» = not in the market, update 1)
@@ -11816,8 +11811,7 @@ function drawPos(tabs) {
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
-    // closed at another device a moment ago, or a colleague's who has signed out since
-    if (!SALE || POS.tabsUser !== ME?.user?.id) return noInvoice();
+    if (!SALE || POS.tabsUser !== ME?.user?.id) return void nextInvoice();      // none is open: closed at another device a moment ago, or a colleague's who has signed out since. He is told
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
     if (q.isConnected && at && at !== q && at.matches?.("input, select, textarea")) at.blur();
@@ -12311,7 +12305,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   // it is on the invoice after all: that very box (its own code again), or the one of several he has chosen. Another box of the item says nothing of an expired one in the bag
   if (MISSED.has(sid)) MISSED.set(sid, MISSED.get(sid).filter((m) => m.code !== item.scan && !(m.ids.length > 1 && m.ids.includes(item.id))));
   if (left && SALE?.id === sid && update.version > SALE.version) SALE = update;      // he went to another screen: the box stands on its invoice the moment he is back, and is not scanned again
-  if (whose) { say(); return; }
+  if (whose) { drawMissed(); say(); return; }
   const had = new Map(SALE.lines.map((l) => [l.id, l.qty_base]));
   SALE = update;
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
