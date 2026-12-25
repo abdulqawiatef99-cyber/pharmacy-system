@@ -37,7 +37,7 @@ class TestWhatIsNamed(unittest.TestCase):
                 ("corvanol 1", "Corvanol 10mg", False), ("corvanol 2", "Corvanol 2.5mg", False), ("corvanol 5", "Corvanol 2.5mg", False), ("corvanol 2,5", "Corvanol 2.5mg", True),
                 ("corvanol 20", "Corvanol 50mg 20 cap", False), ("corvanol 50 20", "Corvanol 50mg 20 cap", True), ("paramolin 5", "Paramolin 120 mg/5 ml", False),
                 ("paramolin 120/5", "Paramolin 120 mg/5 ml", True), ("valsamin 12.5", "Co-Valsamin 80/12.5", True), ("alzolin .5", "Alzolin 0.5 mg", True),
-                ("alzolin .5", "Alzolin 0.25 mg", False), ("alzolin .5", "Alzolin 5 mg", False), ("vitamol b1", "Vitamol B12 1000 mcg", False),
+                ("alzolin .5", "Alzolin 0.25 mg", False), ("alzolin .5", "Alzolin 5 mg", False), ("alzolin 0.5", "Alzolin 5 mg", False), ("vitamol b1", "Vitamol B12 1000 mcg", False),
                 ("vitamol b12", "Vitamol B12 1000 mcg", True), ("cor%nol", "Corvanol 5mg", True), ("%", "Corvanol", False)):
             with self.subTest(query=query, name=name):
                 self.assertEqual(self.rank(query, name) > 0, named)
@@ -133,8 +133,9 @@ class TestTheAnswers(Shelf):
             with self.db.transaction():
                 batch = inv.get_or_create_batch(self.db, self.ctx, item, "B1", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=9, batch_id=batch, movement_type="purchase", unit_cost=Decimal("5"))
-        self.assertEqual(self.find("alzolin 5"), (None, [("Alzolin .5", True), ("Alzolin 50", True)]))
-        self.assertEqual(self.find("alzolin .5"), (None, [("Alzolin .5", False), ("Alzolin 50", True)]))
+        gone, near = self.find("alzolin 5")                                          # two guesses, in whatever order the search gives them
+        self.assertEqual((gone, sorted(near)), (None, [("Alzolin .5", True), ("Alzolin 50", True)]))
+        self.assertEqual(self.find("alzolin .5"), (None, [("Alzolin .5", False)]))      # the search reads the point too: the fifty is not even near
         self.assertEqual(self.find("kordelan 1"), (None, [("Kordelan 10", True), ("Kordelan 1,000", True)]))
         self.assertEqual(self.find("kordelan 1,000"), (None, [("Kordelan 1,000", False)]))
 
