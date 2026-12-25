@@ -9043,13 +9043,19 @@ const EX_LEFT = "لم يُسجَّل المرتجع والاستبدال: ترك
 function exchangeLeft(id = exKept()) {
   if (!id) return;
   if (id === exKept()) { exKeep(null); if ($("#exNew [data-xdel]")) toast(EX_LEFT, "warn"); }
+  if (SALE?.id === id) return;                   // it was still being opened when he left, and the sale screen found it and stands on it: empty, and the next customer's now
   EX_HIDDEN.add(id);
-  api(`/api/sales/${id}/discard`, { method: "POST", body: {}, quiet403: true }).catch(() => EX_HIDDEN.delete(id));      // refused: it was recorded, or closed, by then
+  if (POS.tabs) POS.tabs = POS.tabs.filter((t) => t.id !== id);       // the same, beside the one the screen stands on
+  $(`.tabs [data-tab="${CSS.escape(id)}"]`)?.remove();
+  api(`/api/sales/${id}/discard`, { method: "POST", body: {}, quiet403: true }).catch((err) => {      // refused: it was recorded, or closed, by then
+    EX_HIDDEN.delete(id);
+    if (FAR.includes(err.code) && !exKept()) exKeep(id);      // nobody answered: it is closed when the open invoices are read next (openDrafts), and the next customer's box is never on it
+  });
 }
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
 globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && (!dialogOpen() || waitsForHand()), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"),
-  onScan: (code) => { const to = EX_SCAN; onceClosed(() => to?.(code)); } });
+  onScan: (code, el, at, end) => { const to = EX_SCAN; onceClosed(() => to?.(scanOf(code, end))); } });
 async function viewExchange() {
   EX_SCAN = null; exchangeLeft();
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
@@ -9167,16 +9173,22 @@ async function viewExchange() {
     let found = [], asked = "", doing = null;                 // doing: as on the sale screen, one press adds once
     // One box after the other, each by its own code. The second one's code was being typed when the answer of the first emptied the box, and what was left of it
     // («0044») was another item's own code (25/12/2026). In turn, for two at once would open two invoices
-    let turn = Promise.resolve();
-    const inTurn = (work) => (turn = turn.then(() => add.isConnected && work()).catch((err) => { if (add.isConnected) toast(err.message, true); }));
+    let turn = Promise.resolve(), asks = 0, counting = false;
+    // The number typed beside a box is of that box: taken with it, and put back in its place when the box is not added and nothing was asked for since. It was read
+    // at the box's turn, when the box before it had made it 1 again: «3» became one, with no word (25/12/2026)
+    const inTurn = (work) => {
+      const typed = add.n.value, mine = ++asks, back = () => { if (mine === asks && !counting) add.n.value = typed; };
+      add.n.value = "1"; counting = false;
+      return (turn = turn.then(async () => { if (add.isConnected && !await work(typedWhole(typed) || 1)) back(); }).catch((err) => { if (add.isConnected) { back(); toast(err.message, true); } }));
+    };
+    add.n.addEventListener("input", () => { counting = true; });      // the number of the next box: neither it nor the cursor in it is touched by the one before
     const mark = (step) => {
       const rows = [...res.children].filter((r) => $("[data-xadd]", r)), on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
       rows.forEach((r) => r.classList.toggle("on", r === on));
       on?.scrollIntoView({ block: "nearest" });
     };
-    const put = async (it, strip, text) => {
+    const put = async (it, strip, n, text) => {                // true: it is on the exchange
       if (refuseSuspended(it)) return;
-      const n = typedWhole(add.n.value) || 1;
       let [packs, units, partial] = scanAddQty({ ...it, available_qty: it.available_qty ?? it.stock_qty }, strip);
       if (partial && n > 1) [packs, units, partial] = [1, 0, false];               // two boxes asked for are never two strips
       if (!draft) {
@@ -9187,13 +9199,15 @@ async function viewExchange() {
       if (!await change(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } })) { toast(EX_LEFT, "warn"); return; }
       if (partial) toast(`مفيش علبة كاملة، اتنزل ${unitName(it)}`, "warn");
       if (add.q.value.trim() === text) add.q.value = "";       // never what he has typed or scanned since
-      add.n.value = "1"; res.innerHTML = ""; found = [];
-      drawDraft(); add.q.focus(); await totals();                // «سجّل» waits for the figures too: two questions for them at once, and one is refused
+      if (asked === text) { res.innerHTML = ""; found = []; }    // the names he chose it from, and not those that another box waits with
+      drawDraft(); if (!counting || document.activeElement !== add.n) add.q.focus();
+      await totals();                                            // «سجّل» waits for the figures too: two questions for them at once, and one is refused
+      return true;
     };
     const putSafe = async (it, strip) => {
       if (doing != null) return;
-      doing = asked;
-      try { await inTurn(() => put(it, strip, asked)); } finally { doing = null; }
+      const text = doing = asked;
+      try { await inTurn((n) => put(it, strip, n, text)); } finally { doing = null; }
     };
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
@@ -9216,11 +9230,11 @@ async function viewExchange() {
         e.preventDefault(); if (!e.repeat) EX_SCAN(code, strip); strip = false;
       }
     });
-    const ask = async (q, asStrip, scan = false) => {
+    const ask = async (q, asStrip, n, scan = false) => {
       const r = await findItems(q, 8, "first", false, scan || /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
       if (!add.isConnected || (!scan && add.q.value.trim() !== q)) return;
       const near = !r.gone && items[0]?.guess;                  // nothing among them is what he named: shown, and he chooses
-      if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip, q); return; }
+      if (items.length === 1 && !r.gone && !near) return put(items[0], asStrip, n, scan ? null : q);      // a scan has freed the box already: the same code there is of the next one, still being read
       if (scan && !add.q.value) { add.q.value = q; add.q.focus(); add.q.select(); }      // the code in sight, for he has to look; the next one is typed over it
       if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
       [found, asked] = [items, q];
@@ -9236,10 +9250,10 @@ async function viewExchange() {
       strip = false;
       if (!q || q === doing) return;
       doing = q;
-      await inTurn(() => ask(q, asStrip));
+      await inTurn((n) => ask(q, asStrip, n));
       if (doing === q) doing = null;
     });
-    EX_SCAN = (code, asStrip = false) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, asStrip, true)); };      // the box is free for the next one at once
+    EX_SCAN = (code, asStrip = false) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn((n) => ask(code, asStrip, n, true)); };      // the box is free for the next one at once
     $("#exGo").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       await turn;                                                // the box he has just scanned is part of it
@@ -11446,8 +11460,8 @@ const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return fa
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
 // What stands in a search box when Enter comes, and what of it came last at a scanner's pace: the code alone when something stood before it (letters he had typed, a code that is on
 // no item). Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan (the scanner's own,
-// or a busy screen) left the end of the code by itself, and that can be another item's own code
-const scanOf = (all, last) => (/^\d{8,}$/.test(last) && all !== last && all.endsWith(last) && (/\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all))) ? last : all);
+// or a busy screen) left the end of the code by itself, and that can be another item's own code. The bars of the shop's own label hold twelve characters, letters among them
+const scanOf = (all, last) => (all !== last && all.endsWith(last) && (/^\d{8,}$/.test(last) ? /\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all)) : /^(?=.*\d)[\da-f]{12}$/i.test(last)) ? last : all);
 const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
 
 async function viewPos(afterCheckout = false, doneId = null) {
@@ -11973,13 +11987,13 @@ const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) =
 // The Enter of the next box closed the legal warning unread (24/12/2026), or chose the price of a lot that nobody had looked at (25/12/2026), and that box was on no invoice:
 // it waits, and is added when his hand has closed what stands there. So does one whose code was still coming when any box of the program opened
 const waitsForHand = () => !!$("#regDlg[open], .lotdlg[open]");
-const onceClosed = (then) => { const d = $("dialog[open]:not(.soft, .scan-dialog)"); if (d) d.addEventListener("close", then, { once: true }); else then(); };      // the camera's card stands open for box after box
+const onceClosed = (then) => { const d = $("dialog[open]:not(.soft, .scan-dialog)"); if (d) onClosed(d, then); else then(); };      // the camera's card stands open for box after box
 const posScanStop = globalThis.PharmScan?.installScanDetector({
   active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || waitsForHand()),
   skip: (el) => el?.id === "posQ",
-  onScan: (code, el, at) => {
+  onScan: (code, el, at, end) => {
     POS.scanAt = at;
-    onceClosed(() => POS.scan(code));
+    onceClosed(() => POS.scan(scanOf(code, end)));
   },
 });
 document.addEventListener("keydown", (e) => {
@@ -14367,14 +14381,11 @@ function askFloatReason(details, given) {
     <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
   if (kept) dlg.querySelector("[name=why]").value = kept;
+  let why = "";                                   // read at the press: when its closing is heard, the next question's words may stand in the box
+  dlg.querySelector("form").addEventListener("submit", (e) => { if (e.submitter?.value === "ok") why = dlg.querySelector("[name=why]").value.trim(); });
   leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
-  return new Promise((done) => {
-    onClosed(dlg, () => {
-      const why = (dlg.querySelector("[name=why]").value || "").trim();
-      done(dlg.returnValue === "ok" && why.length >= 3 ? why : "");
-    });
-  });
+  return new Promise((done) => onClosed(dlg, () => done(why.length >= 3 ? why : "")));
 }
 
 // ------------------------------------------------------------------ money accounts (F105): where the money is
