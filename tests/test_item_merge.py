@@ -4,8 +4,9 @@ import unittest
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from fractions import Fraction
 
-from app.catalog import matching, merge_items as mg, service as cat
+from app.catalog import matching, merge_items as mg, repack, service as cat
 from app.catalog.card import card
 from app.catalog.search import search
 from app.core.clock import local_today
@@ -198,6 +199,84 @@ class TestTheWayBack(Two):
         self.assertEqual(e.exception.code, "merged_item")
         cat.update_item(self.db, self.ctx, self.kept, {"status": "inactive"})
         self.assertEqual(cat.update_item(self.db, self.ctx, self.kept, {"status": "active"})["status"], "active")      # any other card sleeps and wakes as before
+
+
+class TestAPackCorrectedAfterIt(Two):
+    """Units are counted in the pack of their day. After the pack of either card is corrected the merge waits, in words, for the pack it was
+    made in: nine strips of a box of two came back as nine of a box of six (25/12/2026)."""
+
+    def boxes(self):
+        return sum(Fraction(sum(self.lots(i).values()), self.db.one("SELECT pack_size p FROM items WHERE id=?", (i,))["p"]) for i in (self.kept, self.gone))
+
+    def pack(self, item, n):
+        repack.correct_pack(self.db, self.ctx, item, n, "العلبة طلعت غير كده")
+
+    def waits(self, press, run, *words):
+        boxes, before = self.boxes(), self.everything()
+        with self.assertRaises(Conflict) as e:
+            press(self.db, self.ctx, run)
+        self.assertEqual((e.exception.code, self.boxes(), self.everything()), ("merge_refused", boxes, before))
+        for w in words:
+            self.assertIn(w, e.exception.message)
+
+    def test_the_way_back_waits_for_the_pack_it_was_made_in(self):
+        before = self.everything()
+        run = self.merge()["merge"]
+        self.pack(self.kept, 6)
+        self.waits(mg.undo, run, "Zanmerge", "من 2 لـ 6", "رجّعها 2 من «صحّح العبوة»")
+        self.pack(self.kept, 2)
+        self.assertEqual((mg.undo(self.db, self.ctx, run), {i: self.lots(i) for i in before[1]}), ({"units": 9, "stayed": 0}, {i: lots for i, (lots, _) in before[1].items()}))
+        self.assertAlmostEqual(self.cost(self.kept), 15, delta=Decimal("0.00001"))                                    # two corrections: the sixth figure
+        self.assertEqual((self.cost(self.gone), inv.verify_balances(self.db, self.ctx.org_id)), (18, []))
+
+    def test_the_other_card_too(self):
+        run = self.merge()["merge"]
+        self.pack(self.gone, 3)
+        self.waits(mg.undo, run, "زانميرج", "من 2 لـ 3")
+
+    def test_boxes_given_back_wait_for_it_too(self):
+        old = self.sell(self.gone, 4)
+        run = self.merge()["merge"]
+        self.pack(self.kept, 6)
+        Sales(self.db).return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 4}, refund_method="cash", reason="رجع علبتين")
+        boxes = self.boxes()
+        self.waits(mg.bring, run, "من 2 لـ 6")
+        self.pack(self.kept, 2)
+        self.assertEqual((mg.bring(self.db, self.ctx, run), self.lots(self.gone), self.boxes()), ({"units": 4}, {}, boxes))
+        self.pack(self.kept, 6)                                                                                       # and corrected again: the same boxes
+        self.assertEqual(self.boxes(), boxes)
+
+
+class TestACardWithNoCost(Two):
+    """What a merge brought is no cost of the card it was taken back from."""
+    open_now = per_box.Case.open_now
+
+    def one_life(self):
+        kept, gone = self.item(new_id()[-6:], name_en="Quolivex 500mg 24 tab", public_price=4000), self.item(new_id()[-6:], name_ar="كوليفكس 500 مجم 24 قرص", public_price=4000)
+        with self.db.transaction():
+            lot = inv.get_or_create_batch(self.db, self.ctx, kept, "B1", FAR.isoformat(), "day")
+            inv.post_movement(self.db, self.ctx, item_id=kept, qty_delta=4, batch_id=lot, movement_type="opening")
+        self.stock(gone, "B1", FAR, 6, "18")
+        for _ in range(2):                                                                                            # and again: the first merge stays in the ledger
+            run = self.merge(kept, gone)["merge"]
+            self.assertEqual(self.cost(kept), 18)
+            mg.undo(self.db, self.ctx, run)
+            self.assertIsNone(self.db.one("SELECT avg_cost FROM item_costs WHERE item_id=?", (kept,)))
+            self.assertEqual((self.cost(gone), sum(self.lots(kept).values()), sum(self.lots(gone).values())), (18, 4, 6))
+        self.stock(kept, "B2", FARTHER, 4, "20")                                                                      # its first cost is its own
+        self.assertEqual(self.cost(kept), 20)
+
+    def test_the_average(self):
+        self.one_life()
+
+    def test_the_cost_of_each_box_kept_and_not_read_yet(self):
+        layers.choose(self.db, self.ctx, True)
+        self.assertEqual(layers.state(self.db, self.ctx.org_id), "kept")
+        self.one_life()
+
+    def test_the_cost_of_each_box(self):
+        self.open_now()
+        self.one_life()
 
 
 class TestEachBoxAtItsOwnCost(Two):

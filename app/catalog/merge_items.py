@@ -235,7 +235,8 @@ def _move(db: Database, ctx: Context, run: str, src: str, dst: str, branch: str,
             held = inv._item_qty(db, ctx.org_id, branch, item)
             inv.post_movement(db, ctx, item_id=item, qty_delta=delta, movement_type=kind, batch_id=lot or None, unit_cost=own, ref_type=REF, ref_id=run,
                               ref_line_id=basis, branch_id=branch, note="دمج صنفين")
-            if average is not None and kept != layers.ON:
+            # with each box at its own cost the ledger did it; but where nothing with a cost is left it leaves the average, and the card had none
+            if average is not None and (kept != layers.ON or (delta < 0 and layers.mean(db, ctx.org_id, branch, item) is None)):
                 inv._update_avg_cost(db, ctx.org_id, branch, item, held, delta, average)
 
 
@@ -257,6 +258,7 @@ def merge(db: Database, ctx: Context, kept_id, gone_id, units) -> dict:
     with db.transaction():
         seen = look(db, ctx, kept_id, gone_id)
         kept, gone = _item(db, ctx, kept_id), _item(db, ctx, gone_id)
+        moved["pack"] = kept["pack_size"]                       # the same on both (`_why_not`): what a unit below is a part of
         if seen["why_not"]:
             raise Conflict("مايتدمجوش: " + "، و".join(seen["why_not"]), code="merge_refused")
         if units != seen["units"]:
@@ -298,6 +300,16 @@ def _live(db: Database, ctx: Context, run):
     return m
 
 
+def _another_pack(kept, gone, moved: dict) -> str | None:
+    """Units moved in the pack both cards had. Once the pack of one of them is corrected, a unit that came is no unit that stands there now: nine
+    strips of a box of two came back as nine of a box of six, and three boxes too many stood on the shelves (COST's word, 25/12/2026)."""
+    for it in (kept, gone):
+        if it["pack_size"] != moved["pack"]:
+            return (f"عبوة «{it['name_ar'] or it['name_en']}» اتصححت بعد الدمج من {moved['pack']} لـ {it['pack_size']}. رجّعها {moved['pack']} من «صحّح العبوة»،"
+                    " واعمل اللي عاوزه هنا، وبعدين صحّحها تاني")
+    return None
+
+
 def undo(db: Database, ctx: Context, run) -> dict:
     """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed. The switch does not
     hold it back: a merge that was done can always be undone."""
@@ -308,9 +320,13 @@ def undo(db: Database, ctx: Context, run) -> dict:
         if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (ctx.org_id,)):
             raise Conflict("فيه جرد مفتوح: اقفله الأول", code="merge_refused")
         moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (run,))["moved"])
+        if why := _another_pack(_item(db, ctx, kept), _item(db, ctx, gone), moved):
+            raise Conflict("مايرجعش دلوقتي: " + why, code="merge_refused")
         came = {(x[0], x[2]) for x in moved["lots"]}
         if why := _not_finished(db, ctx.org_id, _item(db, ctx, kept), [r for r in _lots(db, ctx.org_id, kept) if (r["branch_id"], r["batch_key"]) in came]):
             raise Conflict("مايرجعش دلوقتي: " + "، و".join(why), code="merge_refused")
+        # said first: what this merge brought is then none of the costs that the card's own units came in at (`inventory._came_at`)
+        db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (ctx.user_id, run))
         for branch, src, dst, qty, cost in moved["lots"]:
             n = min(qty, max(inv.batch_qty(db, ctx.org_id, branch, kept, dst or None), 0))
             if n:
@@ -321,7 +337,6 @@ def undo(db: Database, ctx: Context, run) -> dict:
         for i in moved["names"]:
             db.execute("DELETE FROM item_aliases WHERE org_id=? AND item_id=? AND id=?", (ctx.org_id, kept, i))
         db.execute("UPDATE items SET status='active' WHERE id=? AND org_id=?", (gone, ctx.org_id))
-        db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (ctx.user_id, run))
         audit.record(db, ctx, "item.merge_undo", "item", gone, before={"merge": run, "into": kept}, after={"units": back, "stayed": units - back})
     matching.invalidate(ctx.org_id)
     return {"units": back, "stayed": units - back}
@@ -338,6 +353,8 @@ def bring(db: Database, ctx: Context, run) -> dict:
         if why := _not_finished(db, ctx.org_id, gone, lots):
             raise Conflict("مايتنقلش دلوقتي: " + "، و".join(why), code="merge_refused")
         moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (m["id"],))["moved"])
+        if why := _another_pack(kept, gone, moved):
+            raise Conflict("مايتنقلش دلوقتي: " + why, code="merge_refused")
         moved["lots"] += _bring(db, ctx, m["id"], kept, gone, lots)
         db.execute("UPDATE item_merges SET moved=? WHERE id=?", (json.dumps(moved), m["id"]))
         units = sum(r["qty"] for r in lots)
