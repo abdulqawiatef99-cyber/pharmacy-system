@@ -131,23 +131,6 @@ def _not_finished(db: Database, org_id: str, it, lots: list) -> list[str]:
     return out
 
 
-def _counting(db: Database, org_id: str) -> list[str]:
-    return ["فيه جرد مفتوح: اقفله الأول"] if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (org_id,)) else []
-
-
-def _stays(db: Database, org_id: str, kept, gone, lots: list) -> list[str]:
-    """What keeps the units of the card that goes where they are, asked whenever they are to move: by the merge, and when the boxes of an old sale are
-    brought after it. Units with no number and no date stand on the other card at that card's own price (`_lot_on_kept`): with another price they stay."""
-    out, name = _counting(db, org_id), gone["name_ar"] or gone["name_en"]
-    if any(r["qty"] < 0 for r in lots):
-        out.append(f"رصيد «{name}» بالسالب: اعمله جرد الأول")
-    if any(r["owner"] != "pharmacy" for r in lots):
-        out.append(f"«{name}» له رصيد في مخزن المستشفى")
-    prices = dict.fromkeys(_loose_price(gone) if r["public_price"] is None else r["public_price"] for r in lots if not r["batch_no"] and not r["expiry_date"])
-    return out + _not_finished(db, org_id, gone, lots) + [
-        f"رصيده من غير تشغيلة بسعر {_egp(price)} والتاني بسعر {_egp(_loose_price(kept))}: وحّد السعر الأول" for price in prices if price != _loose_price(kept)]
-
-
 def _why_not(db: Database, ctx: Context, kept, gone) -> list[str]:
     """What stops it, in his words. Empty when the two cards can be one."""
     org, why, name = ctx.org_id, [], lambda it: it["name_ar"] or it["name_en"]
@@ -173,7 +156,18 @@ def _why_not(db: Database, ctx: Context, kept, gone) -> list[str]:
                    " WHERE l.org_id=? AND l.item_id=? AND p.status='draft' LIMIT 1", (org, gone["id"]))
     if draft:
         why.append(f"«{name(gone)}» على فاتورة شراء لسه مفتوحة{' رقم ' + draft['invoice_no'] if draft['invoice_no'] else ''}: اعتمدها أو الغيها الأول")
-    return why + _stays(db, org, kept, gone, _lots(db, org, gone["id"]))
+    if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (org,)):
+        why.append("فيه جرد مفتوح: اقفله الأول")
+    lots = _lots(db, org, gone["id"])
+    if any(r["qty"] < 0 for r in lots):
+        why.append(f"رصيد «{name(gone)}» بالسالب: اعمله جرد الأول")
+    if any(r["owner"] != "pharmacy" for r in lots):
+        why.append(f"«{name(gone)}» له رصيد في مخزن المستشفى")
+    why += _not_finished(db, org, gone, lots)
+    for price in dict.fromkeys(_loose_price(gone) if r["public_price"] is None else r["public_price"] for r in lots if not r["batch_no"] and not r["expiry_date"]):
+        if price != _loose_price(kept):                              # units with no number and no date stand on the other card at its own price (`_lot_on_kept`)
+            why.append(f"رصيده من غير تشغيلة بسعر {_egp(price)} والتاني بسعر {_egp(_loose_price(kept))}: وحّد السعر الأول")
+    return why
 
 
 def _mind(kept, gone, bought: dict) -> list[str]:
@@ -341,8 +335,8 @@ def undo(db: Database, ctx: Context, run) -> dict:
     with db.transaction():
         m = _live(db, ctx, run)
         kept, gone, moved, back, units = m["kept_id"], m["gone_id"], json.loads(m["moved"]), 0, 0
-        if why := _counting(db, ctx.org_id):
-            raise Conflict(why[0], code="merge_refused")
+        if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (ctx.org_id,)):
+            raise Conflict("فيه جرد مفتوح: اقفله الأول", code="merge_refused")
         if why := _another_pack(_item(db, ctx, kept), _item(db, ctx, gone), moved):
             raise Conflict("مايرجعش دلوقتي: " + why, code="merge_refused")
         came = {(x[0], x[2]) for x in moved["lots"]}
@@ -375,10 +369,7 @@ def bring(db: Database, ctx: Context, run) -> dict:
         lots = [r for r in _lots(db, ctx.org_id, gone["id"]) if r["qty"] > 0]
         if not lots:
             raise Conflict("مفيش رصيد على البطاقة القديمة", code="merge_changed")
-        why = _stays(db, ctx.org_id, kept, gone, lots)
-        if kept["status"] != "active":
-            why.append(f"«{kept['name_ar'] or kept['name_en']}» موقوف")
-        if why:
+        if why := _not_finished(db, ctx.org_id, gone, lots):
             raise Conflict("مايتنقلش دلوقتي: " + "، و".join(why), code="merge_refused")
         if why := _another_pack(kept, gone, moved):
             raise Conflict("مايتنقلش دلوقتي: " + why, code="merge_refused")
