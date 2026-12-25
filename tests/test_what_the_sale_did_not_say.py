@@ -1,6 +1,7 @@
 """What the sale screen knew and did not say (the testers' second day at the counter, 24/12/2026): more kinds of a name than the eight it shows, boxes of the
 item on the shelf at another price than the line's, that the invoice he closes is open on his other device; and on a phone the strength itself, when a
 note stood beside the name («2.5 MG» was read «…5 MG»). Every name is invented."""
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -66,6 +67,8 @@ class TestTheServerSaysIt(Shelf):
         s.update_line(self.ctx, sid, line()["id"], price=5200, price_note="السعر الجديد على العلبة")      # changed by hand for this line: the shelf still has two prices
         self.assertEqual(line()["other_prices"], [{"price": 5200, "qty": 14}])
         s.update_line(self.ctx, sid, line()["id"], price=None)
+        blind = replace(self.ctx, permissions=self.ctx.permissions - {"inventory.read"})      # who may not read the stock is told the price, and not how much stands there
+        self.assertEqual([x["other_prices"] for x in s.get(blind, sid)["lines"]], [[{"price": 5200}]])
         s.update_line(self.ctx, sid, line()["id"], qty_base=4)                      # three of the old and one of the new: both prices are on the line
         self.assertNotIn("other_prices", line())
         packed = self.item("Lodexan 20mg 3x10 tab", price=9000, days=200, qty=6, pack_size=3, base_unit_name="شريط")      # and of a box of strips, what a strip of the other costs too
