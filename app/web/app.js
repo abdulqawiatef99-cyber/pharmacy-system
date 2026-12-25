@@ -11900,7 +11900,6 @@ function drawPos(tabs) {
   };
   q.addEventListener("input", () => {
     if (!q.isConnected) return;                                         // he left in the middle of a code: its first keys are taken out of a box that has gone (scan.js)
-    typedOver(false);
     clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++; few = FEW;                                               // any suggestion still on its way is for other text
     const v = q.value.trim();
@@ -11913,8 +11912,7 @@ function drawPos(tabs) {
   // each one used to add a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026). over: he has written over them since
   let lastEnter = -Infinity;
   const asked = new Set();
-  const typedOver = (all) => asked.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
-  q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
+  q.addEventListener("beforeinput", () => asked.forEach((p) => { if (!q.value.startsWith(p.words) || q.selectionEnd - q.selectionStart === q.value.length) p.over = true; }));
   q.addEventListener("keydown", (e) => {
     if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; POS.keys = { burst, burstAt }; }
     if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
@@ -12420,7 +12418,7 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  const next = !sid && movingOn(), on = sid || (next ? null : SALE.id), words = scanned || (sid && !item.press) ? null : wordsUsed(item.press);
+  const next = !sid && movingOn(), on = sid || (next ? null : SALE.id), words = sid && !item.press ? null : wordsUsed(item.press);
   if (next) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); words?.back(); });
   let work = addPosLine({ ...item, box, sid: on }, packs, units, scanned, note);
   if (words) work = work.then(words.gone, (er) => { if (!words.back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });

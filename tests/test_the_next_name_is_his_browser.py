@@ -50,7 +50,7 @@ NAMES = HEAD + SAID + r"""
   await one('a quick button', async () => { const h = hold('line'); await p.click('#posQuick [data-q]'); await h.came; return h; }, 3);
   // Enter before the list has come: the only one he named goes on the invoice by itself. Two answers are on their way, one behind the other
   const early = (h) => async () => { await type('Probemol'); const i = hold('items'); await enter(); await i.came; return { go() { h.l = hold('line'); i.go(); h.l.came.then(() => h.l.go()); } }; };
-  await one('Enter before the list, 3', early({}), 3); await one('Enter before the list, typed over it, 4', early({}), 4, true);
+  await one('Enter before the list, 3', early({}), 3); await one('Enter before the list, typed over it, 4', early({}), 4, true); await one('Enter before the list, all of it', early({}), 7);
   { // the words of that Enter, and a name that begins with them, typed over them
     const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await all(); await type('Kol'); await type('b'); const l = hold('line'); i.go(); await l.came; await type('x'); l.go(); await answered(); await listed(); out.over = { sale, box: await box() }; }
   { // the same in one piece: a paste, a word that a phone's keyboard offers
@@ -152,7 +152,7 @@ class TestTheNextNameIsHis(APICase):
         over, piece, corrected, both, rest, ahead, twice, each, customer, button, closed, _ = (
             out.pop(k) for k in ("over", "piece", "corrected", "both", "rest", "ahead", "twice", "each", "customer", "button", "closed", "stop"))
         first = {"typed": "KOLBARIN", "a box and a strip": "STRIPANOL", "an alternative": "KOLBARIN", "a quick button": "QUICKANOL"}
-        self.assertEqual(len(out), 12)
+        self.assertEqual(len(out), 13)
         for name, got in out.items():
             with self.subTest(name):
                 want = sorted([next((v for k, v in first.items() if name.startswith(k)), "PROBEMOL"), "KOLZETA"])
