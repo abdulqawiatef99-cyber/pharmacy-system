@@ -174,6 +174,7 @@ window.I18N_EN = {
 "التقويم": "Calendar",
 "سعر الصيدلي": "Purchase price",
 "الصلاحية من الباركود": "Expiry from barcode",
+"اتقبل:": "Accepted:",
 "الباركود مش مسجل على أي صنف. سجّله من كارت الصنف.": "This barcode is unregistered. Register it from the item card.",
 "لم يُضف: 0. 0": "Not added: 0. 0",
 "لم تُضف هذه العلبة: السطر الذي قبلها لم يدخل الفاتورة بعد. صحّحه وأضفه، أو اضغط على خانة الصنف لتتركه": "This box was not added: the line before it is not on the invoice yet. Correct it and add it, or press the item's box to leave it",
