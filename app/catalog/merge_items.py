@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
+from fractions import Fraction
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import matching
-from .normalize import FORM_GROUP, normalize_text, parse_name, strength_norm
+from .normalize import FORM_GROUP, ingredient_key, normalize_text, parse_name, strength_norm
 
 KEY = "item_merge"
 REF = "item_merge"                       # the ref_type of the movements (layers.MERGE)
@@ -90,9 +91,10 @@ def _item(db: Database, ctx: Context, item_id):
 
 
 def _says(it) -> dict[str, set]:
-    """What a card says it is: every strength, size, kind, shape and maker written on it."""
+    """What a card says it is: its active ingredient, and every strength, size, kind, shape and maker written on it."""
     read = [parse_name(n) for n in (it["name_en"], it["name_ar"]) if n]
-    return {"التركيز مختلف": {strength_norm(it["strength"]), *(p.strength for p in read)} - {None},
+    return {"المادة الفعالة مختلفة": {ingredient_key(it["active_ingredient"])} - {None},
+            "التركيز مختلف": {strength_norm(it["strength"]), *(p.strength for p in read)} - {None},
             "الحجم مختلف": {p.content for p in read} - {None},                   # the tube of 15 grams and the one of 30 are counted alike, one box each
             "نوعه مختلف": {" ".join(sorted(p.modifiers)) or "العادي" for p in read},           # «SR», «فورت», «بلس»: another medicine of the brand
             "الرقم في الاسم مختلف": {n for p in read for n in matching._numbers(p)},            # B6 and B12
@@ -322,14 +324,35 @@ def _another_pack(kept, gone, moved: dict) -> str | None:
     return None
 
 
-def _came_since(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str) -> int:
-    """The units that came to a lot of the card that stayed after this merge, from anywhere else: bought, found in a count, brought by another merge. What was
-    cancelled of them is not there; and a box that a customer gives back had been there."""
-    rows = db.all("SELECT sum(qty_delta) n FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=? AND coalesce(ref_type,'')<>'pack_fix'"
-                  " AND NOT (coalesce(ref_type,'')=? AND ref_id=?) AND rowid>(SELECT min(rowid) FROM stock_movements WHERE org_id=? AND ref_type=? AND ref_id=? AND item_id=?)"
-                  " AND (movement_type IN ('purchase','purchase_reversal','opening','adjustment','transfer_in','transfer_out') OR ref_type='estock_sale_return')"
-                  " GROUP BY replace(replace(movement_type,'_reversal',''),'_out','_in')", (org_id, branch, kept, lot, REF, run, org_id, REF, run, kept))
-    return sum(max(r["n"], 0) for r in rows)
+def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str) -> int:
+    """How many units of this merge stand on a lot of the card that stayed, told by its movements one after the other: the units of a lot leave it in the
+    order they came; a box that a customer gives back is the last that was sold; and what is cancelled, or found in a count and lost again, takes back its
+    own like. A pack corrected counts every unit anew."""
+    line, out = [], []                                      # [of this merge, what brought it, units]: what stands, the oldest first; what was sold, the last one last
+    for m in db.all("SELECT qty_delta n, movement_type kind, ref_type, ref_id FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=?"
+                    " ORDER BY rowid", (org_id, branch, kept, lot)):
+        n, kind, stood = m["n"], m["kind"].replace("_reversal", "").replace("_out", "_in"), sum(x[2] for x in line)
+        if m["ref_type"] == "pack_fix":
+            for x in (*line, *out) if stood else ():
+                x[2] *= Fraction(stood + n, stood)
+        elif n > 0 and kind == "sale_return" and m["ref_type"] != "estock_sale_return":
+            while n and out:
+                x = out[-1]
+                k = min(n, x[2])
+                line.insert(0, [x[0], x[1], k])
+                x[2], n = x[2] - k, n - k
+                if not x[2]:
+                    out.pop()
+        elif n > 0:
+            line.append([m["ref_type"] == REF and m["ref_id"] == run, kind, n])
+        else:
+            for x in (*[x for x in reversed(line) if x[1] == kind and not x[0]], *line):
+                k = min(-n, x[2])
+                if k and m["kind"] == "sale":
+                    out.append([x[0], x[1], k])
+                x[2], n = x[2] - k, n + k
+            line = [x for x in line if x[2]]
+    return int(sum(x[2] for x in line if x[0]))
 
 
 def undo(db: Database, ctx: Context, run) -> dict:
@@ -350,8 +373,13 @@ def undo(db: Database, ctx: Context, run) -> dict:
             raise Conflict("مايرجعش دلوقتي: " + "، و".join(why), code="merge_refused")
         # said first: what this merge brought is then none of the costs that the card's own units came in at (`inventory._came_at`)
         db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND org_id=?", (ctx.user_id, run, ctx.org_id))
-        for branch, src, dst, qty, cost in moved["lots"]:
-            n = max(min(qty, inv.batch_qty(db, ctx.org_id, branch, kept, dst or None) - _came_since(db, ctx.org_id, run, branch, kept, dst)), 0)
+        left, back_to = {}, []
+        for branch, src, dst, qty, cost in reversed(moved["lots"]):                   # of two arrivals on one lot the first left it first
+            if (branch, dst) not in left:
+                left[branch, dst] = min(_left(db, ctx.org_id, run, branch, kept, dst), max(inv.batch_qty(db, ctx.org_id, branch, kept, dst or None), 0))
+            back_to.append((branch, src, dst, qty, min(qty, left[branch, dst]), cost))
+            left[branch, dst] -= back_to[-1][4]
+        for branch, src, dst, qty, n, cost in reversed(back_to):
             if n:
                 _move(db, ctx, run, kept, gone, branch, dst, src, n, cost)
             back, units = back + n, units + qty
