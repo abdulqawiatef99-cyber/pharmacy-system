@@ -120,6 +120,7 @@ const { chromium } = require('playwright');
   const answered4 = p.waitForResponse((r) => r.url().includes('/entries'));
   await p.locator('#cntQty').press('Enter');
   out.stay_refused_status = (await answered4).status();
+  await p.locator('dialog[open] button[value=replace]').click();        // it was counted a moment ago: that is asked first
   await p.waitForSelector('#cntItem:empty', { state: 'attached' });
   out.stay_refused_dialogs = dialogs.length;
   out.stay_refused_dialog_first = dialogs[0] ? `${dialogs[0].type}: ${dialogs[0].message}` : '';

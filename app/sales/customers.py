@@ -296,11 +296,14 @@ def profile(db: Database, ctx: Context, cid: str, today: date | None = None) -> 
     out["sales_not_shown"] = db.one("SELECT count(*) n FROM sales s WHERE s.org_id=? AND s.customer_id=? AND s.status<>'draft' AND s.created_by<>?",
                                     (ctx.org_id, cid, ctx.user_id))["n"] if mine else 0
     today = today or local_today()
-    refills = []
+    from .service import Sales
+    sales, refills = Sales(db, today), []
     for r in db.all("SELECT r.*, i.name_en, i.name_ar, i.pack_size, i.base_unit_name,"
                     " coalesce((SELECT sum(qty) FROM stock_balances b WHERE b.item_id=i.id AND b.org_id=r.org_id),0) stock"
                     " FROM customer_refills r JOIN items i ON i.id=r.item_id WHERE r.customer_id=? ORDER BY i.name_en", (cid,)):
         d = dict(r)
+        if ctx.branch_id:                              # what «جهّز الطلب» can really add for him, as usual_items below
+            d["stock"] = sales._held(ctx, ctx.branch_id, d["item_id"])[0]
         due = _due(d["last_at"] or d["created_at"], d["every_days"])
         d["due"], d["days_left"], d["in_stock"] = due.isoformat(), (due - today).days, d["stock"] >= d["qty_base"]
         refills.append(d)

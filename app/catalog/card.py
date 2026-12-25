@@ -100,11 +100,12 @@ def require_category_for_new(db: Database, ctx: Context, cat_id: str) -> dict:
 MOVE_MAX = 500          # items moved by one call
 
 
-def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None, *, run: str | None = None, undo: bool = False) -> int:
+def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | None, *, run: str | None = None, undo: bool = False, hand: bool = False) -> int:
     """Put items in a section. Moving an item into or out of a no-return section changes
     what can be returned, so that needs the owner's permission.
     `run`: the sitting this belongs to (suggest_sections.py): the audit row then says where each item was, so that it can go back.
-    `undo`: back to where they were, though that section was closed before or since. A hidden item is nobody's but the owner's."""
+    `undo`: back to where they were, though that section was closed before or since. `hand`: a person chose this section himself.
+    A hidden item is nobody's but the owner's."""
     ctx.require("items.write")
     if not isinstance(item_ids, list) or not item_ids or len(item_ids) > MOVE_MAX:
         raise ValidationFailed("اختر الأصناف (حتى 500 مرة واحدة)")
@@ -124,7 +125,7 @@ def set_category(db: Database, ctx: Context, item_ids: list[str], cat_id: str | 
     with db.transaction():
         db.execute(f"UPDATE items SET category_id=? WHERE org_id=? AND id IN ({marks})", (cat_id, ctx.org_id, *item_ids))
         audit.record(db, ctx, "item.category", "category", cat_id, after={"items": len(rows)} if run is None else {
-            "items": len(rows), "run": run, "moves": [[r["id"], r["was"]] for r in rows], **({"undo": True} if undo else {})})
+            "items": len(rows), "run": run, "moves": [[r["id"], r["was"]] for r in rows], **({"undo": True} if undo else {"hand": True} if hand else {})})
     return len(rows)
 
 
