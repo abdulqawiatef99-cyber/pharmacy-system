@@ -81,6 +81,41 @@ class TestOnePress(Items, APICase):
         self.assertEqual([names[l["item_id"]] for l in self.service.get(self.ctx, self.invoice)["lines"]], [item for _, item in FILE])
 
 
+HELD = SCRIPT.split("  if (shot) await")[0] + r"""
+  const all = () => p.locator('[data-purchase-line]').evaluateAll((rs) => rs.map((tr) => tr.querySelector('[data-line-item]')?.innerText ?? null)), saves = () => sent.length;
+  // Enter held down in the first list, then on its button: the keyboard repeats it
+  for (const start of ['[data-pick]', '[data-link]']) {
+    await row(0).locator(start).focus();
+    for (let i = 0; i < 40; i++) { await p.keyboard.down('Enter'); await p.waitForTimeout(33); }
+    await p.keyboard.up('Enter'); out['held ' + start] = saves(); await p.waitForTimeout(1100);
+    await p.goto('about:blank'); await p.goto(base + '/#/purchases/' + invoice); await p.waitForSelector('[data-link]');
+  }
+  // tapped again and again, faster than anybody reads the question
+  await row(0).locator('[data-pick]').focus();
+  for (let i = 0; i < 12; i++) { await p.keyboard.press('Enter'); await p.waitForTimeout(350); }
+  out.tapped = [saves(), await row(0).locator('[data-link]').innerText()];
+  // read, and then pressed: linked, and the next line is not
+  await p.waitForTimeout(1100); await p.keyboard.press('Enter'); await linked(0); await p.waitForTimeout(300);
+  out.answered = [saves(), (await all()).map((x) => x !== null)];
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+@needs_browser
+class TestAFarOneIsAnsweredAfterAPause(Items, APICase):
+    def test_enter_held_or_tapped_links_no_far_item(self):
+        """Four lines that carry another medicine's barcode: the guess is far under 80% like the paper's name in each. The key that asked the
+        question answered it too, and the cursor was already on the next one: Enter held for a second linked all four (REVIEW, 25/12/2026)."""
+        catalog.create_item(self.db, self.ctx, {"name_en": "Qorbex 5 mg 30 tab", "public_price": 5000}, barcodes=["6221025012345"])
+        lines = self.file(NAMES[:3], [(raw, "") for raw, _ in FILE], barcode="6221025012345")
+        self.assertTrue(all(l["candidates"][0]["score"] < 0.8 for l in lines))
+        out = run_node(self, HELD, "owner", OWNER_PW, self.invoice)
+        self.assertEqual((out["held [data-pick]"], out["held [data-link]"]), (0, 0))
+        self.assertEqual(out["tapped"], [0, "متأكد؟ اضغط مرة أخرى"])
+        self.assertEqual(out["answered"], [1, [True, False, False, False]])
+
+
 class TestWhatTheListHolds(Items, DBTestCase):
     def test_the_item_found_by_its_barcode_is_in_the_list(self):
         """Its name is another one, so it is asked for, and the list was made of near names only: nobody could say yes to it."""
