@@ -4,8 +4,8 @@ strength with its unit left out («كونكور 5 بلاس»). A second card is 
 import unittest
 
 from app.catalog import matching, service as cat
-from app.catalog.normalize import normalize_text, parse_name
-from app.catalog.search import READING_KEY, backfill_search_keys, search
+from app.catalog.normalize import dedupe_key, normalize_text, parse_name
+from app.catalog.search import _READ_OTHERWISE, READING_KEY, backfill_search_keys, search
 from app.procurement import supplier_lists as sl
 from tests.test_api import APICase
 from tests.test_supplier_lists import TODAY, xlsx
@@ -64,6 +64,11 @@ class TestWhatStandsBesideTheCount(Names):
                                             ("زانوبرال 40 مجم  14قراص", "زانوبرال 40 مجم 14 قرص - 126ج"), ("زانجاموكس 1 ج 14 قرص", "زانجاموكس 1 جم 14 قرص - 178ج", "زانجاموكس 1000 مجم 14 قرص"))):
             self.own(self.card(card), *lines)
         self.assertEqual([parse_name(n).strength for n in ("زانسولين 100 وحدة فيال", "زانسيرنجة 3 سم -2ج")], ["100iu", None])          # a strength, and a price of two pounds
+        slow, plain = self.card("Zanrelin SR 75 mg 20 tab"), self.card("Zanplax 5 mg 20 tab")
+        self.own(slow, "ZANRELIN S.R.75MG 20TAB", "ZANRELIN S.R. 75 MG 20 TAB"), self.own(plain, "ZANPLAX 5MG F.C.20TAB", "ZANPLAX 5 MG 20 F.C. TAB")
+        self.assertNotEqual(self.match("ZANRELIN 75MG 20TAB").status, "auto")
+        for name, key in (("Zanrelin S.R.75mg 20 tab", "sr zanrelin|75mg|tab||20|1"), ("Zanplax 5 mg f.c.20 tab", "zanplax|5mg|tab||20|1")):
+            self.assertEqual((dedupe_key(name, None, None, 1), bool(_READ_OTHERWISE.search(name))), (key, True))                          # and a card kept before is read again
 
 
 class TestAStrengthWithNoUnit(Names):

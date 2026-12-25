@@ -253,9 +253,9 @@ def parse_name(raw: str) -> ParsedName:
         work = _P_SLASH.sub(" ", work)
     # "S.R." / "X.R." are normalized to "s r": rejoin so the release modifier is kept
     if " r" in work:
-        work = _P_SR.sub(r"\1r", work)
+        work = _P_SR.sub(r"\1r ", work)         # and «S.R.75MG» is 75: a letter and a number that touch are one code («B12»)
     if "f c" in work:
-        work = _P_FC.sub("fc", work)     # F.C. = film coated (noise)
+        work = _P_FC.sub("fc ", work)     # F.C. = film coated (noise)
     paid = _P_PRICE.search(work) if " ج " in work or " le " in work or " l e " in work or " egp " in work or " جنيه " in work else None
     if paid:
         work = f"{work[:paid.start()]} {work[paid.end():]}"
