@@ -4037,7 +4037,29 @@ function bindQuickAdd() {
     [e.target, pair && $(pair, picker)].forEach((x) => x?.removeAttribute("aria-invalid"));
     if (!picker.querySelector("[aria-invalid=true]")) $("#qaErr", picker).textContent = "";
   });
-  const add = async () => {
+  // A quick hand has the next name while this line is still on its way: it is typed in a box that stands in the place of this one, and goes on
+  // to the next line's when it comes. Its letters went into the discount of the line that was leaving, and were wiped with it (25/12/2026).
+  const typeAhead = () => {
+    const from = document.activeElement, box = q.cloneNode();
+    let enter = false;
+    box.id = "qaAhead"; box.value = ""; box.setAttribute("aria-label", q.labels[0].firstChild.textContent.trim());
+    box.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); enter = box.readOnly = !!box.value.trim(); } });
+    q.hidden = true; q.after(box); box.focus();
+    return {
+      back() {                                                   // the line was not taken: it stands in its boxes, and the cursor where it was if nothing is wrong in one of them
+        const here = document.activeElement === box;
+        box.remove(); q.hidden = false;
+        if (here) from?.focus();
+      },
+      on(next) {
+        if (!box.value) return;
+        next.value = box.value;
+        next.dispatchEvent(new Event("input", { bubbles: true }));
+        if (enter) next.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      },
+    };
+  };
+  const add = async (ahead = true) => {
     if (!item) { need([[[q], "الصنف"]]); return; }
     const bad = entryFields().find(field => field.validity.badInput);
     if (bad) {
@@ -4066,16 +4088,18 @@ function bindQuickAdd() {
     const keepDisc = $("#qaDisc").value;
     const button = $("#qaAdd", picker);
     await withBusy(button, async () => {
+      const typed = ahead ? typeAhead() : null;
       await waitForPurchaseSave(picker.dataset.invoice);
       if (!current() || !picker.isConnected) return;
       if (await save(`/api/purchases/${CUR.invoice.id}/lines`, { line, picked: true }, "POST", false)) {
         $("#qaDisc").value = keepDisc;  // same supplier discount usually repeats
         $("#qaQ").focus();
+        typed?.on($("#qaQ"));
         CAM?.next();                    // he is scanning a delivery: the camera is ready for the next box
-      }
+      } else typed?.back();
     });
   };
-  $("#qaAdd").addEventListener("click", add);
+  $("#qaAdd").addEventListener("click", () => add(!PHONE.matches));       // a thumb's press opens no keyboard before the line is in
   // «ضريبة الصنف» (owner 09/12/2026; named for the item's rate, not a fixed 14%, 10/12): the line's VAT at the item's own rate, in whole piasters, never a float.
   // A per-box tax typed on a line of two boxes is what cost one distributor invoice 31.33: the button fills the line.
   $("#qaVat", picker)?.addEventListener("click", () => {
