@@ -32,8 +32,10 @@ const { chromium } = require('playwright');
   const quiet = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; }), said = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t && !t.hidden ? t.innerText.trim() : ''; });
   // the program just started: nothing is open, on the server or in this window
   const start = async (hash) => { await p.goto(base + '/#/home'); await wait(200); for (const d of (await call('/api/sales/drafts')).drafts) await call(`/api/sales/${d.id}/discard`, 'POST'); await p.evaluate(() => { sessionStorage.clear(); for (const k of Object.keys(localStorage)) if (k.startsWith('posLast')) localStorage.removeItem(k); }); await p.goto('about:blank'); await p.goto(base + '/' + hash); };
-  // the answer of this write waits in the page until GO()
-  const hold = (what) => p.evaluate((what) => { window.GO = null; if (!window.HELD) { const ask = window.fetch; window.fetch = async (...a) => { const r = await ask(...a); if (HELD && a[1]?.method === 'POST' && String(a[0]).endsWith(HELD) && !/"preview":true/.test(a[1].body)) { window.HELD = ''; await new Promise((ok) => { window.GO = ok; }); } return r; }; } window.HELD = what; }, what);
+  // the answer of this one waits in the page until GO(): a write by the end of its address, or 'search', 'figures', 'off' (a line taken off)
+  const hold = (what) => p.evaluate((what) => { window.GO = null; if (window.HELD == null) { const ask = window.fetch; window.fetch = async (...a) => { const r = await ask(...a), url = String(a[0]), way = a[1]?.method || 'GET', figures = /"preview":true/.test(a[1]?.body);
+    const it = way === 'DELETE' ? HELD === 'off' : figures ? HELD === 'figures' : way === 'POST' ? HELD && url.endsWith(HELD) : HELD === 'search' && /\/api\/items\?/.test(url);
+    if (it) { window.HELD = ''; await new Promise((ok) => { window.GO = ok; }); } return r; }; } window.HELD = what; }, what);
   const held = () => p.waitForFunction(() => !!window.GO, null, { timeout: 4000 }).catch(() => {}), go = async () => { await p.evaluate(() => window.GO?.()); await wait(300); };
   const find = async (no) => { await p.waitForSelector('#exF'); await p.fill('#exF [name=q]', String(no)); await p.focus('#exF [name=q]'); await p.keyboard.press('Enter'); await p.waitForFunction((no) => document.querySelector('#exSale h2')?.innerText.includes('فاتورة ' + no), no, { timeout: 6000 }); await wait(150); out.said = await said(); await quiet(); };
   const box = async (there = true) => { await p.focus('#exAdd [name=q]'); await scan(NEW); if (there) { await p.waitForSelector('#exNew [data-xdel]', { timeout: 5000 }).catch(() => {}); await wait(150); } };
@@ -55,6 +57,11 @@ const { chromium } = require('playwright');
   await hold('/lines'); await box(false); await held(); const all = out.said; await find(2); all.push(out.said); await go(); await closed(0); out.late = [await p.$$eval('#exNew tbody tr', (x) => x.length), await said(), await open()];
   await hold('/api/sales'); await box(false); await quiet(); await held(); await find(1); all.push(out.said); await go(); await closed(0); out.opening = [await p.$$eval('#exNew tbody tr', (x) => x.length), await said(), await open()];
   await box(); out.usable = await open(); const words = all;
+  // the same when the answer that is late is the search of his box, with another box behind it; the ✕ of a line; and the figures «سجّل» asks for
+  const row = () => p.$$eval('#exNew tbody tr', (x) => x.length); out.others = [];
+  await hold('search'); await box(false); await held(); await box(false); await find(2); await go(); await closed(0); out.others.push([await row(), await open()]);
+  await box(); await hold('off'); await p.click('#exNew [data-xdel]'); await held(); await find(3); await go(); await closed(0); out.others.push([await row(), await open()]); await box(); out.others.push([await row(), await open()]);
+  await p.fill('#exSale [data-xr]', '1'); await wait(250); await p.fill('#exWhy', 'غيّر الصنف'); await hold('figures'); await p.click('#exGo'); await held(); await find(2); await quiet(); await go(); await closed(0); out.others.push([await row(), await open(), await said()]);
   // he is on the sale screen when the answer of his box comes: no word of the program's own on it
   await start('#/pos'); await p.waitForSelector('#posQ'); await wait(300); await p.keyboard.press('F7'); await find(1); await hold('/lines'); await box(false); await held(); await sale(); await go(); out.sale = await next();
 
@@ -92,6 +99,7 @@ class AnExchangeHeLeft(APICase):
         self.assertEqual(out["anew"], [["ALPHAZETA"]])                                       # loaded again, and begun again: the new one alone
         self.assertEqual((out["second"], out["third"]), ([["ALPHAZETA"]], []))
         self.assertEqual((out["late"], out["opening"], out["usable"]), ([0, left, []], [0, left, []], [["ALPHAZETA"]]))
+        self.assertEqual(out["others"], [[0, []], [0, []], [1, [["ALPHAZETA"]]], [0, [], ""]])
         self.assertEqual(out["said"], [left, left, "", "", ""])                              # when something stood on the one he left, and only then
         # recorded behind him
         self.assertEqual((out["during"], out["recorded"]["where"], out["recorded"].get("bill"), out["recorded"].get("open")), ([0], "#/pos", 0, [["CORVANOL"]]))
