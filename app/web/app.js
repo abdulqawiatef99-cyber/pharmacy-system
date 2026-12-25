@@ -13344,7 +13344,7 @@ function whileHere(read) {
 // He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
 // and nothing said so (25/12/2026). He is told where he stands
 function leftUnsold(sid) {
-  if (SALE?.id === sid && $("#posDone")) return false;
+  if (false) return false;
   if (SALE?.id === sid && SALE.lines.length) toast("لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى", true);
   return true;
 }

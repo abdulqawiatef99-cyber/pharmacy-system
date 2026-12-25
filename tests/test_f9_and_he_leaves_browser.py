@@ -7,6 +7,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from app.catalog import service as cat
+from app.core import people
 from app.core.clock import local_today
 from app.inventory import service as inv
 from app.sales.cash import CashDrawer
@@ -81,6 +82,7 @@ class TestF9AndHeLeaves(APICase):
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+        people.set_pin(self.db, self.ctx, self.ctx.user_id, "9753")                    # somebody who may approve
         CashDrawer(self.db).open(self.ctx, 0)
 
     def test_the_sale_screen_works_when_he_is_back(self):
