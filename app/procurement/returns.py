@@ -164,6 +164,22 @@ def cap_for(db: Database, ctx: Context, supplier_id: str, item_id: str, batch_id
     return out
 
 
+def _leave_what_is_put_apart(db: Database, ctx: Context, taken: list[tuple[str, str | None, int]]) -> None:
+    """Boxes in the register of the expired go by their supplier's receipt, or leave the register first: an ordinary return that took them
+    left a request for boxes that are not there. `taken`: (item, lot, units) of this return; more than the lot holds is said elsewhere."""
+    from .expired_returns import held
+    aside, units = held(db, ctx), {}
+    for item_id, batch_id, qty in taken:
+        if batch_id in aside:
+            units[item_id, batch_id] = units.get((item_id, batch_id), 0) + qty
+    for (item_id, batch_id), qty in units.items():
+        there = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
+        if there >= qty > there - sum(aside[batch_id].values()):
+            b = db.one("SELECT b.batch_no, coalesce(i.name_en, i.name_ar) name FROM batches b JOIN items i ON i.id=b.item_id WHERE b.id=? AND b.org_id=?",
+                       (batch_id, ctx.org_id))
+            raise Conflict(msg("returns.lot_kept_for_supplier", name=b["name"], lot=b["batch_no"] or "—"), code="lot_kept_for_supplier")
+
+
 def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note: str | None = None, *,
            explicit_unit_values: bool = False, leftovers: bool = False) -> dict:
     """`leftovers`: the lines come from the register of the expired. What is left of a line may go back in part, and each line says
@@ -233,6 +249,8 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                       str(ln.get("purchase_line_id") or "") if leftovers else None))
     rid, over_cost, for_nothing = new_id(), [], []
     with db.transaction():
+        if not leftovers:
+            _leave_what_is_put_apart(db, ctx, [(item_id, batch_id, qty) for item_id, batch_id, qty, *_ in clean])
         db.execute("INSERT INTO branch_counters (org_id, branch_id, kind, next_no) VALUES (?,?,'supplier_return',1)"
                    " ON CONFLICT(org_id, branch_id, kind) DO NOTHING", (ctx.org_id, ctx.branch_id))
         no = db.one("SELECT next_no FROM branch_counters WHERE org_id=? AND branch_id=? AND kind='supplier_return'",
@@ -256,6 +274,10 @@ def create(db: Database, ctx: Context, supplier_id: str, lines: list[dict], note
                 if cap["bought_units"] and qty > cap["left_units"]:
                     raise Conflict(msg("returns.exceeds_bought", left_boxes=cap['left_boxes'], left_units=cap['left_units']), code="return_exceeds_bought", details=cap)
             available = inv.batch_qty(db, ctx.org_id, ctx.branch_id, item_id, batch_id)
+            if qty > available and leftovers:                   # the same words whichever way they went: what he corrects is the register
+                name = db.one("SELECT coalesce(name_en, name_ar) n FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))["n"]
+                raise Conflict(msg("returns.named_line_short", name=name, left=available, qty=qty), code="return_line_short",
+                               details={"item_id": item_id, "batch_id": batch_id, "left": available, "qty": qty})
             if qty > available:
                 lot = "التشغيلة" if batch_id else "الرصيد بدون تشغيلة"
                 raise Conflict(f"الكمية المطلوبة أكبر من {lot}؛ المتاح {available} وحدة", code="insufficient_stock")
@@ -412,8 +434,9 @@ def _lot_return_rows(db: Database, ctx: Context, supplier_id: str, item_id: str,
 
     plan = [(line_id, paid, bonus, *line_value(lines[line_id], paid)) if paid else (line_id, paid, bonus, 0, 0)
             for line_id, paid, bonus in _plan(receipts, lines, qty, leftovers=leftovers)]
-    if leftovers and at_cost and any(lines[p[0]]["bonus_units"] for p in plan):
-        # nobody here knows which of the boxes left were the paid ones: the supplier's paper says what each is worth
+    if leftovers and at_cost and any(lines[i]["bonus_units"] and paid + bonus != lines[i]["paid_units"] + lines[i]["bonus_units"] for i, paid, bonus, _, _ in plan):
+        # nobody here knows which of the boxes left were the paid ones: the supplier's paper says what each is worth. A line that goes back
+        # whole asks nothing: it is worth what was paid for it, as in any return
         raise ValidationFailed(msg("returns.bonus_value_needed", name=lines[plan[0][0]]["name"]), code="value_required", details={"item_id": item_id})
 
     limit = min(credit_remaining, sum(net + tax for _, _, _, net, tax in plan))
@@ -760,6 +783,7 @@ def create_from_invoice(db: Database, ctx: Context, supplier_id: str, invoice_id
             plan.append((l, pu, bu, reason))
         if not plan:
             raise ValidationFailed("اكتب كمية المرتجع", code="empty_return")
+        _leave_what_is_put_apart(db, ctx, [(l["item_id"], l["batch_id"], pu + bu) for l, pu, bu, _ in plan])
         if partial:
             ctx.require("purchases.return_bonus_part")
             if len(why) < 3:
