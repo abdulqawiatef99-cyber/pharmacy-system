@@ -283,6 +283,14 @@ def parse_name(raw: str) -> ParsedName:
 _RAW_PRICE = re.compile(r"\s*[-\u2013]?\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:\s?\.?\s?م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
 
 
+def around_price(raw: str) -> tuple[str, str, float] | None:
+    """A name that carries a price inside it, as what is written before the price, what is after it, and the price: next month only the last one is new."""
+    price = parse_name(raw).price
+    norm = f" {normalize_text(raw)} "
+    m = _P_PRICE.search(norm) if price else None
+    return (norm[:m.start()].strip(), norm[m.end():].strip(), float(price)) if m else None
+
+
 def new_card_name(raw: str) -> dict:
     """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language."""
     price = parse_name(raw).price

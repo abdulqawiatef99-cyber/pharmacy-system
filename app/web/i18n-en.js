@@ -2502,6 +2502,7 @@ window.I18N_EN = {
 "— اختر الصنف الصحيح —": "— choose the correct item —",
 "الصنف الصحيح": "The right item",
 "، بالباركود": ", by its barcode",
+"، قلت عليه قبل كده": ", you said it before",
 "✓ هو ده": "✓ That is it",
 "الصنف ده شبه الاسم المكتوب 0% بس. لو هو نفس الصنف اضغط تاني، والبرنامج هيفتكره للمورد": "This item is only 0% like the name on the paper. If it is the same item press again, and the program will remember it for this supplier",
 "— الرقم السري": "— PIN",

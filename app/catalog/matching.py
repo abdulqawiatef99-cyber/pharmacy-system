@@ -4,7 +4,7 @@ Order of evidence (strongest first):
   1. barcode            -> auto, unless the name on the paper denies the card (`_denied`): another strength, shape, size,
                            count or «extra», other letters, or a name that is another card's own
   2. supplier item code -> auto, same check. What a person has said of this very writing comes before a denied code
-  3. learned alias      -> auto (a human confirmed this exact spelling before)
+  3. learned alias      -> auto (a human confirmed this exact spelling before); with another price inside the name -> its card is offered first, and asked about
   4. fuzzy name         -> 'suggested' (needs a human click) unless near-certain
 A fuzzy match never becomes 'auto' if strength, form, pack count, pack content
 or a modifier (Extra, XR, Forte...) disagrees or is missing.
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 from ..db import Database
-from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
+from .normalize import FORM_GROUP, ParsedName, around_price, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
 
 AUTO_FUZZY_MIN = 0.97
 SUGGEST_MIN = 0.55
@@ -720,6 +720,23 @@ def _denied(db: Database, org_id: str, raw_name: str, item_id: str, supplier_id:
             or bool(numbers) and any(it.numbers) and numbers not in it.numbers)                                   # B12 and B6
 
 
+def _said_at_another_price(db: Database, org_id: str, raw_name: str, supplier_id: str | None) -> list[Candidate]:
+    """The cards a person has said for this very writing when the price inside it was another («زانبين 20 قرص -640ج», and now -700ج), the nearest price first.
+    For offering only: in one real list 689 medicines carry a price and no strength, and there the price alone tells 5 mg from 10 mg. Over one and a half
+    times the old price, or under two thirds of it, is another box, as in the comparison of the lists."""
+    name = around_price(raw_name) if raw_name else None
+    if not name or not name[0]:
+        return []
+    near: dict[str, float] = {}
+    for a in db.all("SELECT item_id, alias_raw FROM item_aliases WHERE org_id=? AND supplier_key IN (?, '') AND alias_norm>=? AND alias_norm<?",
+                    (org_id, supplier_id or "", name[0], name[0] + "\U0010ffff")):
+        was = around_price(a["alias_raw"])
+        if was and was[:2] == name[:2] and 0 < 2 * max(was[2], name[2]) <= 3 * min(was[2], name[2]):
+            near[a["item_id"]] = min(abs(was[2] - name[2]), near.get(a["item_id"], name[2]))
+    items = _index(db, org_id).items                          # the active ones
+    return [Candidate(i, items[i].label, paper_score(db, org_id, i, raw_name), ["alias"]) for i in sorted(near, key=near.get) if i in items]
+
+
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
                raw_barcode: str | None = None, supplier_id: str | None = None,
                limit: int = 5) -> MatchResult:
@@ -773,12 +790,17 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
     if said:
         return by_writing()
 
-    if not cands or cands[0].score < SUGGEST_MIN:
+    before = _said_at_another_price(db, org_id, raw_name, supplier_id)
+    if not before and (not cands or cands[0].score < SUGGEST_MIN):
         return MatchResult(None, None, cands[0].score if cands else 0.0, "unmatched", cands)
-    best = cands[0]
+    best = cands[0] if cands else before[0]
     second = cands[1].score if len(cands) > 1 else 0.0
-    clean = not best.reasons
-    if best.score >= AUTO_FUZZY_MIN and clean and best.score - second >= 0.05:
+    sure = best.score >= AUTO_FUZZY_MIN and not best.reasons and best.score - second >= 0.05
+    if before and not (sure and best.item_id == before[0].item_id):                # nothing is linked against what a person said, nor by it alone
+        warnings.append("said_at_another_price")
+        said_of = {c.item_id for c in before}
+        return MatchResult(before[0].item_id, "alias", before[0].score, "suggested", (before + [c for c in cands if c.item_id not in said_of])[:limit], warnings)
+    if sure:
         if point_unclear(raw_name) == any(point_unclear(p.raw) for p in _index(db, org_id).items[best.item_id].parsed):
             return MatchResult(best.item_id, "fuzzy", best.score, "auto", cands)
         warnings.append("strength_unclear")         # «Zanopril.5mg» beside «Zanopril 5 mg»: five or a half, a person reads the box
