@@ -1225,6 +1225,9 @@ function approvalLeftScreen() {
 
 // the screen a press was made on, as api() below knows it: a redraw is not another screen. A box that takes a PIN or a reason opens on that one alone
 const pressedHere = () => { const hash = routeHash(), epoch = SCREEN_EPOCH; return () => hash === routeHash() && epoch === SCREEN_EPOCH; };
+// A page is drawn at its own address only. A form that saves draws its page again; when the answer is late and he is at another screen by then, that page
+// stood over the sale, under the sale's own address, and what he was typing there was gone
+const isAt = (address) => routeHash() === address;
 
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
@@ -13820,6 +13823,7 @@ function walkCount(form, count) {
   });
 }
 async function viewShift(opts = {}) {
+  if (!routeHash().startsWith("#/shift")) return;
   let sh = null, unbound = "";
   try { sh = await api(opts.shift ? `/api/cash/shifts/${encodeURIComponent(opts.shift)}` : "/api/cash/current"); }
   catch (err) {
@@ -14372,6 +14376,7 @@ const srcName = (e) => e.account || (e.paid_from === "drawer" ? "خزينة ال
 const MV_SIGN = (a) => (a < 0 ? `<span class="err">− ${money(-a)}</span>` : `<span class="ok">+ ${money(a)}</span>`);
 
 async function viewMoney() {
+  if (!isAt("#/money")) return;
   const accs = await moneyAccounts(true), owner = isOwnerMe(), canM = ME.permissions.includes("cash.manage");
   const drawers = MONEY.drawer_totals?.registers;
   const total = accs.reduce((x, a) => x + (a.id === "drawer" && drawers ? MONEY.drawer_totals.balance : a.balance || 0), 0);
@@ -14470,6 +14475,7 @@ async function viewMoney() {
 }
 
 async function viewMoneyAccount(id) {
+  if (!isAt(`#/money/${id}`)) return;
   const owner = isOwnerMe();
   app.innerHTML = `<section class="panel"><a href="#/money">الخزينة الرئيسية والحسابات</a><div id="maHead"></div></section>
     <section class="panel" id="maRep"><div class="row between"><h2>كشف الحساب</h2>${reportTools("mast")}</div>${rangeBar("maRange", "month")}<div id="maBox"></div></section>`;
@@ -14949,6 +14955,7 @@ async function viewSuppliers() {
 }
 
 async function viewSupplier(id) {
+  if (!isAt(`#/suppliers/${id}`)) return;
   const [a, accs] = await Promise.all([api(`/api/suppliers/${id}`), moneyAccounts(true)]), canW = ME.permissions.includes("suppliers.write"), canPay = ME.permissions.includes("suppliers.pay");
   app.innerHTML = `<section class="panel"><a href="#/suppliers">الموردون</a>
     <div class="row between"><h1>${esc(a.name)}</h1>
@@ -16361,6 +16368,7 @@ async function renderContracts(edit = null) {
 }
 
 async function viewCustomer(id) {
+  if (!isAt(`#/customers/${id}`)) return;
   const c = await api(`/api/customers/${id}`), canM = ME.permissions.includes("customers.manage");
   // the payment methods list needs the sale permission: without it the collection is still offered, with no method
   // choice (#348 Codex P2), and nothing asks for an approval PIN just to open the customer
@@ -16484,6 +16492,7 @@ async function viewCustomer(id) {
 // ------------------------------------------------------------------ expenses
 const EX_ST = { pending: ["b-warn", "⚠ بانتظار الموافقة"], approved: ["b-ok", "✓ معتمد"], rejected: ["b-err", "✕ مرفوض"] };
 async function viewExpenses(period) {
+  if (!isAt("#/expenses")) return;
   const pr = periodPresets().month, [pf, pt] = period || [isoDay(pr[1]), isoDay(pr[2])], canA = ME.permissions.includes("expenses.approve");
   // all that waits for a word, whatever its day, the oldest first: the period is the report's only. Taken out of the report's month, last month's stood
   // nowhere on this screen, and the first screen counts them
@@ -17636,6 +17645,7 @@ async function viewAttendance() {
     ${a.rows.map((r) => `<tr><td>${esc(dmy(r.day))}</td><td>${tm(r.check_in)}</td><td>${tm(r.check_out)}</td><td>${r.source === "phone" ? "هاتف" : r.source === "owner" ? "تعديل المالك" : "الكمبيوتر"}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">لا يوجد</td></tr>`}</tbody></table></section>`;
 }
 async function viewStaff(month) {
+  if (!isAt("#/staff")) return;
   month = month || isoDay(new Date()).slice(0, 7);
   const [r, accs] = await Promise.all([api(`/api/staff?month=${month}`), moneyAccounts(true)]);
   const post = (body, btn) => withBusy(btn, async () => { try { await api("/api/staff", { method: "POST", body: { month, ...body } }); toast("تم الحفظ"); viewStaff(month); } catch (err) { toast(err.message, true); } });
