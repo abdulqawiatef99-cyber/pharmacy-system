@@ -11830,7 +11830,7 @@ window.addEventListener("keydown", (e) => {                      // before the d
   const beside = /^(Control|Alt|Shift|AltGraph|F12)$/.test(e.key || "") || e.ctrlKey || e.altKey || e.metaKey;      // what a scanner sends between the characters
   const key = !beside && !e.repeat && e.key?.length === 1, pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;
   // three keys no hand is as quick as, and it is a scan: a pause inside it does not cut it
-  if (!LATE.f9 || e.timeStamp - LATE.at > (LATE.code.length < 3 ? pace : 3 * pace) || (!key && !beside && e.key !== "Enter")) {
+  if (!LATE.f9 || e.timeStamp - LATE.at > (LATE.code.length < 3 ? pace : globalThis.PharmScan?.SCAN_PAUSE_MS ?? 3 * pace) || (!key && !beside && e.key !== "Enter")) {
     LATE.f9 = key && POS.completing && location.hash.startsWith("#/pos") && !dialogOpen() ? POS.f9 : null;
     LATE.code = e.key; LATE.at = e.timeStamp;
     return;

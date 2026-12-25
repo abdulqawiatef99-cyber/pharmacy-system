@@ -10,12 +10,15 @@
 //
 // Timings are in ms. GAP: the longest pause between two keys of a long code (8+ characters). A shorter code
 // (the shop's own labels carry 3-5 digit item codes) must come at SHORT_GAP, faster than any hand. MIN: the
-// shortest code. Loaded as a classic script before app.js.
+// shortest code. PAUSE: the longest stop inside a code that is a scanner's beyond doubt (a wireless one, a busy line): what
+// came after the stop used to be read by itself, and the end of a code («0044») can be another item's own code (25/12/2026).
+// Loaded as a classic script before app.js.
 (() => {
 const SCAN_GAP_MS = 35;
 const SCAN_MIN_LENGTH = 3;
 const SCAN_SHORT_GAP_MS = 12;      // codes shorter than SCAN_LONG_LENGTH: a hand cannot keep this pace
 const SCAN_LONG_LENGTH = 8;
+const SCAN_PAUSE_MS = 300;
 
 const isText = (el) => !!el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" &&
   !["checkbox", "radio", "button", "submit", "reset", "file", "range", "color"].includes((el.type || "text").toLowerCase())));
@@ -64,15 +67,20 @@ function giveBack(snap, text) {
 }
 
 function createScanDetector({ active = () => true, onScan, skip = () => false,
-  gap = SCAN_GAP_MS, shortGap = SCAN_SHORT_GAP_MS, longLength = SCAN_LONG_LENGTH, minLength = SCAN_MIN_LENGTH,
+  gap = SCAN_GAP_MS, shortGap = SCAN_SHORT_GAP_MS, longLength = SCAN_LONG_LENGTH, minLength = SCAN_MIN_LENGTH, pause = SCAN_PAUSE_MS,
   setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let buf = "", last = -Infinity, worst = 0, snap = null, holding = false, timer = null, scanEnd = -Infinity;
-  const reset = () => { buf = ""; worst = 0; holding = false; snap = null; if (timer) clearTimer(timer); timer = null; };
+  let buf = "", last = -Infinity, worst = 0, quick = 0, stops = 0, snap = null, holding = false, timer = null, scanEnd = -Infinity;
+  const reset = () => { buf = ""; worst = quick = stops = 0; holding = false; snap = null; if (timer) clearTimer(timer); timer = null; };
   const flush = () => { if (holding) giveBack(snap, buf); reset(); };
   const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation?.(); };
   // a long code (product barcode, GS1) may come at the normal scanner pace; a short one (the shop's 3-5 digit
   // labels) only at a pace no hand reaches, so an amount rolled fast on the number pad stays an amount
-  const isScan = () => buf.length >= minLength && worst <= (buf.length >= longLength ? gap : shortGap);
+  // beyond doubt: three keys at a pace no hand keeps, or a long code at a scanner's
+  const sure = () => (quick >= 2 && worst <= shortGap) || (buf.length >= longLength && worst <= gap);
+  const isScan = () => buf.length >= minLength && (stops ? sure() : worst <= (buf.length >= longLength ? gap : shortGap));
+  // a stop inside the code: a long one once it is a scanner's beyond doubt; before that one short one, while nothing that came was slower than a scanner
+  const goesOn = (ms, enter) => ms <= gap || (sure() ? ms <= (enter && buf.length < longLength ? gap * 3 : pause) : !stops && worst <= shortGap && ms <= gap * 3);
+  const took = (ms) => { if (ms <= gap) { worst = Math.max(worst, ms); quick += 1; } else stops += 1; };
   const untouched = () => {
     if (snap?.kind !== "text") return true;
     const at = snap.start ?? snap.value.length, to = snap.end ?? at;
@@ -88,16 +96,16 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     }
     return false;
   };
-  const arm = () => { if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; flush(); }, gap * 3); };
+  const arm = () => { if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; flush(); }, sure() ? pause : gap * 3); };
 
   function keydown(e) {
-    const now = e.timeStamp ?? Date.now(), el = e.target, fast = now - last <= gap;
+    const now = e.timeStamp ?? Date.now(), el = e.target, since = now - last, fast = since <= gap;
     if (!active() || e.isComposing) { flush(); return; }
     // while a scan is held it keeps going even if the focus moves (an added item focuses the search box), and the
     // modifier a scanner sends for the GS1 separator (Ctrl+], Alt codes) does not end it
-    if (holding && fast) {
+    if (holding && goesOn(since, e.key === "Enter")) {
       if (e.key === "Enter") {
-        worst = Math.max(worst, now - last);
+        took(since);
         if (isScan()) {
           const code = buf;
           swallow(e); restore(snap); reset(); last = -Infinity; scanEnd = now;
@@ -113,7 +121,7 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
       // any other key (F9, Tab, an arrow, Backspace) is a person's: the held text goes back before it acts
       if (e.metaKey || e.key == null || e.key.length !== 1) { flush(); last = -Infinity; return; }
       if (e.repeat || (snap?.kind === "text" && snap.el.value !== snap.value)) { flush(); last = -Infinity; return; }
-      worst = Math.max(worst, now - last); buf += e.key; last = now; swallow(e); arm();
+      took(since); buf += e.key; last = now; swallow(e); arm();
       return;
     }
     if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || (el && skip(el))) { flush(); last = -Infinity; return; }
@@ -129,7 +137,9 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
       holding = true;
       restore(snap);                        // the first character already landed: take it back, and tell the field
       if (snap?.kind === "text") snap.el.dispatchEvent(new Event("input", { bubbles: true }));
-      worst = Math.max(worst, now - last); buf += e.key; last = now; swallow(e);
+      took(since); buf += e.key; last = now; swallow(e);
+    } else if (buf && !holding && goesOn(since) && snap?.el === el && untouched()) {
+      took(since); buf += e.key; last = now;               // the first key, a stop, and the second: both are in the field as usual, and leave it if the rest comes as a scanner's
     } else {
       flush();
       buf = e.key; last = now; snap = snapshot(el);      // a list box chooses by its first letter as usual (Codex P2)
@@ -159,5 +169,5 @@ function installScanDetector(opts, target = window) {
 }
 
 // a classic script (the screen's CSP allows no inline import map): app.js reads it from here
-globalThis.PharmScan = { SCAN_GAP_MS, SCAN_SHORT_GAP_MS, SCAN_LONG_LENGTH, SCAN_MIN_LENGTH, createScanDetector, installScanDetector };
+globalThis.PharmScan = { SCAN_GAP_MS, SCAN_SHORT_GAP_MS, SCAN_LONG_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, createScanDetector, installScanDetector };
 })();

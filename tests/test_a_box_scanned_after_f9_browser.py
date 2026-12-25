@@ -59,7 +59,7 @@ SOLD = HEAD + r"""
   // a scanner sends with Shift; and a scanner that stops for a moment inside a code
   out.cut = [];
   const shift = [...LABEL].flatMap((k) => (/\d/.test(k) ? [k] : ['Shift', k]));
-  for (const [what, keys, cut, gap] of [[NEXT, [...NEXT], 1], [NEXT, [...NEXT], 7], [NEXT, [...NEXT], 13], [NEXT, [...NEXT], 14], [OWN, [...OWN], 1], [OWN, [...OWN], 2], [OWN, [...OWN], 5], [OWN, [...OWN], 6], ['label', shift, 6], ['a pause', [...NEXT], 7, 80]]) {
+  for (const [what, keys, cut, gap] of [[NEXT, [...NEXT], 1], [NEXT, [...NEXT], 7], [NEXT, [...NEXT], 13], [NEXT, [...NEXT], 14], [OWN, [...OWN], 1], [OWN, [...OWN], 2], [OWN, [...OWN], 5], [OWN, [...OWN], 6], ['label', shift, 6], ['a pause', [...NEXT], 7, 80], ['a long pause', [...NEXT], 9, 200]]) {
     const first = await one(); keys.push('Enter'); await f9(); await send(keys.slice(0, cut)); await answer(); if (cut < keys.length) await send(keys.slice(cut), gap || 6); await wait(450);
     out.cut.push({ what, cut, first, next: await on(), box: await p.inputValue('#posQ') }); await close();
   }
@@ -128,7 +128,7 @@ class TestABoxScannedAfterF9(APICase):
         for r in out["cut"]:
             with self.subTest(what=r["what"], cut=r["cut"]):
                 self.assertEqual((self.on(r["first"]), self.on(r["next"])[1], r["box"]), (("completed", ["Zentrovex x1"]), ["Paramolin x1" if r["what"] == "label" else "Corvanol x1"], ""))
-        self.assertEqual(len(out["cut"]), 10)
+        self.assertEqual(len(out["cut"]), 11)
         two = out["two"]
         self.assertEqual((self.on(two["first"])[0], self.on(two["next"])[1]), ("completed", ["Corvanol x2", "Zentrovex x1"]))
         self.assertIn("الباقي 30.00 ج", two["panel"])
