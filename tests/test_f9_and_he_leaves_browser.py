@@ -1,7 +1,8 @@
-"""«إتمام البيع» is pressed, and he goes to another screen before the program has answered: it is sold, or he is told that it is not (25/12/2026).
+"""«إتمام البيع» is pressed, and he goes to another screen before the program has answered: it is sold, or he is told that it is not, and the sale screen works when he is back (25/12/2026).
 
-Nothing was sold and nothing said so: the money was in the drawer, the boxes had left with the customer, and the invoice stood open for the next customer's. The server's
-answer is held here until he stands on the other screen: nothing counts a time. Every name here is invented."""
+Nothing was sold and nothing said so: the money was in the drawer, the boxes had left with the customer, and the invoice stood open for the next customer's. And when what was on its
+way was a read of the screen he had left, the sale screen was dead when he came back: every box he scanned was on no invoice, with no word, and the button did nothing, until the page
+was loaded again. The server's answer is held here until he stands on the other screen: nothing counts a time. Every name here is invented."""
 from datetime import timedelta
 from decimal import Decimal
 
@@ -15,7 +16,7 @@ from tests.test_api import APICase
 
 TOLD = "لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى"
 
-SCRIPT = r"""
+HEAD = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw] = process.argv.slice(1);
@@ -32,6 +33,13 @@ const { chromium } = require('playwright');
   const box = async () => { await p.focus('#posQ'); await p.keyboard.type('6220000000044', { delay: 4 }); await p.keyboard.press('Enter'); await p.waitForSelector('#posCart [data-rm]'); await quiet(); await p.evaluate(() => { document.querySelector('#toast').hidden = true; }); };
   const busy = () => p.waitForFunction(() => document.querySelector('#posDone')?.getAttribute('aria-busy') === 'true');
   await go('#/pos'); await quiet();
+"""
+TAIL = r"""
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+SCRIPT = HEAD + r"""
   { await box(); const sale = await on(), h = hold('check'); await p.keyboard.press('F9'); await h.came; await go('#/home'); h.go(); await quiet(); out.check = { sale, there: await said() };
     // back on the invoice, and pressed again: sold, once
     await go('#/pos'); await quiet(); out.check.back = await on() === sale; await p.focus('#posQ'); await p.keyboard.press('F9'); await p.waitForSelector('#saleDone'); await quiet(); }
@@ -42,19 +50,50 @@ const { chromium } = require('playwright');
   { await box(); const sale = await on(), h = hold('check'); await p.keyboard.press('F9'); await h.came; await go('#/home'); await go('#/pos'); h.go(); await p.waitForSelector('#saleDone'); await quiet(); out.back = { sale, there: await said() }; }
   // the last box is still being looked up when he presses
   { await box(); const sale = await on(), h = hold('items'); await p.keyboard.type('6220000000044', { delay: 4 }); await p.keyboard.press('Enter'); await h.came; await p.keyboard.press('F9'); await busy(); await go('#/home'); h.go(); await quiet(); out.box = { sale, there: await said() }; }
-  console.log(JSON.stringify(out)); await b.close();
-})().catch((e) => { console.error(e); process.exit(1); });
-"""
+""" + TAIL
+
+# what is on its way is a read of the screen he leaves. Then he is back: a box with the cursor in the search, a box with the cursor nowhere, and he sells
+ALIVE = HEAD + r"""
+  await gate('drafts', '**/api/sales/drafts', 'GET'); await gate('open', /\/api\/sales\/[0-9a-f-]{12,}$/, 'GET'); await gate('approvers', '**/api/approvers?**', 'GET');
+  let refuse = null; await p.route(/\/api\/sales\/[^/]+\/complete$/, async (r) => { if (!refuse) return r.fallback(); const error = refuse; refuse = null; await r.fulfill({ status: 409 - 6 * (error.code === 'approval_required'), json: { error } }); });
+  const rows = (n) => p.waitForFunction((k) => document.querySelectorAll('#posCart [data-rm]').length === k, n, { timeout: 5000 }).then(() => true, () => false), f9 = () => p.keyboard.press('F9'), code = async (c) => { await p.keyboard.type(c, { delay: 4 }); await p.keyboard.press('Enter'); };
+  const way = async (name, press) => {
+    await box(); const h = await press(); await go('#/home'); h.go(); await quiet(); const there = await said(), boxes = await p.locator('dialog[open]').count();
+    await go('#/pos'); await quiet(); const had = await p.locator('#posCart [data-rm]').count(), was = await on(); await p.focus('#posQ'); await code('6220000000068'); const one = await rows(had + 1);
+    await p.evaluate(() => document.activeElement?.blur()); await code('6220000000013'); const two = await rows(had + 2); await quiet();
+    await p.focus('#posQ'); await f9(); const sells = await p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was, { timeout: 5000 }).then(() => true, () => false); await quiet();
+    out[name] = { there, boxes, had, works: [one, two, sells] };
+    if (!sells) { await p.reload(); await p.waitForSelector('#posQ'); await quiet(); }
+  };
+  await way('sold', async () => { const h = hold('drafts'); await f9(); await h.came; return h; });
+  await way('quantity', async () => { await p.fill('#posCart [data-qty]', '2'); const h = hold('open'); await f9(); await h.came; return h; });
+  await way('refused', async () => { refuse = { code: 'stale_version', message: 'الفاتورة اتغيرت' }; const h = hold('open'); await f9(); await h.came; return h; });
+  await way('approval', async () => { refuse = { code: 'approval_required', message: 'يحتاج إلى موافقة', details: { permission: 'sales.discount', label: 'خصم', challenge: 'c' } }; const h = hold('approvers'); await f9(); await h.came; return h; });
+""" + TAIL
 
 
 @needs_browser
 class TestF9AndHeLeaves(APICase):
-    def test_it_is_sold_or_he_is_told(self):
-        item = cat.create_item(self.db, self.ctx, {"name_en": "Corvanol 5mg 30 tab", "pack_size": 1, "public_price": 6000}, barcodes=["6220000000044"], force=True)
-        with self.db.transaction():
-            lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
-            inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+    def setUp(self):
+        super().setUp()
+        for name, code in (("Corvanol 5mg 30 tab", "6220000000044"), ("Notarex 5mg 30 tab", "6220000000068"), ("Zentrovex 20mg 20 tab", "6220000000013")):
+            item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 6000}, barcodes=[code], force=True)
+            with self.db.transaction():
+                lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
         CashDrawer(self.db).open(self.ctx, 0)
+
+    def test_the_sale_screen_works_when_he_is_back(self):
+        out = run_node(self, ALIVE, "owner", OWNER_PW)
+        self.assertEqual(out["errors"], [])
+        for way, had in (("sold", 0), ("quantity", 1), ("refused", 1), ("approval", 1)):
+            with self.subTest(way):
+                self.assertEqual((out[way]["had"], out[way]["works"], out[way]["boxes"]), (had, [True] * 3, 0), "a box, a box with the cursor nowhere, and the sale; and no box of the program over the other screen")
+        self.assertRegex(out["sold"]["there"], "^✓ (تم|اتحفظ) البيع — فاتورة")
+        self.assertEqual((out["quantity"]["there"], out["refused"]["there"], out["approval"]["there"]), (TOLD, "الفاتورة اتغيرت", "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني"))
+        self.assertEqual([r["n"] for r in self.db.all("SELECT count(*) n FROM sales s JOIN sale_lines l ON l.sale_id=s.id WHERE s.status='completed' GROUP BY s.id ORDER BY s.completed_at")], [1, 2, 3, 3, 3])
+
+    def test_it_is_sold_or_he_is_told(self):
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         self.assertEqual(out["errors"], [])
         self.assertEqual((out["check"]["there"], out["check"]["back"], out["change"]["there"], out["box"]["there"]), (TOLD, True, TOLD, TOLD))
