@@ -4,9 +4,9 @@ strength of a card of 0.25. Invented names only."""
 import unittest
 from unittest import mock
 
-from app.catalog import matching, service as cat
+from app.catalog import matching, search as search_module, service as cat
 from app.catalog.normalize import normalize_text, parse_name, point_unclear
-from app.catalog.search import POINTS_READ, backfill_search_keys, search
+from app.catalog.search import READING, READING_KEY, backfill_search_keys, search
 from app.core.errors import Conflict
 from app.db import new_id
 from app.reports.item_health import item_health
@@ -88,7 +88,7 @@ class TestWhatWasKeptBefore(Cards):
         self.quarter = self.card("Zanrol .25 mg 30 tab", name_ar="زانرول ٫٢٥ مجم 30 قرص")
         self.old("items", self.quarter, name_norm="zanrol 25 mg 30 tab", name_ar_norm="زانرول 25 مجم 30 قرص", strength_norm="25mg", dedupe_key="zanrol|25mg|tab||30|1")
         with self.db.transaction():
-            self.db.execute("DELETE FROM org_settings WHERE key=?", (POINTS_READ,))
+            self.db.execute("DELETE FROM org_settings WHERE key=?", (READING_KEY,))
         matching.invalidate(self.ctx.org_id)
 
     def row(self, item):
@@ -105,11 +105,14 @@ class TestWhatWasKeptBefore(Cards):
         matching.invalidate(self.ctx.org_id)                                                   # a program that starts has no index yet
         self.assertEqual((self.linked("ZANROL 25 MG 30 TAB"), self.linked("ZANROL .25 MG 30 TAB")), (None, self.quarter))
         self.assertEqual([[i["id"] for i in search(self.db, self.ctx, q)["items"]] for q in ("zanrol .25", "zanrol 0.25", "زانرول ٫٢٥")], [[self.quarter]] * 3)
-        self.assertEqual(self.db.one("SELECT value v FROM org_settings WHERE key=?", (POINTS_READ,))["v"], "1")
+        self.assertEqual(self.db.one("SELECT value v FROM org_settings WHERE key=?", (READING_KEY,))["v"], str(READING))
         self.old("items", self.quarter, name_norm="again")
         with self.assertNoLogs("pharm.search"):
             self.start()
         self.assertEqual(self.row(self.quarter)["name_norm"], "again")                         # once
+        with mock.patch.object(search_module, "READING", READING + 1):                          # and once more after the next change of the reading
+            self.start()
+        self.assertEqual((self.row(self.quarter)["name_norm"], self.db.one("SELECT value v FROM org_settings WHERE key=?", (READING_KEY,))["v"]), ("zanrol 0.25 mg 30 tab", str(READING + 1)))
 
     def test_a_program_that_read_the_points_alone_reads_the_commas_after_it(self):
         """Release 43 read «.25» again and wrote that it had; «1,000 mg» was still one milligram to it."""
@@ -141,7 +144,7 @@ class TestWhatWasKeptBefore(Cards):
         before = self.row(self.quarter)
         with mock.patch.object(cat, "read_from_names", side_effect=ValueError("a name nobody can read")), self.assertLogs("pharm.search", "ERROR"):
             self.start()
-        self.assertEqual((self.row(self.quarter), self.db.one("SELECT 1 FROM org_settings WHERE key=?", (POINTS_READ,))), (before, None))
+        self.assertEqual((self.row(self.quarter), self.db.one("SELECT 1 FROM org_settings WHERE key=?", (READING_KEY,))), (before, None))
         self.start()                                                                           # the next start asks again
         self.assertEqual(self.row(self.quarter)["strength_norm"], "0.25mg")
 
