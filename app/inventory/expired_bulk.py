@@ -29,6 +29,7 @@ from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import adjust, layers
+from .service import no_cost
 
 KEY = "expired_bulk_zero"
 PERMISSION = "inventory.expired_bulk_zero"
@@ -88,14 +89,13 @@ def _expired_rows(db: Database, ctx: Context, today, batch_ids: list[str] | None
 def _lot_cost(costs, item_id: str, batch_id: str, qty: int) -> int | None:
     """The value of the lot's `qty` units, in whole piasters, half up: exactly what `adjust.take` returns for the same
     removal, so the preview and the posted adjustment always agree. At the item's average cost, or at the lot's own
-    layers once the cost is each box's own (ADR-032)."""
+    layers once the cost is each box's own (ADR-032). None: no cost on record."""
     if isinstance(costs, layers.Shelf):
         worth = costs.worth(item_id, batch_id, qty)
-        return int((worth * 100).to_integral_value(ROUND_HALF_UP)) if worth is not None else None
-    c = costs.get(item_id)
-    if c is None:
-        return None
-    return int((c * qty * 100).to_integral_value(ROUND_HALF_UP))
+    else:
+        c = costs.get(item_id)
+        worth = c * qty if c is not None else None
+    return None if no_cost(worth) else int((worth * 100).to_integral_value(ROUND_HALF_UP))
 
 
 def _costs(db: Database, ctx: Context):
@@ -233,9 +233,9 @@ def execute(db: Database, ctx: Context, lines, reason, value_cost=None) -> dict:
     run = new_id()
     with db.transaction():
         # checked again under the write lock: a sale between the preview and here refuses, never posts a guess
-        rows = _check(db, ctx, parsed)
+        rows, costs = _check(db, ctx, parsed), _costs(db, ctx)
         if value_cost is not None:
-            now = _summary(rows, _costs(db, ctx), True)["value_cost"]
+            now = _summary(rows, costs, True)["value_cost"]
             if now != value_cost:
                 raise Conflict(f"القيمة بالتكلفة تغيّرت من وقت المعاينة (كانت {value_cost / 100:,.2f} ج وأصبحت"
                                f" {now / 100:,.2f} ج). اعرض المعاينة من جديد", code="value_changed")
@@ -243,7 +243,7 @@ def execute(db: Database, ctx: Context, lines, reason, value_cost=None) -> dict:
         for r in rows:
             value = adjust.take(db, ctx, r["item_id"], r["qty"], batch_id=r["batch_id"], reason="expired",
                                 note=reason, ref_type="manual_adjust", ref_id=run, pharmacy_only=True)
-            known = adjust.avg_cost(db, ctx.org_id, ctx.branch_id, r["item_id"]) is not None
+            known = _lot_cost(costs, r["item_id"], r["batch_id"], r["qty"]) is not None        # as the preview said it
             if known:
                 total += value
             else:
