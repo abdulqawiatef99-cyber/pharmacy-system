@@ -79,6 +79,8 @@ const { chromium } = require('playwright');
   // a pause inside a code, of the scanner or of a busy screen: the whole of it is the code, and never what came after the pause («0044» and «044» are other items' own codes)
   out.pause = [];
   for (const [code, cut] of [[TWO, 9], [TWO, 10], [OWN, 1], [OWN, 2], [LABEL, 6]]) { await send([...code].slice(0, cut)); await send([...[...code].slice(cut), 'Enter'], 60); await many(1); await wait(150); out.pause.push([await rows(), await box()]); await empty(); }
+  // the same behind a name he was typing: too little came after the pause to be cut out of it, so nothing is added, and the answers are his to look at
+  await p.keyboard.type('corv', { delay: 60 }); await send([...TWO].slice(0, 9)); await send([...TWO.slice(9), 'Enter'], 60); await wait(500); out.behind = [await rows(), await box()]; await empty();
   // the box that finds the invoice reads its own scan
   await p.focus('#exF [name=q]'); await p.fill('#exF [name=q]', ''); await send([...SOLD, 'Enter']); await wait(400); out.find = [await rows(), await p.inputValue('#exF [name=q]')];
   await p.click('[data-xs]'); await p.waitForFunction(() => document.querySelector('#exWhy')?.value === ''); await wait(200); await p.fill('#exSale [data-xr]', '1'); await p.fill('#exWhy', 'غيّر الصنف'); await p.focus('#exAdd [name=q]');
@@ -115,6 +117,7 @@ class TwoBoxesOnTheExchange(APICase):
         self.assertEqual(out["over"], [["CORVANOL"], ""])
         self.assertEqual(out["first_own"], [[["ALPHAZETA", "LABELODIN"], ""], [["ALPHAZETA", "CORVANOL"], ""]])
         self.assertEqual(out["over_none"], [["CORVANOL"], ""])
+        self.assertEqual(out["behind"], [[], f"corv{TWO}"])
         self.assertEqual(out["pause"], [[["CORVANOL"], ""]] * 4 + [[["LABELODIN"], ""]])
         self.assertEqual(out["find"][1], SOLD)
         sold = self.db.all("SELECT i.name_en n, l.qty_base q, s.status FROM sales s JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id WHERE s.id=?", (out["done"],))
