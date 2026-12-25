@@ -73,6 +73,14 @@ EXCHANGE = HEAD + r"""
   await p.focus(Q); await scan(LAW2); await p.waitForSelector(legal); await wait(200); await scan(LAW3); await wait(200); out.rounds.push([await read(), await names(), await p.inputValue(Q)]);
 """ + TAIL
 
+# one expiry at two prices: the square code of a box asks which, and the next box is scanned before he has looked
+LOTS = HEAD + r"""
+  const [square] = JSON.parse(CODES).slice(5), rows = () => p.$$eval('#posCart [data-rm]', (x) => x.map((b) => { const r = b.closest('tr'); return [r.querySelector('.name-line b').innerText.trim().split(' ')[0], r.querySelector('.c-price').innerText.trim().split(/\s/)[0]]; }).sort());
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ'); await p.focus('#posQ'); await scan(square); await p.waitForSelector('.lotdlg[open]'); await wait(200);
+  await scan(NEXT); await wait(400); out.rounds.push([await p.locator('.lotdlg[open] .lotbtn').count(), await rows()]);
+  await p.locator('.lotdlg .lotbtn').nth(1).click(); await p.waitForFunction(() => document.querySelectorAll('#posCart [data-rm]').length === 2, null, { timeout: 4000 }).catch(() => {}); await wait(200); out.rounds.push(await rows());
+""" + TAIL
+
 
 @needs_browser
 class EachLegalWarningIsRead(APICase):
@@ -86,8 +94,8 @@ class EachLegalWarningIsRead(APICase):
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=100, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
         CashDrawer(self.db).open(self.ctx, 0)
 
-    def run_it(self, script):
-        out = run_node(self, script, "owner", OWNER_PW, json.dumps([LAW, LAW2, LAW3, NEXT, OWN]))
+    def run_it(self, script, *more):
+        out = run_node(self, script, "owner", OWNER_PW, json.dumps([LAW, LAW2, LAW3, NEXT, OWN, *more]))
         self.assertEqual(out["errors"], [])
         return out
 
@@ -105,3 +113,18 @@ class EachLegalWarningIsRead(APICase):
         first, second = self.run_it(EXCHANGE)["rounds"]
         self.assertEqual(first, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
         self.assertEqual(second, [[["PREGATEST"], ["TRAMATEST"]], ["CORVANOL", "GABATEST", "PREGATEST", "TRAMATEST"], ""])
+
+    def test_behind_the_choice_of_a_lot(self):
+        """The Enter of the next box chose the first price, which nobody had looked at, and that box was on no invoice."""
+        item = cat.create_item(self.db, self.ctx, {"name_en": "Lotsadol 20 tab", "pack_size": 1, "public_price": 10000}, barcodes=["6221000012345"], force=True)
+        day = (local_today() + timedelta(days=700)).replace(day=28)
+        with self.db.transaction():
+            first = inv.get_or_create_batch(self.db, self.ctx, item, "33", day.isoformat())
+            cols = ", ".join(r["name"] for r in self.db.all("PRAGMA table_info(batches)") if r["name"] not in ("id", "price_variant"))
+            self.db.execute(f"INSERT INTO batches (id, price_variant, {cols}) SELECT 'second', 1, {cols} FROM batches WHERE id=?", (first,))      # the same lot bought again at a new price
+            for key, price in ((first, 10000), ("second", 12000)):
+                self.db.execute("UPDATE batches SET public_price=? WHERE id=?", (price, key))
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=2, batch_id=key, movement_type="purchase", unit_cost=Decimal("5"))
+        asked, sold = self.run_it(LOTS, f"010622100001234517{day:%y%m%d}1033")["rounds"]
+        self.assertEqual(asked, [2, []])
+        self.assertEqual(sold, [["CORVANOL", "50.00"], ["LOTSADOL", "120.00"]])
