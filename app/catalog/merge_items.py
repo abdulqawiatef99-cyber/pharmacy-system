@@ -92,7 +92,8 @@ def _says(it) -> dict[str, set]:
     """What a card says it is: every strength, shape and maker written on it."""
     read = [parse_name(n) for n in (it["name_en"], it["name_ar"]) if n]
     return {"التركيز مختلف": {strength_norm(it["strength"]), *(p.strength for p in read)} - {None},
-            "الشكل مختلف": {FORM_GROUP.get(f, f) for f in (it["dosage_form"], *(p.form for p in read)) if f},
+            # «tab» is written for a capsule; the cream, the ointment and the gel of one brand are three boxes
+            "الشكل مختلف": {f if FORM_GROUP.get(f) == "topical" else FORM_GROUP.get(f, f) for f in (it["dosage_form"], *(p.form for p in read)) if f},
             "الشركة مختلفة": {normalize_text(it["manufacturer"])} - {"", "غير معرفه", "غير معروف", "unknown"},
             "العدد في الاسم مختلف": {p.pack_count for p in read} - {None}}
 

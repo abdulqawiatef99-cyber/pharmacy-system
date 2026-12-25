@@ -364,6 +364,8 @@ class TestWhatStopsIt(Two):
         self.refused("صنف تاني", gone=self.kept)
         a, b = (self.item(c, name_en=f"Zanmaker {c} tab", manufacturer=m) for c, m in (("801", "ZanCo"), ("802", "OtherCo")))
         self.refused("الشركة مختلفة", a, b)
+        cream, ointment = (self.item(c, name_en=f"Zanskin {f} 15 gm") for c, f in (("803", "cream"), ("804", "ointment")))
+        self.refused("الشكل مختلف", cream, ointment)                                          # two boxes of one brand on one shelf
 
     def test_what_he_looks_at_before_he_presses(self):
         mind = lambda g: mg.look(self.db, self.ctx, self.kept, g)["mind"]      # noqa: E731
