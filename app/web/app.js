@@ -4828,6 +4828,7 @@ function screenPurchaseMemory(restore) {
 }
 
 async function viewInvoice(id) {
+  if (!isAt(`#/purchases/${id}`)) return;
   const updated = await api(`/api/purchases/${encodeURIComponent(id)}`);
   if (CUR?.invoice.id === id && updated.invoice.version < CUR.invoice.version) return;
   CUR = updated;
@@ -5855,6 +5856,7 @@ function showInvoiceItemCard(id, { purchase, query = "", newName, onPick, onCrea
 }
 
 async function viewItemEdit(id) {
+  if (!isAt(id ? `#/items/${id}/edit` : "#/items/new")) return;
   if (!canW()) { location.hash = id ? `#/items/${id}` : "#/items"; return; }
   const it = id ? await api(`/api/items/${id}/card`) : { pack_size: 1, base_unit_name: "unit", pack_unit_name: "pack", barcodes: [] };
   const cats = await loadCats(true);
@@ -6071,6 +6073,7 @@ function renderItemEdit(root, id, it, categories, modal = null) {
 // ------------------------------------------------------------------ sections (أقسام)
 // المجموعات العلاجية: الصاحب بيحدد إيه بديل لإيه (مفيش تخمين)
 async function viewGroups() {
+  if (!isAt("#/groups")) return;
   const can = ME.permissions.includes("items.groups");
   const [{ groups }, ing] = await Promise.all([api("/api/therapeutic-groups"), api("/api/ingredients")]);
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>المجموعات العلاجية (البدائل)</h1></div>
@@ -6240,6 +6243,7 @@ function drawSitting(box, r, cats) {
 }
 
 async function viewCategories() {
+  if (!isAt("#/categories")) return;
   const cats = await loadCats(true), owner = ME.permissions.includes("items.no_return");
   app.innerHTML = `<section class="panel"><div class="row between"><div><a href="#/items">الأصناف</a><h1>الأقسام</h1></div></div>
     <p class="muted">الأقسام تنظّم الأصناف. القسم الذي "لا يُقبل إرجاعه" لا يستطيع أحد إرجاع أصنافه إلا المالك (أو من منحه المالك هذه الصلاحية). تظهر العلامة بجوار الصنف في الفواتير.</p></section>
@@ -6378,6 +6382,7 @@ function viewImport() {
 }
 
 async function viewImportRun(id) {
+  if (!isAt(`#/import/${id}`)) return;
   const r = await api(`/api/imports/${encodeURIComponent(id)}`);
   const c = r.report.counts || {};
   const open = r.status === "analyzed";
@@ -6437,6 +6442,7 @@ async function viewImportRun(id) {
 
 // ------------------------------------------------------------------ recalls
 async function viewRecalls() {
+  if (!isAt("#/recalls")) return;
   const alerts = await api("/api/recalls/alerts");
   app.innerHTML = `
   <section class="panel">
@@ -6593,6 +6599,7 @@ let COUNT_SCOPE = null;          // {items, total, counted, remaining, has_more}
 const COUNT_PAGE = 200;          // rows per page of that list (the server caps it at 500)
 
 async function viewCountSession(id, knownPage = null) {
+  if (!isAt(`#/counts/${id}`)) return;
   const canManage = ME.permissions.includes("inventory.adjust");
   COUNT_ITEM = null; COUNT_SCOPE = null;
   // review closed-report P2-3: a closed count (approved or cancelled) takes no entries, and neither does a count
@@ -7380,6 +7387,7 @@ async function viewEstockMove() {
 }
 
 async function viewRegisters() {
+  if (!isAt("#/registers")) return;
   const cfg = await api("/api/settings/registers");
   const settings = "/api/settings/registers";
   const current = cfg.current;
@@ -7465,6 +7473,7 @@ function renderDataHome(d) {
   });
 }
 async function viewSystem() {
+  if (!isAt("#/system")) return;
   if (!ME.permissions.includes("settings.manage")) { app.innerHTML = `<section class="panel"><p>هذه الصفحة للمالك فقط.</p></section>`; return; }
   app.innerHTML = `<section class="panel"><h1>النسخ الاحتياطي</h1><div id="bkBox"><p class="muted">…</p></div></section>
     <section class="panel" id="bkRestorePanel"><h1>استرجاع نسخة احتياطية</h1><div id="bkRestore"><p class="muted">…</p></div></section>
@@ -10437,6 +10446,7 @@ const SL_WHY = { zero_price: "السعر صفر: راجعه", price: "السعر
 const SL_STATES = [["suggested", "تحتاج تأكيد"], ["unmatched", "بدون صنف مشابه"], ["auto", "مربوطة تلقائيًا"], ["confirmed", "مربوطة بتأكيد"], ["none", "ليست عندنا"]];
 
 async function viewSupplierLists() {
+  if (!isAt("#/supplier-lists")) return;
   const here = onThisScreen();
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الليستة والمقارنة</h1><a href="#/procurement">الطلبية</a></div>
     <p class="muted">ارفع ليستة كل مورد، ويعرض البرنامج خصم كل مورد للصنف الواحد جنب الآخر، والأعلى خصمًا مميّز. للمقارنة فقط: لا يتغيّر سعر، ولا يُرسل شيء لأي مورد.</p>
@@ -14110,6 +14120,7 @@ function changeAdvice(rows) {
     <p class="muted">${extra.length ? "بدّل الزائد بالناقص من الخزينة الرئيسية أو البنك." : "أحضر الناقص من الخزينة الرئيسية أو البنك."} تبديل فئة بفئة لا يغيّر مجموع الخزينة، فلا يُسجَّل حركة.</p>`;
 }
 async function viewChangeCount() {
+  if (!isAt("#/change-count")) return;
   const st = await api("/api/cash/change-count");
   const diffBadge = (v) => (!v ? `<span class="badge b-ok">✓</span>` : `<span class="badge ${v < 0 ? "b-err" : "b-warn"}"><bdi>${v < 0 ? "−" : "+"}${money(Math.abs(v))}</bdi></span>`);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>عدّ الفكة</h1><span>${esc(st.register_name)}</span></div>
@@ -14154,7 +14165,7 @@ async function viewChangeCount() {
       const saved = await api("/api/cash/change-count", { method: "POST", body: { denominations: den, note: form.note.value || null } });
       toast("✓ تم حفظ العدّ");
       await viewChangeCount();
-      $("#ccAdvice").innerHTML = changeAdvice(saved.rows);
+      if (isAt("#/change-count")) $("#ccAdvice").innerHTML = changeAdvice(saved.rows);
     } catch (err) { toast(err.message, true); btn.disabled = false; }
   });
   $("#ccDays")?.addEventListener("submit", async (e) => {
@@ -14671,6 +14682,7 @@ async function viewEstock() {
 }
 
 async function viewEstockInvoice(kind, id) {
+  if (!routeHash().startsWith(`#/estock/${kind}/`)) return;
   const inv = await api(`/api/estock/invoices/${kind}/${id}`), canRet = ME.permissions.includes("sales.return");
   const cost = inv.lines.some((l) => "cost" in l);
   app.innerHTML = `<section class="panel"><a href="#/estock?kind=${kind}">تاريخ إي ستوك</a>
@@ -14909,6 +14921,7 @@ async function estockPurchasesBelow(box, f, t, supplier, ours) {
 const PAY_M = { drawer: "نقدًا من الخزينة", cash: "نقدًا من خارج الخزينة", bank: "تحويل بنكي", cheque: "شيك", wallet: "إنستاباي / محفظة" };
 const LEDGER_KIND = { opening: "رصيد أول المدة", purchase: "فاتورة شراء", payment: "دفعة", return: "مرتجع", adjustment: "تسوية / إلغاء", discount: "خصم" };
 async function viewSuppliers() {
+  if (!isAt("#/suppliers")) return;
   const list = (await api("/api/suppliers/all")).suppliers, showBal = list.length && "balance" in list[0];
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الموردون</h1>
     ${ME.permissions.includes("suppliers.write") ? `<form id="supNew" class="row"><input name="name" lang="ar" placeholder="اسم المورد" required>
@@ -15179,6 +15192,7 @@ async function viewSupplierReturnInvoice() {
 }
 
 async function viewSupplierReturns(arg) {
+  if (!routeHash().startsWith("#/supplier-returns")) return;
   if (arg && arg !== "new") return viewSupplierReturn(arg);
   SR.gen++; SR.busy = false;                                   // a new screen: nothing asked before counts
   const canNew = ME.permissions.includes("purchases.approve"), money_ = ME.permissions.includes("suppliers.pay") || ME.permissions.includes("costs.read");
@@ -15417,6 +15431,7 @@ async function viewAudit() {
 const SH_REASON = { marked: ["b-warn", "⚠ مسجل ناقصًا"], below_min: ["b-warn", "⚠ تحت حد الطلب"], sold_out: ["b-err", "✕ نفد وكان يُباع"] };
 const shPct = (bp) => `${(bp / 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 async function viewShortages() {
+  if (!isAt("#/shortages")) return;
   const items = (await api("/api/shortages")).items;
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
   app.innerHTML = `<section class="panel" id="shRep"><div class="row between"><h1>النواقص (${items.length})</h1><div class="row">${ME.permissions.includes("shortages.book") ? `<a class="btn secondary" href="#/shortage-book">كشكول النواقص</a>` : ""}${reportTools("short")}</div></div>
@@ -15466,6 +15481,7 @@ const sbkItemName = (m) => {
 const sbkPreview = (p) => (p === "image" ? "صورة" : (p || ""));
 
 async function viewShortageBook() {
+  if (!isAt("#/shortage-book")) return;
   const st = await api("/api/shortage-book/settings");
   if (!st.enabled) return viewShortageBookClassic(st);
   app.innerHTML = `<section class="panel" id="sbk">
@@ -16773,6 +16789,7 @@ function firstCards(h, diff) {
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
   supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
 async function viewHome() {
+  if (!isAt("#/home")) return;
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
   const lvl = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
   setTimeout(() => $("#attBtn")?.addEventListener("click", async () => {
@@ -17618,6 +17635,7 @@ function openFeedback() {
   });
 }
 async function viewFeedback() {
+  if (!isAt("#/feedback")) return;
   const items = (await api("/api/feedback")).items, owner = ME.permissions.includes("users.manage");
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الشكاوى والمقترحات</h1>
       <div class="row"><button class="btn" id="fbNew">+ ملاحظة جديدة</button>${owner && items.length ? `<button class="btn secondary" id="fbDl">نزّلها (لإرسالها إلى التطوير)</button>` : ""}</div></div>
@@ -17698,6 +17716,7 @@ async function refreshBell() {
 }
 const NSEV = { error: ["b-err", "✕"], warning: ["b-warn", "⚠"], info: ["b-info", "ℹ"] };
 async function viewNotifications() {
+  if (!isAt("#/notifications")) return;
   const r = await api("/api/notifications?limit=100");
   const t = r.today;          // UX-28: today's voids and cash refunds over every shift (owner / manager)
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الإشعارات</h1>
@@ -17729,6 +17748,7 @@ function contrastWhite(hex) {
   return 1.05 / (0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b) + 0.05);
 }
 function viewMe() {
+  if (!isAt("#/me")) return;
   const p = PREFS, cur = (p.accent || "#0F5E54").toUpperCase();
   const themeChoice = p.estock_preview === "on" ? "estock" : p.theme;
   const radio = (name, v, label, extra = "") => `<label><input type="radio" name="${name}" value="${v}" ${p[name] === v ? "checked" : ""} ${extra}> ${label}</label>`;
@@ -17999,6 +18019,7 @@ async function viewUsers() {
 }
 
 async function viewUser(id) {
+  if (!isAt(`#/users/${id}`)) return;
   if (!ME.permissions.includes("users.manage") && !ME.permissions.includes("users.permissions")) { location.hash = "#/users"; return; }
   const [m, { roles }] = await Promise.all([api(`/api/users/${id}`), api("/api/users")]);
   const u = m.user, owner = u.role === "owner", mine = String(u.id) === String(ME.user.id);
