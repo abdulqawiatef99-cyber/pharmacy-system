@@ -4844,7 +4844,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         def perform():
             resp = J({"balance": Sales(db).customer_payment(
                 ctx, req.path_params["id"], _int(b.get("amount"), "amount"), b.get("note"),
-                method=str(b.get("method", "cash")), channel_id=b.get("channel_id") or None)})
+                method=str(b.get("method", "cash")), channel_id=b.get("channel_id") or None, place=b.get("place"))})
             return resp.status_code, resp.body.decode("utf-8")
 
         # Database-only operation; no await or external effect inside this transaction.
