@@ -76,6 +76,7 @@ class Sections(DBTestCase):
         eye, drops = self.item("SAMPLE C EYE DROPS", "أدوية"), self.item("SAMPLE D DROPS", "أدوية")
         plain, his = self.item("SAMPLE E 5MG", "أدوية"), self.item("SAMPLE F 20 TAB", "مستلزمات طبية")
         new = self.item("SAMPLE G SYRUP")
+        self.item("SAMPLE B 5 AMP 2ML", "حقن")                                      # he put its other size there
         self.assertEqual(sg.add_form_sections(self.db, self.ctx), [n for n, _ in sg.FORM_SECTIONS])
         self.assertEqual(sg.add_form_sections(self.db, self.ctx), [])               # a second press adds nothing
         where, r = self.where()
@@ -172,6 +173,8 @@ class TheScreen(APICase):
         ids = [cat.create_item(self.db, self.ctx, {"name_en": n, "public_price": 100, "location": "A1"})
                for n in ("SAMPLE A 20 TAB", "SAMPLE B 10 TAB", "SAMPLE C 5 AMP", "SAMPLE D DROPS")]
         card.set_category(self.db, self.ctx, ids, med)
+        inj = next(c["id"] for c in card.list_categories(self.db, self.ctx) if c["name"] == "حقن")
+        card.set_category(self.db, self.ctx, [cat.create_item(self.db, self.ctx, {"name_en": "SAMPLE C 5 AMP 2ML", "public_price": 100})], inj)      # its other size, put there by him
         out = run_node(self, SCRIPT, "owner", OWNER_PW, os.environ.get("PHARM_SHOTS", ""))
         self.assertEqual(out["groups"], ["حقن", "أقراص وكبسولات"])
         self.assertIn("1 صنف نقط", out["unclear"])

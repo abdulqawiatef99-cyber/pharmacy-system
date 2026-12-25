@@ -297,7 +297,7 @@ class TestSellingFromIt(Base):
             inv.post_movement(self.db, self.ctx, item_id=only_h, qty_delta=7, batch_id=b, movement_type="opening",
                               unit_cost=Decimal("1"))
         q = {r["id"]: r["stock_qty"] for r in alternatives.quick_items(self.db, self.ctx)["items"]}
-        self.assertEqual((q[only_h], q[self.pan]), (4, 13))          # pharmacy units only: not the 7 and 6 of the hospital
+        self.assertEqual((q[only_h], q[self.pan]), (0, 13))          # pharmacy units that can be sold: not the 7 and 6 of the hospital, nor the 4 past their date
         ranked = {r["id"]: r for r in alternatives.rank(self.db, self.ctx, [{"id": only_h}, {"id": self.pan}])}
         self.assertEqual(ranked[only_h].get("stock_qty", 0), 0)
 
