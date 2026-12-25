@@ -11682,14 +11682,14 @@ window.addEventListener("keydown", (e) => {                      // before the d
   }
   e.preventDefault(); e.stopImmediatePropagation();
   LATE.at = e.timeStamp;
-  if (key) LATE.code += e.key;
+  if (key && (LATE.code += e.key).length === 3) POS.f9.scans += 1;      // known for a scan from here on: a press that waited is not pressed for him
   if (e.key !== "Enter") return;
   if (LATE.code.length >= 3) { POS.scanAt = e.timeStamp; scanAfterF9(LATE.code, LATE.f9); }
   LATE.f9 = null;
 }, true);
 async function scanAfterF9(code, f9) {
-  f9.scans += 1;
   await f9.done;
+  while (POS.completing) await POS.f9.done;      // the press that waited had begun already when the code was known for one: its answer is the sale's
   if (SALE?.id === f9.sale) {                    // it was not sold: the box may be his or the next one's, so it goes on neither, and he is told
     const found = await findItems(code, 8, "first", true, true).catch(() => null), rows = found?.items || [];
     if (typeof scanMissed === "function") return scanMissed(code, rows, "مُسح بعد «إتمام البيع»، ولم يتم البيع", f9.sale);      // the red line that waits for his hand, once it is there
@@ -13121,6 +13121,7 @@ async function complete(findings = null) {
           SALE = now; renderCart(); renderSide();      // the new total on the screen, so the next press sells it
           toast("الفاتورة اتغيرت — راجع الإجمالي واضغط إتمام البيع تاني", true);
         } else setTimeout(() => {          // checked again when it runs: the screen must still be on that same invoice
+          if (f9.scans) return;            // and no box was scanned since (Codex P2 on #1024)
           if (SALE?.id === waited.id && SALE.version === waited.version && SALE.total === waited.total && !POS.completing) complete();
         }, 0);
       }

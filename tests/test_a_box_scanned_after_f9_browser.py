@@ -85,6 +85,16 @@ REFUSED = HEAD + r"""
   // F9 pressed twice, and a box behind it: the press that waited does not sell by itself. With no box behind it, it does, as before
   await one(); await f9(); await p.keyboard.press('F9'); await send([...NEXT, 'Enter']); await answer(); await wait(500); out.waited = !!go; if (go) await answer(); await seenIt(); await close();
   await one(); await f9(); await p.keyboard.press('F9'); free(); await wait(600); out.alone = !!go; if (go) await answer();
+  // the same, and the refusal comes in the middle of the code: after its fifth key, and after its second, while the press that waited reads the invoice again
+  const keys = [...NEXT, 'Enter']; let read = null, readOn = null; await p.route(/\/api\/sales\/[^/]+$/, async (r) => { if (r.request().method() === 'GET') await read; await r.continue(); });
+  await close(); out.middle = [];
+  for (const cut of [5, 2]) {
+    await one(); await f9(); await p.keyboard.press('F9'); read = cut === 2 && new Promise((ok) => { readOn = ok; }); await send(keys.slice(0, cut)); free(); await wait(200); await send(keys.slice(cut), 6); await wait(100); readOn?.(); read = null; await wait(500);
+    out.middle.push(!!go); if (go) await answer(); await seenIt(); await close();
+  }
+  // that press is selling already when the code is known for one: the sale is done, so the box is the next customer's
+  const sold = await one(); await f9(); await p.keyboard.press('F9'); await send(keys.slice(0, 1)); refuse = false; free(); await wait(200); while (!go) await wait(20); await send(keys.slice(1), 6); await answer(); await wait(450);
+  out.then = { first: sold, next: await on() }; refuse = true; await close(); await one();
   // the sale asks for an approval: what is typed at any pace is the PIN's
   await p.unroute(/\/api\/sales\/[^/]+\/complete$/); await p.route(/\/api\/sales\/[^/]+\/complete$/, (r) => r.fulfill({ status: 403, json: { error: { code: 'approval_required', message: 'x', details: { permission: 'sales.credit', label: 'x', challenge: 'c' } } } }));
   await p.route('**/api/approvers?**', (r) => r.fulfill({ json: { approvers: [{ id: '1', full_name: 'x', role_name: 'y' }], owner_only: false } }));
@@ -141,3 +151,5 @@ class TestABoxScannedAfterF9(APICase):
             self.assertIn("لم يُضف إلى الفاتورة: CORVANOL 5MG 30 TAB", out["again"]["said"])
         self.assertEqual((out["after"]["first"], self.on(out["after"]["first"])[1]), (out["after"]["open"], ["Zentrovex x1", "Corvanol x1"]))
         self.assertEqual((out["waited"], out["alone"], out["pin"]), (False, True, "9753"))
+        self.assertEqual(out["middle"], [False, False])
+        self.assertEqual((self.on(out["then"]["first"]), self.on(out["then"]["next"])[1]), (("completed", ["Zentrovex x1"]), ["Corvanol x1"]))
