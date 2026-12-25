@@ -313,6 +313,10 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
         return before
     if "hidden" in d and bool(d["hidden"]) != bool(before.get("hidden")):
         ctx.require("items.hidden")          # hiding or showing an item is the hidden-items right (#324 X12)
+    if d.get("status") == "active" and before["status"] != "active":
+        from .merge_items import pairs
+        if item_id in pairs(db, ctx.org_id):         # its code and its units are on the other card: only taking the merge back wakes it
+            raise Conflict(msg("catalog.merged_item"), code="merged_item")
     if d.get("is_service") and not before.get("is_service") and db.one(
             "SELECT 1 FROM stock_movements WHERE org_id=? AND item_id=? LIMIT 1", (ctx.org_id, item_id)):
         # a service sells with no batch, expiry, recall hold or stock movement, and its past sales would be

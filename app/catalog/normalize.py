@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import lru_cache
 
 from ..core.numbers import DIGIT_TABLE as _AR_DIGITS          # the same table as the parse point
@@ -95,9 +96,13 @@ _NOISE = {"new", "جديد", "the", "and", "for", "of", "film", "coated", "fc",
 _MODIFIERS = {"sr", "xr", "er", "mr", "cr", "retard", "forte", "extra", "plus", "fort",
               "junior", "pediatric", "kids", "adult", "night", "cold", "duo", "max",
               "اكسترا", "فورت", "بلس", "نايت", "جونيور", "اطفال", "كولد",
+              # a word more, and it is another medicine of the brand: «كونكور 5» and «كونكور 5 بلاس»
+              "بلاس", "كو", "co", "كومب", "كومبو", "comp", "combo", "ماكس", "ريتارد", "الترا", "ultra", "ادفانس", "ادفانسد", "ادفانسيد", "advance", "advanced",
               # the men's and the women's of one brand are two boxes, and in a long name one letter stands between them
               "man", "men", "مان", "رجال", "رجالي", "للرجال", "woman", "women", "ومان", "سيدات", "للسيدات", "حريمي", "نسايي", "نساء", "للنساء"}
 _MOD_CANON = {"اكسترا": "extra", "فورت": "forte", "fort": "forte", "بلس": "plus",
+              "بلاس": "plus", "كو": "co", "كومب": "comp", "كومبو": "comp", "combo": "comp", "ماكس": "max", "ريتارد": "retard", "الترا": "ultra",
+              "ادفانس": "advance", "ادفانسد": "advance", "ادفانسيد": "advance", "advanced": "advance",
               "نايت": "night", "جونيور": "junior", "اطفال": "kids", "pediatric": "kids",
               "كولد": "cold", "man": "men", "مان": "men", "رجال": "men", "رجالي": "men", "للرجال": "men",
               "woman": "women", "ومان": "women", "سيدات": "women", "للسيدات": "women", "حريمي": "women", "نسايي": "women", "نساء": "women", "للنساء": "women"}
@@ -116,6 +121,11 @@ class ParsedName:
     modifiers: frozenset[str] = frozenset()
     skeleton: str = ""
     price: str | None = None          # written inside the name by a supplier («... 20 قرص 640ج»)
+
+    def around_price(self) -> tuple[str, str, int] | None:
+        """What is written before the price inside the name, what is after it, and the price in piasters: next month only the last one is new."""
+        m = _P_PRICE.search(f" {self.norm} ") if self.price else None
+        return (m.string[:m.start()].strip(), m.string[m.end():].strip(), int(Decimal(self.price) * 100)) if m else None
 
 
 _N_THOUSAND = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")       # «1,000» is a thousand, as the sale reads it (app/sales/named.py)
@@ -280,15 +290,18 @@ def parse_name(raw: str) -> ParsedName:
         modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)), price=paid and paid[1] + (paid[2] or ""))
 
 
-_RAW_PRICE = re.compile(r"\s*[-\u2013]?\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:\s?\.?\s?م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
+# «ج.م» and «ج م» are pounds, «جم» is grams
+_RAW_PRICE = re.compile(r"\s*([-\u2013]?)\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:(?:\s?\.\s?|\s)م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
 
 
 def new_card_name(raw: str) -> dict:
-    """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language."""
-    price = parse_name(raw).price
-    if price:
-        raw = _RAW_PRICE.sub(lambda m: " " if normalize_text(m[1]) == price else m[0], raw)
-    name = " ".join(raw.split())
+    """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language. A number before «ج» is
+    surely the price when a dash stands before it, or when the name says a strength, a size, a count or a shape that is not sold by the gram. In
+    «زانلاك لبن 400ج» it may be the grams of the tin: it stays, and the person sees it in the box before he saves."""
+    p = parse_name(raw)
+    sure = p.strength or p.content or p.pack_count or p.form not in (None, "powder")
+    name = _RAW_PRICE.sub(lambda m: " " if m[1] or sure and normalize_text(m[2]) == p.price else m[0], raw)
+    name = " ".join((re.sub(r"\(\s*\)|\[\s*\]", " ", name) if name != raw else raw).split()) or " ".join(raw.split())
     arabic = len(re.findall("[\u0621-\u064a]", name)) > len(re.findall("[A-Za-z]", name))                    # «زانبين XR 5 مجم» is an Arabic name
     return {"name_ar" if arabic else "name_en": name}
 
