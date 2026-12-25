@@ -649,8 +649,10 @@ class Purchasing:
                     l["stock_qty"] = l["expired_qty"] = l["on_hand_qty"] = None
             if with_candidates and l["match_status"] in ("suggested", "unmatched"):
                 cands = matching.fuzzy_candidates(self.db, ctx.org_id, l["raw_name"], 5)
-                if l["item_id"] and l["item"] and all(c.item_id != l["item_id"] for c in cands):
-                    # found by its barcode or the supplier's code, and written under another name: shown too, or nobody could say yes to it
+                if l["item_id"] and l["item"] and (l["match_method"] == "alias" or all(c.item_id != l["item_id"] for c in cands)):
+                    # found by its barcode or the supplier's code, and written under another name: shown too, or nobody could say yes to it. And what a
+                    # person said of this writing at another price stands first, with the reason beside it
+                    cands = [c for c in cands if c.item_id != l["item_id"]]
                     cands.insert(0, matching.Candidate(l["item_id"], l["item"]["name_en"] or l["item"]["name_ar"], matching.paper_score(
                         self.db, ctx.org_id, l["item_id"], l["raw_name"]), [l["match_method"]]))
                 l["candidates"] = [c.__dict__ for c in cands]
