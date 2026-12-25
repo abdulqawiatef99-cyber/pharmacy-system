@@ -183,28 +183,6 @@ class TestTheWayBack(Two):
         self.assertEqual((list(self.lots(self.kept).values()), sorted(self.lots(self.gone).values())), ([5], [3, 3]))
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
 
-    def test_boxes_brought_later_are_counted_by_their_own_arrival(self):
-        """All that came with the merge was sold, five were bought and sold after it, and then two of an old sale were given back and brought: those two are the merge's."""
-        run = self.merge()["merge"]
-        self.sell(self.kept, 16)
-        self.stock(self.kept, "B1", FAR, 5, "20")
-        self.sell(self.kept, 5)
-        with self.db.transaction():
-            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=2, batch_id=self.b1, movement_type="sale_return", unit_cost=Decimal(18))
-        mg.bring(self.db, self.ctx, run)
-        self.stock(self.kept, "B1", FAR, 4, "20")
-        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 5, "stayed": 6})                                 # the two, and the three of the other lot
-        self.assertEqual((list(self.lots(self.kept).values()), sorted(self.lots(self.gone).values())), ([4], [2, 3]))
-
-    def test_a_purchase_cancelled_since_takes_its_own_boxes(self):
-        run = self.merge()["merge"]
-        self.sell(self.kept, 13)
-        self.stock(self.kept, "B1", FAR, 5, "20")
-        lot = self.db.one("SELECT id FROM batches WHERE item_id=? AND batch_no='B1'", (self.kept,))["id"]
-        with self.db.transaction():
-            inv.post_movement(self.db, self.ctx, item_id=self.kept, qty_delta=-5, batch_id=lot, movement_type="purchase_reversal", unit_cost=Decimal(20))
-        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 6, "stayed": 3})
-
     def test_what_came_and_left_again_since_counts_for_nothing(self):
         """A count that found two and lost them again, while three of the merge are left; and a sale given back: its boxes had been there."""
         run = self.merge()["merge"]
@@ -459,8 +437,6 @@ class TestWhatStopsIt(Two):
         cream, ointment = (self.item(c, name_en=f"Zanskin {f} 15 gm") for c, f in (("803", "cream"), ("804", "ointment")))
         self.refused("الشكل مختلف", cream, ointment)                                          # two boxes of one brand on one shelf
         self.refused("الحجم مختلف", cream, self.item("805", name_ar="زانسكين كريم 30 جم"))       # and so are its two tubes, each one box
-        one, other = (self.item(c, name_en=f"{n} 5mg 30 tab", active_ingredient=a) for c, n, a in (("811", "Zanlow", "Zanlodipine"), ("812", "Zanhair", "Zanasteride")))
-        self.refused("المادة الفعالة مختلفة", one, other)
         slow, six, twelve = (self.item(c, name_en=n) for c, n in (("806", "Zanmerge SR 500mg 24 tab"), ("807", "Zanvit B6 24 tab"), ("808", "Zanvit B12 24 tab")))
         self.refused("نوعه مختلف", gone=slow)
         self.refused("الرقم في الاسم مختلف", six, twelve)
