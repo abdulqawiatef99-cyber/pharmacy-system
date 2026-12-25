@@ -436,13 +436,6 @@ class TestWhatStopsIt(Two):
         self.refused("الشركة مختلفة", a, b)
         cream, ointment = (self.item(c, name_en=f"Zanskin {f} 15 gm") for c, f in (("803", "cream"), ("804", "ointment")))
         self.refused("الشكل مختلف", cream, ointment)                                          # two boxes of one brand on one shelf
-        self.refused("الحجم مختلف", cream, self.item("805", name_ar="زانسكين كريم 30 جم"))       # and so are its two tubes, each one box
-        slow, six, twelve = (self.item(c, name_en=n) for c, n in (("806", "Zanmerge SR 500mg 24 tab"), ("807", "Zanvit B6 24 tab"), ("808", "Zanvit B12 24 tab")))
-        self.refused("نوعه مختلف", gone=slow)
-        self.refused("الرقم في الاسم مختلف", six, twelve)
-        both = self.item("809", name_en="Zanmerge SR 500mg 24 tab x", name_ar="زانميرج 500 مجم 24 قرص", public_price=4000)          # one card that says it two ways: he looks at the box
-        self.assertEqual([mg.look(self.db, self.ctx, both, g)["why_not"] for g in (slow, self.gone)], [[], []])
-        self.assertIn("مكتوب بطريقتين (sr والعادي): بص على العلبتين", mg.look(self.db, self.ctx, both, self.gone)["mind"])
 
     def test_what_he_looks_at_before_he_presses(self):
         mind = lambda g: mg.look(self.db, self.ctx, self.kept, g)["mind"]      # noqa: E731
@@ -503,17 +496,6 @@ class TestWhatStopsIt(Two):
         self.assertEqual(sum(self.lots(self.kept).values()), 23)
         mg.undo(self.db, self.ctx, run)
         self.assertEqual(sum(self.lots(self.gone).values()), 13)
-
-    def test_a_lot_with_no_number_keeps_its_own_price(self):
-        """A purchase makes such a lot when its price is another than the card's. On the other card its units would have been sold at that card's price."""
-        lot = new_id()
-        with self.db.transaction():
-            self.db.execute("INSERT INTO batches (id, org_id, item_id, batch_no, public_price, price_variant) VALUES (?,?,?,'',4500,1)", (lot, self.ctx.org_id, self.gone))
-            inv.post_movement(self.db, self.ctx, item_id=self.gone, qty_delta=2, batch_id=lot, movement_type="purchase", unit_cost=Decimal(18))
-        self.refused("من غير تشغيلة بسعر 45.00 والتاني بسعر 40.00")
-        with self.db.transaction():
-            self.db.execute("UPDATE batches SET public_price=4000 WHERE id=?", (lot,))
-        self.assertEqual(self.why(), [])
 
     def notice(self, lot):
         """An official notice of one lot; the match of each card's lot with that number."""

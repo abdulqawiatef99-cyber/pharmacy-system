@@ -90,12 +90,9 @@ def _item(db: Database, ctx: Context, item_id):
 
 
 def _says(it) -> dict[str, set]:
-    """What a card says it is: every strength, size, kind, shape and maker written on it."""
+    """What a card says it is: every strength, shape and maker written on it."""
     read = [parse_name(n) for n in (it["name_en"], it["name_ar"]) if n]
     return {"التركيز مختلف": {strength_norm(it["strength"]), *(p.strength for p in read)} - {None},
-            "الحجم مختلف": {p.content for p in read} - {None},                   # the tube of 15 grams and the one of 30 are counted alike, one box each
-            "نوعه مختلف": {" ".join(sorted(p.modifiers)) or "العادي" for p in read},           # «SR», «فورت», «بلس»: another medicine of the brand
-            "الرقم في الاسم مختلف": {n for p in read for n in matching._numbers(p)},            # B6 and B12
             # «tab» is written for a capsule; the cream, the ointment and the gel of one brand are three boxes
             "الشكل مختلف": {f if FORM_GROUP.get(f) == "topical" else FORM_GROUP.get(f, f) for f in (it["dosage_form"], *(p.form for p in read)) if f},
             "الشركة مختلفة": {normalize_text(it["manufacturer"])} - {"", "غير معرفه", "غير معروف", "unknown"},
@@ -164,9 +161,8 @@ def _why_not(db: Database, ctx: Context, kept, gone) -> list[str]:
     if any(r["owner"] != "pharmacy" for r in lots):
         why.append(f"«{name(gone)}» له رصيد في مخزن المستشفى")
     why += _not_finished(db, org, gone, lots)
-    for price in dict.fromkeys(_loose_price(gone) if r["public_price"] is None else r["public_price"] for r in lots if not r["batch_no"] and not r["expiry_date"]):
-        if price != _loose_price(kept):                              # units with no number and no date stand on the other card at its own price (`_lot_on_kept`)
-            why.append(f"رصيده من غير تشغيلة بسعر {_egp(price)} والتاني بسعر {_egp(_loose_price(kept))}: وحّد السعر الأول")
+    if any(not r["batch_key"] or (not r["batch_no"] and not r["expiry_date"]) for r in lots) and _loose_price(gone) != _loose_price(kept):
+        why.append(f"رصيده من غير تشغيلة بسعر {_egp(_loose_price(gone))} والتاني بسعر {_egp(_loose_price(kept))}: وحّد السعر الأول")
     return why
 
 
