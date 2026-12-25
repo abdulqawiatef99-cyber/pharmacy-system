@@ -254,7 +254,7 @@ def _discount(q):
 
 def _void(q):
     s = q.sale()
-    seen = s and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
+    seen = s and q.ctx.can("sales.read") and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
     return [*q.whose(s),
             (msg("approval.fact_total"), q.money(s["total"]) if seen else None),
             (msg("approval.fact_reason"), q.typed("reason"))]
@@ -390,10 +390,11 @@ def _balance(q):
 
 def _to_credit(q):
     s = q.sale()
-    seen = s and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
+    seen = s and q.ctx.can("sales.read") and (s["created_by"] == q.ctx.user_id or q.ctx.can("sales.totals"))
     return [*q.whose(s),
             (msg("approval.fact_customer"), _named(q, "customers", s["customer_id"]) if seen else None),
-            (msg("approval.fact_credit"), q.money(s["paid_cash"]) if seen else None),
+            # exact, as delivery_credit.to_credit writes it: the cash rounding leaves with the cash
+            (msg("approval.fact_credit"), q.money(s["paid_cash"] - (s["rounding"] or 0)) if seen else None),
             (msg("approval.fact_reason"), q.typed("reason"))]
 
 
