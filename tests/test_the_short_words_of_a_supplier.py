@@ -1,5 +1,5 @@
 """«40 م» for milligrams, «60 ملل» for millilitres, «30 ق» for tablets, «جيل» for a gel: the short words of a supplier (25/12/2026). None of the 220 names that carry
-one, in a list of 2,751, was linked to a card that writes them whole, and 143 were answered with another item or with none. Invented names."""
+one, in a list of 2,751, was linked to a card that writes them whole, and 134 were answered with another item or with none. Invented names."""
 import unittest
 
 from app.catalog import matching, service as cat
