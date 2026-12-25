@@ -12419,19 +12419,20 @@ function addItem(item, packs, units, scanned = false, note = "", box = null, sid
   if (refuseSuspended(item)) return;
   const back = scanned || !SALE || (sid && !item.press) ? null : wordsUsed(item.press);
   if (!sid && movingOn()) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); back?.(); });
-  const on = sid || SALE.id, line = { ...item, box, sid: on }, work = addPosLine(line, packs, units, scanned, note);
-  return trackPosAdd(Object.assign(!back ? work : work.then((r) => { if (!line.added) back(); return r; },
-    (er) => { if (!back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; }), { sid: on }));
+  const on = sid || SALE.id;
+  let work = addPosLine({ ...item, box, sid: on }, packs, units, scanned, note);
+  if (back) work = work.catch((er) => { if (!back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });
+  return trackPosAdd(Object.assign(work, { sid: on }));
 }
 
 // The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
-// that came in the middle of the next name took its first letters, what was left of it («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
-// press: an Enter whose search was on its way until now. Its words stand in the box still, and what he typed behind them, or over them, is the next name.
-// Gives back what to do when the box is not added: the words return, unless he has typed since (false: the refusal has to say of what it speaks)
+// that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
+// press: an Enter whose search was on its way until now. Its words stand in the box still, and what he has typed behind them, or over them, is the next name.
+// Gives what to do when the box is refused: its words come back, or false when he has typed since, and then the refusal says which box it speaks of
 function wordsUsed(press) {
   const q = press ? press.q : $("#posQ"), all = q?.value || "", words = !press ? all : press.over || !all.startsWith(press.words) ? "" : press.words;
   if (press) press.words = "";
-  if (!words) return () => true;
+  if (!words) return () => !press;                 // no words were there to come back, or he has written over them
   const searched = q.dataset.searched;
   let since = words !== all;
   q.value = all.slice(words.length); delete q.dataset.searched;
@@ -12456,7 +12457,6 @@ async function addPosLine(item, packs, units, scanned, note = "") {
     if (!lot || SALE?.id !== sid) return;
     update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { ...body, box: undefined, lot: lot.key } });
   }
-  item.added = true;                             // on its invoice, whatever is drawn of it (addItem)
   // what he has to know of this box is said wherever its answer finds him, with the box's name when it is not the one under his eyes: scanned just before
   // Insert, or answered after the box scanned behind it, «بوصفة طبية فقط» and the note of the item were never said (24/12/2026)
   const it = update.lines.find((l) => l.item_id === item.id)?.item || {}, left = SALE?.id !== sid || !$("#posCart"), older = !left && update.version < SALE.version;
