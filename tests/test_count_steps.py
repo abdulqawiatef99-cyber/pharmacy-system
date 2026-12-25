@@ -108,7 +108,7 @@ const { chromium } = require('playwright');
     await p.waitForSelector('#cntQty');
     if (q === '3') await shot('entry-1366');
     await p.locator('#cntQty').fill(q);
-    await Promise.all([p.waitForResponse((r) => r.url().includes('/items?offset=0&limit=1') && !r.url().includes('200')),
+    await Promise.all([p.waitForResponse((r) => r.url().endsWith('/items?offset=0&limit=1')),
       p.locator('#cntSave').click().then(() => again && p.locator('dialog[open] button[value=replace]').click())]);
   };
   await count(codeA, '10');
