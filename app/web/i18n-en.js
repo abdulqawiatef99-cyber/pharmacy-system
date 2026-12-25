@@ -2011,6 +2011,7 @@ window.I18N_EN = {
 "قراءة آلية": "Machine reading",
 "قراءة آلية — راجع كل القيم": "Machine reading — review every value",
 "قراءة الفاتورة": "Read the invoice",
+"✓ الفاتورة اتقرت: هتلاقيها في «الشراء»": "✓ The invoice has been read: it is under “Purchasing”",
 "قرب انتهاء الصلاحية": "Expiry soon",
 "قسم جديد": "New section",
 "إغلاق البرنامج": "Close the program",
