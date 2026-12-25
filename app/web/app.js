@@ -970,10 +970,12 @@ async function askApproval(details, message, method, path, operation) {
   if (summary?.method === "GET") { method = "GET"; path = summary.target; operation = undefined; }
   // only who really holds what is asked (a discount: whose own limit covers it); ownerOnly: no manager holds it
   let list = [], ownerOnly = false;
+  const here = pressedHere();
   try {
-    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`);
+    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`, { settleAfterNavigation: true });
     list = r.approvers; ownerOnly = r.owner_only;
   } catch { /* offline */ }
+  if (!here()) return false;                       // he has left meanwhile: no box on another screen, and what waits for this answer hears it (whileHere)
   if (!list.length) {
     if (ownerOnly) toast(`${message}. المالك فقط يستطيع الموافقة على هذا، وليس له رقم سري بعد — يضبطه من صفحة "حسابي"`, true);
     else toast(`${message}. لا يوجد مالك أو مدير لديه رقم سري للموافقة — يضبط المالك رقمه من صفحة "حسابي"`, true);
@@ -1085,6 +1087,7 @@ function onceKey(method, apiPath, bodyText) {
 }
 onceKey.applies = (method, apiPath, bodyText) => method === "POST" && bodyText !== undefined && ONCE_PATHS.some((re) => re.test(apiPath));
 let navigation = 0;
+const LEAVING = new Set();                      // whileHere
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
   const id = navigation, hash = routeHash();
@@ -1863,6 +1866,7 @@ async function route() {
   const stood = !navigation && !location.hash ? STAND.last(2) : null;
   if (stood) history.replaceState(null, "", stood.hash);
   navigation++;
+  LEAVING.forEach((tell) => tell());           // the reads of the screen before this one are given up here (onThisScreen): who waits for one hears it
   openAtPlace();
   LINK.page = "";
   routeRan();
@@ -13339,6 +13343,23 @@ function currentPayments() {
 const isDiscField = (el) => !!(el?.dataset?.disc || el?.dataset?.damt || el?.id === "posInvDisc" || el?.id === "posInvAmt");
 // a box of the invoice with the cursor in it saves what he typed when the cursor leaves it: opening another invoice does that too, for the same boxes as complete()
 const saveTyped = (el = document.activeElement) => { if (el?.dataset?.dl || el?.dataset?.pa || el?.closest?.("[data-qline], [data-qty]") || isDiscField(el)) el.blur(); };
+// A read belongs to the screen it was asked on: when he has left that screen it never comes back (api). «إتمام البيع» waited for one for good, and when he was back the sale screen
+// looked as always, but every box he scanned was on no invoice, with no word, and the button did nothing, until the page was loaded again (25/12/2026). What it reads ends here with the screen
+function whileHere(work) {
+  let go;
+  const left = new Promise((ok) => LEAVING.add(go = () => ok(null)));
+  return Promise.race([work(), left]).finally(() => LEAVING.delete(go));
+}
+// He pressed «إتمام البيع» and went to another screen before the program had answered: nothing was sold, the invoice stood open with the boxes he had handed over,
+// and nothing said so (25/12/2026). He is told where he stands
+function sayUnsold(sid) {
+  if (SALE?.id === sid && SALE.lines.length) toast("لم يتم البيع — خرجت من شاشة البيع قبل إتمامه. ارجع إلى الفاتورة واضغط «إتمام البيع» مرة أخرى", true);
+}
+function leftUnsold(sid) {
+  if (SALE?.id === sid && $("#posDone")) return false;
+  sayUnsold(sid);
+  return true;
+}
 async function complete(findings = null) {
   if (!SALE || !$("#posDone")) return;
   // A press while the last one is still working is kept, not thrown away. A refusal reloads the invoice and the
@@ -13357,7 +13378,7 @@ async function complete(findings = null) {
   const btn = $("#posDone");
   // a second press sees that it is working: a button that looks dead is what the owner pressed twice (night 06/12)
   if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
-  const sid = SALE.id;
+  const sid = SALE.id, here = onThisScreen();
   try {
     // A delivery field or discount still being typed must dispatch its change before the till is frozen.
     posScanStop?.flush?.();                       // typing held back by the scan detector goes back first
@@ -13368,7 +13389,9 @@ async function complete(findings = null) {
     // the typed text is not saved: the screen shows the invoice as it is now and the cashier presses again.
     if (active && (active.closest?.("[data-qline], [data-qty]") || isDiscField(active))) {
       let now = null;
-      try { now = await api(`/api/sales/${sid}`); } catch { now = null; }
+      try { now = await whileHere(() => api(`/api/sales/${sid}`)); } catch { now = null; }
+      // he left before it was read, and the invoice may still stand while the next screen comes: whether another screen changed it is not known, so nothing is sold on what he typed
+      if (!here()) { sayUnsold(sid); return; }
       if (now && SALE?.id === sid && now.version !== SALE.version) {
         POS.again = false;                       // not a refused completion: the cashier looks first
         SALE = now; renderCart(); renderSide();
@@ -13390,7 +13413,7 @@ async function complete(findings = null) {
       toast(`لم يتم البيع — ${why}. راجع الفاتورة واضغط تاني`, true);
       return;
     }
-    if (SALE?.id !== sid || !SALE.lines.length || !$("#posDone")) { POS.again = false; return; }
+    if (leftUnsold(sid) || !SALE.lines.length) { POS.again = false; return; }
     while (await finishSale(findings, sid)) { /* retry with the reason the cashier entered */ }
   } catch (er) { toast(er.message, true); }
   finally {
@@ -13433,7 +13456,7 @@ async function complete(findings = null) {
 async function finishSale(findings, sid) {
   app.inert = true;
   const saved = await POS.saving;
-  if (SALE?.id !== sid || !$("#posDone")) return;
+  if (leftUnsold(sid)) return;
   if (saved === false) {                                // a field not saved: no sale at the old total (Codex #400), and the press says so
     const why = String(POS.refused || "آخر تعديل لم يُحفظ").replace(/[\s.،,]+$/u, "");
     POS.saving = POS.refused = null;
@@ -13460,11 +13483,12 @@ async function finishSale(findings, sid) {
   const payments = currentPayments();
   if (!findings) {
     const r = await api(`/api/sales/${sid}/check`, { method: "POST", body: {} });
-    if (SALE?.id !== sid || !$("#posDone")) return;
+    if (leftUnsold(sid)) return;
     const blocking = r.findings.filter((f) => ["override", "block", "acknowledge", "confirm", "forbid"].includes(f.requires));
     // launch day 21/11 (owner): only a real risk stops the sale; «no data» notes (no active ingredient, no
     // interaction list) and look-alike hints never ask for a click
     if (blocking.length || r.findings.some((f) => f.code === "item_recall_pending")) {   // a recall: always shown
+      if (!location.hash.startsWith("#/pos")) { sayUnsold(sid); return; }      // the next screen is coming: a warning drawn on the one he left goes with it, unread
       renderCart(r.findings); return;
     }
     findings = r.findings;
@@ -13510,7 +13534,7 @@ async function finishSale(findings, sid) {
     toast(`✓ تم البيع — فاتورة رقم ${done.sale_no}${done.kind === "delivery" ? (done.delivery?.cash_due ? ` (توصيل: ${money(done.delivery.cash_due)} ج نقدي مع مندوب التوصيل حتى يسلّمها)` : " (توصيل: مدفوعة من غير نقدي، مفيش فلوس مع المندوب)") : ""}`);
     if (SALE?.id === sid) SALE = null;
     try {
-      if (location.hash.startsWith("#/pos")) await viewPos(true, sid);
+      if (location.hash.startsWith("#/pos")) await whileHere(async () => { await viewPos(true, sid); });
     } catch {
       // the sale is saved; a screen that did not redraw must not be reported as a failed sale
       toast("تم البيع، لكن الشاشة لم تتحدث — افتح شاشة البيع من جديد", "warn", 8000);
@@ -13543,12 +13567,12 @@ async function finishSale(findings, sid) {
     if (["price_changed", "payment_mismatch", "stale_version"].includes(er.code)) {
       try {
         const was = SALE.total;
-        await askSale(""); renderCart(); renderSide();
+        await whileHere(() => askSale("")); renderCart(); renderSide();
         if (er.code === "payment_mismatch" && SALE.total !== was) toast("تغيّر إجمالي الفاتورة، راجع الإجمالي الجديد ثم أتمم البيع", true);
       } catch { /* the message is already shown */ }
     }
     if (er.code === "credit_only_customer") {      // marked «آجل فقط» since the screen was drawn: show it as it is now
-      try { posPay().why = null; await askSale(""); renderCart(); renderSide(); } catch { /* the message is already shown */ }
+      try { posPay().why = null; await whileHere(() => askSale("")); renderCart(); renderSide(); } catch { /* the message is already shown */ }
     }
     if (er.code === "delivery_details") {      // the cursor where the answer is typed
       POS.details = true; $("#posDetails")?.classList.add("on"); $("#posDetailsToggle")?.setAttribute("aria-expanded", "true");
