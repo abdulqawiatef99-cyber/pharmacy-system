@@ -115,7 +115,7 @@ class TestHisDoors(APICase, Told):
     def test_the_shortage_opens_its_closing_and_what_he_opened_is_read(self):
         self.s = Sales(self.db)                                          # the two cases this one stands on give that name to two things
         shift = self.short()
-        for _ in range(8):                                               # the days after it, all closed right, and one open now
+        for _ in range(31):                                              # the shifts after it, all closed right, more than the list shows by itself; and one open now
             CashDrawer(self.db).open(self.mgr, 4_988_000)                # what the closing before it left
             CashDrawer(self.db).close(self.mgr, 4_988_000)
         CashDrawer(self.db).open(self.mgr, 4_988_000)
@@ -139,6 +139,18 @@ class TestHisDoors(APICase, Told):
         self.assertEqual((o["pressedAgain"], o["afterAll"]), (0, []))
         self.assertRegex(o["first"], r" 1 فاتورة")
         self.assertRegex(o["day"], r"^عدد الفواتير 1 وملغاة 1$")
+
+    def test_the_closing_that_is_asked_for_is_in_the_list_however_old(self):
+        drawer, shift = CashDrawer(self.db), self.short()
+        for _ in range(3):
+            drawer.open(self.mgr, 4_988_000)
+            drawer.close(self.mgr, 4_988_000)
+        listed = lambda **more: [r["id"] for r in drawer.recent(self.ctx, 3, **more)]      # noqa: E731
+        last = listed()
+        self.assertNotIn(shift, last)
+        self.assertEqual((listed(closing=shift), listed(closing=last[1]), listed(closing="nothing")), ([*last, shift], last, last))
+        _, stranger = self.second_tenant()
+        self.assertEqual(CashDrawer(self.db).recent(stranger, closing=shift), [])                                # another pharmacy's is nobody's here
 
     def test_the_answer_names_them_for_the_owner_only_when_the_list_is_opened(self):
         self.short()

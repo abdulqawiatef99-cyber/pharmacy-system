@@ -5063,7 +5063,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         value = req.query_params.get("register")
         register_id = _int(value, "الخزينة") if value else None
-        return J(await off_loop(lambda: {"shifts": CashDrawer(db).recent(ctx, register_id=register_id),
+        return J(await off_loop(lambda: {"shifts": CashDrawer(db).recent(ctx, register_id=register_id, closing=req.query_params.get("closing")),
                                          "drawer_totals": money.drawer_totals(db, ctx)}))
 
     @handler

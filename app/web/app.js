@@ -13821,7 +13821,7 @@ function walkCount(form, count) {
 }
 // the door of a shortage: the shift's page at that closing, not at the shift that is open now
 async function viewShiftAt(id) {
-  await viewShift();
+  await viewShift({ closing: id });
   const row = id && $(`#shHist tr[data-closing="${id}"]`);
   if (!row) return;
   row.classList.add("sel");
@@ -13836,7 +13836,7 @@ async function viewShift(opts = {}) {
   }
   const seeAll = ME.permissions.includes("cash.see_expected"), keeps = ME.permissions.includes("cash.manage");
   const management = ["owner", "manager"].includes(ME.role);
-  const shiftList = seeAll && (!unbound || management) ? await api("/api/cash/shifts") : { shifts: [] };
+  const shiftList = seeAll && (!unbound || management) ? await api(`/api/cash/shifts${opts.closing ? `?closing=${encodeURIComponent(opts.closing)}` : ""}`) : { shifts: [] };
   const recent = shiftList.shifts;
   const accs = await moneyAccounts(true), drawer = accs.find((a) => a.id === "drawer");
   const lastFloat = opts.float ?? drawer?.balance;
