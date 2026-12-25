@@ -402,47 +402,54 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     return {"items": list(found.values())[:limit], "hint": hint}
 
 
-POINTS_READ = "names_read_with_their_point"              # in org_settings: how many cards were read again
-_WITH_POINT = "({0} GLOB '[.٫][0-9٠-٩]*' OR {0} GLOB '*[^0-9٠-٩][.٫][0-9٠-٩]*')"
+# Which reading of the names (`normalize_text`, `parse_name`) the kept keys are of, for each pharmacy in org_settings. Raise it with every change that reads
+# a name otherwise: they are read again once, at the next start. 1 was release 43, the points alone; it wrote «names_read_with_their_point». 2: the thousands
+# and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»
+READING, READING_KEY = 4, "names_reading"
+_READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s*e|egp|ق(?!\w)|م(?!\w)|ملل|مل[يى]|مكجم|ميكروجم)|جيل|امبول[ةه]", re.I)            # what a name must hold for a new reading to touch it
 
 
-def _read_points(db: Database) -> None:
-    """«.5 mg» was kept as 5 and «.25» as 25 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
-    suppliers' lists that are written so are read again, once in each pharmacy: their keys only, never a name. A line of a list that the
-    program had linked by itself is looked at again; what a person linked stays."""
+def _read_again(db: Database) -> None:
+    """«.5 mg» was kept as 5 and «1,000 mg» as 1 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
+    suppliers' lists that hold such a number are read again, once in each pharmacy, and only what reads otherwise is written: its keys,
+    never a name. A line of a list that the program had linked by itself is looked at again; what a person linked stays."""
     from .service import read_from_names
     for org in [r["id"] for r in db.all("SELECT id FROM organizations")]:
-        if db.one("SELECT 1 FROM org_settings WHERE org_id=? AND key=?", (org, POINTS_READ)):
+        done = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org, READING_KEY))
+        if done and int(done["value"]) >= READING:
             continue
-        again = 0
+        otherwise = lambda sql, *names: [r["id"] for r in db.all(sql, (org,)) if any(_READ_OTHERWISE.search(r[n] or "") for n in names)]      # noqa: E731
         with db.transaction():
-            written = " OR ".join(map(_WITH_POINT.format, ("name_en", "name_ar", "strength")))
-            for it in map(dict, db.all(f"SELECT * FROM items WHERE org_id=? AND ({written}) ORDER BY rowid", (org,))):
+            for iid in otherwise("SELECT id, name_en, name_ar, strength FROM items WHERE org_id=? ORDER BY rowid", "name_en", "name_ar", "strength"):
+                it = dict(db.one("SELECT * FROM items WHERE org_id=? AND id=?", (org, iid)))
                 keys = {**read_from_names(it), "name_ar_norm": normalize_text(it["name_ar"]) or None}
                 if keys["dedupe_key"] != it["dedupe_key"] and db.one("SELECT 1 FROM items WHERE org_id=? AND dedupe_key=?", (org, keys["dedupe_key"])):
-                    keys["dedupe_key"] += f"|dup:{it['id']}"          # «.5» beside «0.5»: one name now, and still two cards
+                    keys["dedupe_key"] += f"|dup:{iid}"          # «.5» beside «0.5»: one name now, and still two cards
                 if any(it[k] != v for k, v in keys.items()):
-                    again += 1
-                    db.execute(f"UPDATE items SET {', '.join(f'{k}=?' for k in keys)} WHERE org_id=? AND id=?", (*keys.values(), org, it["id"]))
-            for a in db.all(f"SELECT id, supplier_key, alias_raw, alias_norm FROM item_aliases WHERE org_id=? AND {_WITH_POINT.format('alias_raw')}", (org,)):
+                    db.execute(f"UPDATE items SET {', '.join(f'{k}=?' for k in keys)} WHERE org_id=? AND id=?", (*keys.values(), org, iid))
+            for aid in otherwise("SELECT id, alias_raw FROM item_aliases WHERE org_id=?", "alias_raw"):
+                a = db.one("SELECT supplier_key, alias_raw, alias_norm FROM item_aliases WHERE org_id=? AND id=?", (org, aid))
                 norm = normalize_text(a["alias_raw"])
                 if norm != a["alias_norm"]:
                     if db.one("SELECT 1 FROM item_aliases WHERE org_id=? AND supplier_key=? AND alias_norm=?", (org, a["supplier_key"], norm)):
-                        norm += f"|{a['id']}"                         # the right writing is known already: this one answers nobody
-                    db.execute("UPDATE item_aliases SET alias_norm=? WHERE org_id=? AND id=?", (norm, org, a["id"]))
-            for l in db.all(f"SELECT id, raw_name FROM supplier_list_lines WHERE org_id=? AND {_WITH_POINT.format('raw_name')}", (org,)):
-                db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, l["id"]))
+                        norm += f"|{aid}"                         # the right writing is known already: this one answers nobody
+                    db.execute("UPDATE item_aliases SET alias_norm=? WHERE org_id=? AND id=?", (norm, org, aid))
+            for lid in otherwise("SELECT id, raw_name FROM supplier_list_lines WHERE org_id=?", "raw_name"):
+                l = db.one("SELECT raw_name, name_norm FROM supplier_list_lines WHERE org_id=? AND id=?", (org, lid))
+                if normalize_text(l["raw_name"]) == l["name_norm"]:
+                    continue
+                db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, lid))
                 db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
-                           " AND match_status='auto'", (org, l["id"]))
-            db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?)", (org, POINTS_READ, str(again)))
+                           " AND match_status='auto'", (org, lid))
+            db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT (org_id, key) DO UPDATE SET value=excluded.value", (org, READING_KEY, str(READING)))
 
 
 def backfill_search_keys(db: Database) -> int:
     """Fill name_ar_norm for items saved before Arabic search existed (runs once, fast)."""
     try:
-        _read_points(db)
+        _read_again(db)
     except Exception:                     # it never keeps the program from starting: the keys stay as they were, and the next start asks again
-        log.exception("the names with a number that begins with its point were not read again")
+        log.exception("the names were not read again")
     rows = db.all("SELECT id, name_ar FROM items WHERE name_ar_norm IS NULL AND name_ar IS NOT NULL"
                   " AND name_ar <> ''")
     if not rows:
