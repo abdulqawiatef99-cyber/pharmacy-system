@@ -416,7 +416,7 @@ def day_returns(db: Database, org_id: str, branch_id: str, lo: str, hi: str) -> 
         out.append({"return_id": rec["return_id"], "sales_id": r["entity_id"], "at": r["at"], "user_id": r["user_id"],
                     "by_name": r["full_name"], "reason": rec.get("reason"), "customer_id": rec.get("customer_id"), "age_days": rec.get("age_days"),
                     "refund": rec["refund"], "by_method": {way: rec["parts"][part] for part, way in WAYS if rec["parts"].get(part)},
-                    "goods": goods, "unknown": sum(m["unit_cost"] is None for m in goods),
+                    "goods": goods, "unknown": sum(inventory.no_cost(m["unit_cost"]) for m in goods),
                     "cost": sum((Decimal(m["unit_cost"]) * m["qty_delta"] for m in goods if m["unit_cost"] is not None), Decimal(0))})
     return out
 
