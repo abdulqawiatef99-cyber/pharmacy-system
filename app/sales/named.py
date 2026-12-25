@@ -58,7 +58,7 @@ class Typed:
         if said.startswith("#"):                           # «#section name»: the section names no item, what follows it does
             said = said[1:].strip().partition(" ")[2]
         self.guess = hint.get("kind") in ("spelling", "fuzzy") or bool(hint.get("guess")) or (layout and bool(_SIGN.search(said)))
-        self.pieces = [p for p in re.split(r"[\s%]+", normalize_text(said)) if p]
+        self.pieces = [p.removeprefix("0.") for p in re.split(r"[\s%]+", normalize_text(said)) if p]      # «.5» and «0.5» by their figures: a card of 5 is near, never another road to it
         text = as_written(said)
         self.words = _words(text)
         self.numbers = [Decimal(n) for n in (w.strip("%") for w in self.words) if _NUMBER.fullmatch(n)]

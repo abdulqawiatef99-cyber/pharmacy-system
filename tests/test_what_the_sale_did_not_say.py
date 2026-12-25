@@ -1,6 +1,7 @@
 """What the sale screen knew and did not say (the testers' second day at the counter, 24/12/2026): more kinds of a name than the eight it shows, boxes of the
 item on the shelf at another price than the line's, that the invoice he closes is open on his other device; and on a phone the strength itself, when a
 note stood beside the name («2.5 MG» was read «…5 MG»). Every name is invented."""
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -49,6 +50,11 @@ class TestTheServerSaysIt(Shelf):
         self.assertEqual(find("panadexa extra", 8)["more"], 0)
         got = self.c.get("/api/items", params={"q": "panadexa", "limit": 8, "meta": 1, "stock": "first"}, headers=H).json()      # «اعرض كمان» is on: the finished one is no «more»
         self.assertEqual((len(got["items"]), got["more"]), (8, 4))
+        got = find("panadexa 24", 2)                                                # three hold the number he typed; the nine others are near, and are no «more» of it
+        self.assertEqual(([r["guess"] for r in got["items"]], got["more"]), ([False, False], 1))
+        with self.db.transaction():                                                 # the last of them is stopped, with its stock on the shelf: it cannot be sold, so it is not promised
+            self.db.execute("UPDATE items SET status='inactive' WHERE id=?", (find("panadexa", 60)["items"][-1]["id"],))
+        self.assertEqual(find("panadexa", 8)["more"], 3)
 
     def test_the_other_price_on_the_shelf(self):
         s = Sales(self.db)
@@ -56,6 +62,13 @@ class TestTheServerSaysIt(Shelf):
         line = lambda: next(x for x in s.get(self.ctx, sid)["lines"] if x["item_id"] == self.two)      # noqa: E731
         s.add_line(self.ctx, sid, self.two, packs=1)
         self.assertEqual(line()["other_prices"], [{"price": 5200, "qty": 10}])
+        self.stock(self.two, 4, 700, "NEWER", 5200)                                  # two lots at that price: what stands of both
+        self.assertEqual(line()["other_prices"], [{"price": 5200, "qty": 14}])
+        s.update_line(self.ctx, sid, line()["id"], price=5200, price_note="السعر الجديد على العلبة")      # changed by hand for this line: the shelf still has two prices
+        self.assertEqual(line()["other_prices"], [{"price": 5200, "qty": 14}])
+        s.update_line(self.ctx, sid, line()["id"], price=None)
+        blind = replace(self.ctx, permissions=self.ctx.permissions - {"inventory.read"})      # who may not read the stock is told the price, and not how much stands there
+        self.assertEqual([x["other_prices"] for x in s.get(blind, sid)["lines"]], [[{"price": 5200}]])
         s.update_line(self.ctx, sid, line()["id"], qty_base=4)                      # three of the old and one of the new: both prices are on the line
         self.assertNotIn("other_prices", line())
         packed = self.item("Lodexan 20mg 3x10 tab", price=9000, days=200, qty=6, pack_size=3, base_unit_name="شريط")      # and of a box of strips, what a strip of the other costs too

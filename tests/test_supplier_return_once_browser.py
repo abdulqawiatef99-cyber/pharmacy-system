@@ -82,6 +82,20 @@ LOST = HEAD + r"""
   out.after = out.posts; out.said = await heard(/اتصال/);
   await fill('Second'); await p.click('#srGo'); await p.waitForTimeout(700);
 """ + TAIL
+# While the return is being saved the form holds still: what he adds or corrects then was in no return and went away with the saved lines.
+STILL = HEAD + r"""
+  await fill('Strip', 'Second');
+  const tries = async () => { await p.keyboard.type('9'); await p.locator('#srLines [data-sq="0"]').fill('5', { timeout: 250 }).catch(() => {}); await p.locator('#srLines [data-sx="1"]').click({ timeout: 250 }).catch(() => {});
+    await p.locator('#srQ').fill('Second', { timeout: 250 }).catch(() => {}); return p.evaluate(() => ({ lines: [...document.querySelectorAll('#srLines [data-sq]')].map((x) => x.value), held: document.querySelector('#srNew').inert, q: document.querySelector('#srQ').value })); };
+  late = 2500; await p.focus('#srGo'); await p.keyboard.press('Enter'); await p.waitForTimeout(100);
+  out.during = await tries(); await p.waitForFunction(() => document.querySelectorAll('#srBox tbody tr a').length === 1); out.after = await p.evaluate(() => document.querySelector('#srNew').inert);
+  // refused: he goes on where he was
+  late = 0; await fill('Strip'); await p.locator('#srLines [data-sq="0"]').fill('99'); await p.locator('#srLines [data-sq="0"]').dispatchEvent('change');
+  await p.route('**/api/supplier-returns/cap*', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+  await p.selectOption('#srSup', ''); await p.selectOption('#srSup', sup); await p.waitForFunction(() => !document.querySelector('#srGo').disabled); await p.waitForTimeout(200);
+  await p.focus('#srGo'); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
+  out.refused = await p.evaluate(() => ({ held: document.querySelector('#srNew').inert, lines: document.querySelectorAll('#srLines [data-sq]').length, cursor: document.activeElement.id || document.activeElement.dataset.sv }));
+""" + TAIL
 # Begun from an item's own page: the address names the item, and the form that comes after the saved return must not take it again.
 NAMED = HEAD + r"""
   await p.goto(base + '/#/supplier-returns?item=' + process.argv[5]); await p.waitForSelector('#srLines [data-sq="0"]');
@@ -133,6 +147,15 @@ class TestOnce(Base):
         self.assertEqual((out["after"], out["posts"], self.returned()), (1, 2, [3, 2]))
         self.assertEqual(out["said"], [])                                   # «saved» is not covered by the word of a read that failed after it
         self.assertEqual([r["note"] for r in self.db.all("SELECT note FROM supplier_returns ORDER BY return_no")], ["the first", None])
+
+    def test_the_form_holds_still_while_it_is_being_saved(self):
+        self.second()
+        out = run_node(self, STILL, "owner", OWNER_PW, self.sup)
+        self.assertEqual(out["during"], {"lines": ["1", "1"], "held": True, "q": ""})       # nothing was taken from him that he could think was in the return
+        self.assertFalse(out["after"])
+        self.assertEqual(self.returned(), [3 + 2])
+        self.assertEqual({k: out["refused"][k] for k in ("held", "lines")}, {"held": False, "lines": 1})
+        self.assertIn(out["refused"]["cursor"], ("srGo", "0"))                              # the cursor is in the form, not nowhere
 
     def test_a_return_begun_from_an_item_ends_on_the_empty_form(self):
         out = run_node(self, NAMED, "owner", OWNER_PW, self.sup, self.item)
