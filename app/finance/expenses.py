@@ -16,6 +16,7 @@ from ..core.messages import msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
 from ..core.clock import local_today
+from ..inventory.service import no_cost
 
 DEFAULT_CATEGORIES = ["إيجار", "كهرباء ومياه", "رواتب وأجور", "مستهلكات (أكياس، إيصالات، حبر)", "نظافة",
                       "صيانة", "مواصلات وتوصيل", "تليفون وإنترنت", "ضرائب ورسوم", "أخرى"]
@@ -214,7 +215,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     """Owner only. Gross profit = sales (after discounts and returns) - cost of what was sold.
     Net profit = gross - approved expenses of the same period."""
     ctx.require("costs.read")
-    from ..sales.service import day_refunds, day_return_cost, local_day_bounds
+    from ..sales.service import cancelled_later, day_refunds, day_return_cost, local_day_bounds, of_an_earlier_day
     try:
         d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
     except ValueError:
@@ -222,10 +223,10 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     if d2 < d1:
         raise ValidationFailed("الفترة غير صحيحة")
     p = (ctx.org_id, ctx.branch_id, local_day_bounds(d1)[0], local_day_bounds(d2)[1])
-    s = db.one("SELECT count(*) n, coalesce(sum(total - delivery_fee),0) sales, coalesce(sum(delivery_fee),0) fees,"
+    s = dict(db.one("SELECT count(*) n, coalesce(sum(total - delivery_fee),0) sales, coalesce(sum(delivery_fee),0) fees,"
                # U2-14: cash rounding, its own line (not sales), less what returns gave back
                " coalesce(sum(discount_total),0) discount, coalesce(sum(rounding),0) rounding FROM sales"
-               " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?", p)
+               " WHERE org_id=? AND branch_id=? AND status='completed' AND completed_at>=? AND completed_at<?", p))
     # a return counts on the day it was made, with its cost, as on the sales page and in the day's review (#146): taken off
     # the invoice's day, a month already read lost money when something of it came back after it ended
     back = day_refunds(db, *p)
@@ -237,10 +238,16 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
     for a in db.all("SELECT a.unit_cost, sum(a.qty_base) q, count(*) n FROM sale_allocations a JOIN sale_lines l"
                     " ON l.id=a.sale_line_id JOIN sales x ON x.id=l.sale_id WHERE x.org_id=? AND x.branch_id=?"
                     " AND x.status='completed' AND x.completed_at>=? AND x.completed_at<? GROUP BY a.unit_cost", p):
-        if a["unit_cost"] is None:
+        if no_cost(a["unit_cost"]):
             unknown += a["n"]
         else:
             cost += Decimal(a["unit_cost"]) * a["q"] * 100
+    late = cancelled_later(db, *p)
+    for x in late:                                         # and so does an order that came back on a later day
+        for k, of in (("n", 1), ("sales", x["total"] - x["delivery_fee"]), ("fees", x["delivery_fee"]), ("discount", x["discount_total"]), ("rounding", x["rounding"])):
+            s[k] += x["sign"] * of
+        cost += x["sign"] * x["cost"] * 100
+        unknown += x["unknown"] if x["sign"] > 0 else 0
     cost_p = int(cost.to_integral_value(ROUND_HALF_UP))
     from . import reconcile
     claim = reconcile.claim_discounts(db, ctx.org_id, d1.isoformat(), d2.isoformat())        # F108: lowers revenue
@@ -259,5 +266,5 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
             "gross_margin_pct": round(gross / revenue * 100, 1) if revenue > 0 else None, "expenses": exp,
             "claim_discounts": claim, "supplier_discounts": supplier_disc, "cash_rounding": s["rounding"] - back["rounding"],
             "expenses_total": expenses_total, "net_profit": gross - expenses_total + supplier_disc,
-            "unknown_cost_lines": unknown,
+            "unknown_cost_lines": unknown, "cancelled_later": of_an_earlier_day(late, p[2]),
             "pending_expenses": dict(pending)}

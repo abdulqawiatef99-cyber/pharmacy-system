@@ -16,7 +16,7 @@ from ..core.errors import Conflict, NotFound, ValidationFailed
 from ..core.permissions import Context
 from ..db import Database, new_id
 from . import card
-from .normalize import normalize_text
+from .normalize import normalize_text, parse_name
 from .section_words import Judged, group_kind, judge
 
 OLD_NAMES = {"ثلاجة": "تلاجة"}
@@ -139,11 +139,22 @@ def _brand(it) -> str | None:
     return word if len(word) >= 4 and not word.isdigit() else None
 
 
-def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str]) -> dict[str, Judged]:
+def _words(it) -> tuple[str, ...]:
+    """The words of the name without its strength, its form and how many are in the box: the same medicine in another size."""
+    return tuple(sorted(t for t in parse_name(it["name_en"] or it["name_ar"]).core_tokens if any(map(str.isalpha, t))))
+
+
+def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str], filed: dict[str, str]) -> dict[str, Judged]:
     """The same answers after the old group and the neighbours were heard. A group whose name says a shelf settles a doubt
     when the pharmacy's own items prove it right (TRUST), and raises one when it says another kind of thing than the name
-    does. A brand, an active ingredient or a nameless group only puts the likeliest section first: it settles nothing."""
+    does. A brand, an active ingredient or a nameless group only puts the likeliest section first: it settles nothing.
+    An injection is asked for: no name says «not in the fridge», and a vaccine of an unknown name stood among the sure ones for
+    «حقن», where anybody may take it back (24/12/2026). It is sure when he has already put the same medicine, in another size, among
+    the injections (`filed`: {item: "inj" or "fridge"}). The same ingredient of another maker is asked for (one is kept cold and one is
+    not), and the fridge comes first when something of its brand or ingredient is kept there. His answer is about the cold alone: an
+    ampoule that is drunk, or a name that says no form, is still asked for."""
     by_group, by_brand, by_ingredient = defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
+    warm, cold = set(), set()
     keys = {}
     agree = asked = 0
     for it in items:
@@ -157,6 +168,11 @@ def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str
                     counts[key][j.kind] += 1
             if named:
                 asked, agree = asked + 1, agree + (named == j.kind or named in j.others)
+        if (filed.get(iid) or j.kind) == "fridge":
+            cold.update({keys[iid][2], ("made of", it["ingredient_key"])})
+        elif filed.get(iid) == "inj" and j.kind == "inj":
+            warm.add(_words(it))              # this medicine in its other sizes; another maker's of the same ingredient may be a cold one
+    warm, cold = warm - {()}, {k for k in cold if k and k != ("made of", None)}
     trusted = asked >= TRUST_FROM and agree >= TRUST * asked
     other_things = {"care", "beauty", "supplies", "milk"}
 
@@ -179,6 +195,10 @@ def _with_neighbours(items: list, said: dict[str, Judged], groups: dict[str, str
             near = near or (most(by_ingredient[ingredient], 3) if ingredient else None) or named or (most(by_group[g], TRUST_FROM) if g else None)
             if near and near != j.kind:
                 j = Judged(near, False, tuple(k for k in (j.kind, *j.others) if k and k != near), j.word)
+        if j.kind == "inj" and cold & {brand, ("made of", ingredient)}:
+            j = Judged("fridge", False, ("inj",), j.word)
+        elif j.kind == "inj":
+            j = Judged("inj", j.sure and _words(it) in warm, ("fridge", *j.others), j.word)
         out[it["id"]] = j
     return out
 
@@ -219,8 +239,9 @@ def suggest(db: Database, ctx: Context, show: int = 300) -> dict:
     items = db.all("SELECT id, name_en, name_ar, dosage_form, base_unit_name, category_id, ingredient_key FROM items WHERE org_id=? AND status='active'"
                    f" AND coalesce(is_service,0)=0{seen}", (ctx.org_id,))
     sold = _sold(db, ctx)
-    said = _with_neighbours(items, {it["id"]: judge(it["name_en"], it["name_ar"], (it["dosage_form"] or "").lower(), it["base_unit_name"])
-                                    for it in items}, _old_groups(db, ctx))
+    shelf = {cats[KIND_SECTION[k]]["id"]: k for k in ("inj", "fridge") if KIND_SECTION[k] in cats}
+    said = _with_neighbours(items, {it["id"]: judge(it["name_en"], it["name_ar"], (it["dosage_form"] or "").lower(), it["base_unit_name"], it["ingredient_key"])
+                                    for it in items}, _old_groups(db, ctx), {it["id"]: shelf[it["category_id"]] for it in items if it["category_id"] in shelf})
     open_ids = {c["id"] for c in cats.values()}
     groups: dict[str, list] = {}
     doubtful, left, unclear, filed, sure_sold = [], 0, 0, 0, 0
@@ -241,7 +262,7 @@ def suggest(db: Database, ctx: Context, show: int = 300) -> dict:
             continue
         drops = j.kind in ("drops", "eye") and "drops" in (j.kind, *j.others)
         unclear += bool(fine and drops)
-        if has and not drops:
+        if has and not drops and j.kind not in ("inj", "fridge"):
             continue                   # filed in the medicines and nothing better to say: it stays, and is not «unmatched»
         left += not has
         options = dict.fromkeys(section(k) for k in (j.kind, *j.others, *(("solid",) if j.kind == "medicine" else ())))
@@ -279,7 +300,7 @@ def _runs(db: Database, ctx: Context) -> list[dict]:
     for r in db.all("SELECT entity_id, user_id, at, after_json FROM audit_log WHERE org_id=? AND action='item.category'"
                     " AND json_extract(after_json,'$.run') IS NOT NULL ORDER BY seq", (ctx.org_id,)):
         a = json.loads(r["after_json"])
-        out.append({"run": a["run"], "at": r["at"], "user": r["user_id"], "to": r["entity_id"], "moves": a["moves"], "undo": bool(a.get("undo"))})
+        out.append({"run": a["run"], "at": r["at"], "user": r["user_id"], "to": r["entity_id"], "moves": a["moves"], "undo": bool(a.get("undo")), "hand": bool(a.get("hand"))})
     return out
 
 
@@ -295,25 +316,30 @@ def _last_run(db: Database, ctx: Context) -> dict | None:
 
 
 def undo(db: Database, ctx: Context, run) -> dict:
-    """Takes back a whole sitting: every item goes to the section it was in before it, unless somebody moved it since."""
+    """Takes back a whole sitting: every item goes to the section it was in before it, unless somebody moved it since. What a person
+    chose by hand in the doubtful list stays, and is said: forty answers of his went back with the 3,600 of the program (24/12/2026)."""
     ctx.require("items.write")
     mine = [r for r in _runs(db, ctx) if r["run"] == run]
     if not mine:
         raise NotFound("مفيش توزيع بالرقم ده")
     if any(r["undo"] for r in mine):
         raise Conflict("التوزيع ده اترجع قبل كده", code="already_undone")
-    before, after = {}, {}
+    before, after, hand = {}, {}, {}
     for r in mine:
         for item, was in r["moves"]:
             before.setdefault(item, was)               # what it was before the first press of the sitting
-            after[item] = r["to"]
+            after[item], hand[item] = r["to"], r["hand"]
     seen = "" if ctx.can("items.hidden") else " AND coalesce(hidden,0)=0"          # an item he may not see is neither moved nor counted
     now = {r["id"]: r["category_id"] for r in db.all(f"SELECT id, category_id FROM items WHERE org_id=? AND id IN (SELECT value FROM json_each(?)){seen}",
                                                      (ctx.org_id, json.dumps(list(before))))}
     back: dict = defaultdict(list)
+    his = 0
     for item, was in before.items():
         if item in now and now[item] == after[item] and was != after[item]:
-            back[was].append(item)
+            if hand[item]:
+                his += 1
+            else:
+                back[was].append(item)
     with db.transaction():
         for was, ids in back.items():
             for i in range(0, len(ids), card.MOVE_MAX):
@@ -321,15 +347,15 @@ def undo(db: Database, ctx: Context, run) -> dict:
         if not back:
             card.audit.record(db, ctx, "item.category", "category", None, after={"items": 0, "run": run, "moves": [], "undo": True})
     n = sum(map(len, back.values()))
-    return {"back": n, "kept": sum(1 for i in now if before[i] != after[i]) - n}
+    return {"back": n, "kept": sum(1 for i in now if before[i] != after[i]) - n - his, "his": his}
 
 
-def file_one(db: Database, ctx: Context, item_ids: list, cat_id: str | None) -> int:
-    """A press in the doubtful list: part of the same sitting, so that «رجّع» takes it back with the rest. A new sitting begins
-    when the last one was taken back, was somebody else's, or is of another day."""
+def file_one(db: Database, ctx: Context, item_ids: list, cat_id: str | None, hand: bool = False) -> int:
+    """A press in the sitting: a section's own button (what the program chose, so «رجّع» takes it back with the rest), or one row of the
+    doubtful list (`hand`: his choice, which stays). A new sitting begins when the last one was taken back, was somebody else's, or is of another day."""
     from ..core.accounts import iso, utcnow
     runs = _runs(db, ctx)
     undone = {r["run"] for r in runs if r["undo"]}
     last = next((r for r in reversed(runs) if r["run"] not in undone), None)
     run = last["run"] if last and last["user"] == ctx.user_id and last["at"][:10] == iso(utcnow())[:10] else new_id()
-    return card.set_category(db, ctx, item_ids, cat_id, run=run)
+    return card.set_category(db, ctx, item_ids, cat_id, run=run, hand=hand)
