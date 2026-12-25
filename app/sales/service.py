@@ -677,10 +677,11 @@ class Sales:
             treasury = money.treasury_id(self.db, ctx) if into_treasury else None
             if method == "cash" and not treasury:
                 cash.record(self.db, ctx, amount, "customer_payment", customer_id, note)
-            # how it was paid stays with the row (no column for it): a card collection has no drawer movement
+            # how it was paid stays with the row (no column for it): a card collection has no drawer movement. The treasury by the words of the
+            # list it was chosen from: whoever opens the customer's page reads them, and the name the owner gave his account is his
             said = (str(note).strip() if note else "")[:200]
-            how = (self.COLLECTION_METHODS[method] + (f" ({ch['name']})" if ch else "")
-                   + (f" في {money.source_label(self.db, ctx, treasury)}" if treasury else "") + (f" — {said}" if said else ""))
+            how = (self.COLLECTION_METHODS[method] + (f" ({ch['name']})" if ch else "") + (f" في {money.TREASURY_NAME}" if treasury else "")
+                   + (f" — {said}" if said else ""))
             lid = new_id()
             self.db.execute("INSERT INTO customer_ledger (id, org_id, customer_id, amount, kind, note,"
                             " created_by) VALUES (?,?,?,?, 'payment', ?, ?)",

@@ -272,10 +272,11 @@ def _old_return(q):
 
 
 def _payment(q):
+    from ..finance.money import TREASURY_NAME
     c = q.db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (q.ids["id"], q.ctx.org_id))
     return [(msg("approval.fact_customer"), c["name"] if c and q.ctx.can("sales.read") else None),
             (msg("approval.fact_amount"), q.figure(q.body.get("amount"))),
-            (msg("approval.fact_to_place"), _place(q, "treasury") if q.body.get("place") == "treasury" else None)]
+            (msg("approval.fact_to_place"), q.words(TREASURY_NAME) if q.body.get("place") == "treasury" else None)]      # cash that is not for the drawer
 
 
 def _handover(q):

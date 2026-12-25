@@ -100,12 +100,6 @@ class TestTheMoney(Collection):
         self.assertEqual((CashDrawer(self.db).summary(self.ctx)["expected_cash"], self.treasury()), (100, None))
         self.assertEqual(json.loads(self.rows("SELECT after_json FROM audit_log WHERE action='customer.payment'")[0][0]), {"amount": 100, "method": "cash"})
 
-    def test_it_is_written_by_the_name_the_treasury_has(self):
-        t = money.treasury_id(self.db, self.ctx)
-        money.update_account(self.db, self.ctx, t, {"name": "الخزنة الكبيرة"})
-        self.collect(700)
-        self.assertEqual(self.payments(), [(-700, "نقدًا في الخزنة الكبيرة")])
-
 
 class TestWhatIsRefused(Collection):
     def test_more_than_he_owes(self):
@@ -172,8 +166,20 @@ class TestThroughTheAddress(Collection):
         self.assertEqual(again.headers.get("Idempotent-Replay"), "true")
         self.assertEqual(self.post({"amount": 100_000, "method": "cash"}, "once").json()["error"]["code"], "idempotency_mismatch")
         self.assertEqual((self.treasury(), len(self.payments())), (100_000, 1))
-        shown = self.c.get(f"/api/customers/{self.cid}").json()
-        self.assertEqual([(x["kind"], x["amount"], x["note"]) for x in shown["ledger"] if x["kind"] == "payment"], [("payment", -100_000, IN_IT)])
+
+    def test_the_customers_page_says_the_place_and_not_the_name_of_the_owners_account(self):
+        money.update_account(self.db, self.ctx, money.treasury_id(self.db, self.ctx), {"name": "SECRET place"})
+        self.assertEqual(self.post({"amount": 100_000, "method": "cash", "place": "treasury"}).status_code, 200)
+        people.add_user(self.db, self.ctx, username="hany", full_name="هاني", password=PW, role_code="pharmacist")
+        hany = TestClient(self.app)
+        self.addCleanup(hany.close)
+        self.http_login("hany", PW, client=hany)
+        page = hany.get(f"/api/customers/{self.cid}")
+        self.assertEqual([(x["amount"], x["note"]) for x in page.json()["ledger"] if x["kind"] == "payment"], [(-100_000, IN_IT)])
+        box = self.post({"amount": 100, "method": "cash", "place": "treasury"}, client=hany)
+        self.assertEqual((box.status_code, box.json()["error"]["details"]["summary"]["facts"][-1]), (403, {"label": "إلى", "value": "الخزينة الرئيسية"}))
+        self.assertNotIn("SECRET", page.text + box.text)
+        self.assertEqual(self.c.get("/api/money/accounts/treasury/statement").json()["account"]["name"], "SECRET place")     # his own screens keep it
 
     def test_two_screens_together_take_no_more_than_he_owes(self):
         other = Database(self.db.path)
