@@ -9154,16 +9154,22 @@ async function viewExchange() {
     let found = [], asked = "", doing = null;                 // doing: as on the sale screen, one press adds once
     // One box after the other, each by its own code. The second one's code was being typed when the answer of the first emptied the box, and what was left of it
     // («0044») was another item's own code (25/12/2026). In turn, for two at once would open two invoices
-    let turn = Promise.resolve();
-    const inTurn = (work) => (turn = turn.then(() => add.isConnected && work()).catch((err) => { if (add.isConnected) toast(err.message, true); }));
+    let turn = Promise.resolve(), asks = 0, counting = false;
+    // The number typed beside a box is of that box: taken with it, and put back in its place when the box is not added and nothing was asked for since. It was read
+    // at the box's turn, when the box before it had made it 1 again: «3» became one, with no word (25/12/2026)
+    const inTurn = (work) => {
+      const typed = add.n.value, mine = ++asks, back = () => { if (mine === asks && !counting) add.n.value = typed; };
+      add.n.value = "1"; counting = false;
+      return (turn = turn.then(async () => { if (add.isConnected && !await work(typedWhole(typed) || 1)) back(); }).catch((err) => { if (add.isConnected) { back(); toast(err.message, true); } }));
+    };
+    add.n.addEventListener("input", () => { counting = true; });      // the number of the next box: neither it nor the cursor in it is touched by the one before
     const mark = (step) => {
       const rows = [...res.children].filter((r) => $("[data-xadd]", r)), on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
       rows.forEach((r) => r.classList.toggle("on", r === on));
       on?.scrollIntoView({ block: "nearest" });
     };
-    const put = async (it, strip, text) => {
+    const put = async (it, strip, n, text) => {                // true: it is on the exchange
       if (refuseSuspended(it)) return;
-      const n = typedWhole(add.n.value) || 1;
       let [packs, units, partial] = scanAddQty({ ...it, available_qty: it.available_qty ?? it.stock_qty }, strip);
       if (partial && n > 1) [packs, units, partial] = [1, 0, false];               // two boxes asked for are never two strips
       if (!draft) {
@@ -9174,13 +9180,15 @@ async function viewExchange() {
       if (!await change(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } })) { toast(EX_LEFT, "warn"); return; }
       if (partial) toast(`مفيش علبة كاملة، اتنزل ${unitName(it)}`, "warn");
       if (add.q.value.trim() === text) add.q.value = "";       // never what he has typed or scanned since
-      add.n.value = "1"; res.innerHTML = ""; found = [];
-      drawDraft(); add.q.focus(); await totals();                // «سجّل» waits for the figures too: two questions for them at once, and one is refused
+      if (asked === text) { res.innerHTML = ""; found = []; }    // the names he chose it from, and not those that another box waits with
+      drawDraft(); if (!counting || document.activeElement !== add.n) add.q.focus();
+      await totals();                                            // «سجّل» waits for the figures too: two questions for them at once, and one is refused
+      return true;
     };
     const putSafe = async (it, strip) => {
       if (doing != null) return;
-      doing = asked;
-      try { await inTurn(() => put(it, strip, asked)); } finally { doing = null; }
+      const text = doing = asked;
+      try { await inTurn((n) => put(it, strip, n, text)); } finally { doing = null; }
     };
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
@@ -9203,11 +9211,11 @@ async function viewExchange() {
         e.preventDefault(); if (!e.repeat) EX_SCAN(code, strip); strip = false;
       }
     });
-    const ask = async (q, asStrip, scan = false) => {
+    const ask = async (q, asStrip, n, scan = false) => {
       const r = await findItems(q, 8, "first", false, scan || /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
       if (!add.isConnected || (!scan && add.q.value.trim() !== q)) return;
       const near = !r.gone && items[0]?.guess;                  // nothing among them is what he named: shown, and he chooses
-      if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip, q); return; }
+      if (items.length === 1 && !r.gone && !near) return put(items[0], asStrip, n, scan ? null : q);      // a scan has freed the box already: the same code there is of the next one, still being read
       if (scan && !add.q.value) { add.q.value = q; add.q.focus(); add.q.select(); }      // the code in sight, for he has to look; the next one is typed over it
       if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
       [found, asked] = [items, q];
@@ -9223,10 +9231,10 @@ async function viewExchange() {
       strip = false;
       if (!q || q === doing) return;
       doing = q;
-      await inTurn(() => ask(q, asStrip));
+      await inTurn((n) => ask(q, asStrip, n));
       if (doing === q) doing = null;
     });
-    EX_SCAN = (code, asStrip = false) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, asStrip, true)); };      // the box is free for the next one at once
+    EX_SCAN = (code, asStrip = false) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn((n) => ask(code, asStrip, n, true)); };      // the box is free for the next one at once
     $("#exGo").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       await turn;                                                // the box he has just scanned is part of it

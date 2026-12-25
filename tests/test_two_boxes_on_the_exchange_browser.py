@@ -15,7 +15,7 @@ from tests.test_api import APICase
 
 SOLD, ONE, TWO, OWN = "6220000000013", "6220000000037", "6220000000044", "70044"
 
-SCRIPT = r"""
+HEAD = r"""
 const { chromium } = require('playwright');
 (async () => {
   const [base, user, pw, SOLD, ONE, TWO, OWN, LABEL] = process.argv.slice(1);
@@ -54,6 +54,13 @@ const { chromium } = require('playwright');
   const was = await p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab); await p.keyboard.press('F9'); await p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was);
   await p.goto(base + '/#/exchange'); await p.waitForSelector('#exF'); await p.fill('#exF [name=q]', '1'); await p.keyboard.press('Enter');
   await p.waitForFunction(() => document.querySelector('#exAdd') || document.querySelector('[data-xs]')); if (!await p.$('#exAdd')) await p.click('[data-xs]'); await p.waitForSelector('#exAdd'); await wait(200);
+"""
+TAIL = r"""
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+SCRIPT = HEAD + r"""
   // the invoice of the exchange is being opened for the first box when the second one's whole code is in: one invoice, not two
   await p.focus('#exAdd [name=q]'); await hold('open'); await send([...ONE, 'Enter']); await held(); await send([...TWO, 'Enter'], 200); await wait(200); await free(); await many(2); await wait(150); out.first = await rows(); await empty();
   // what a hand types while a box is being added stays as it was typed
@@ -80,22 +87,54 @@ const { chromium } = require('playwright');
   // «سجّل» right after the scan: the box he scanned is part of it
   await hold('line'); await send([...TWO, 'Enter']); await held(); await p.click('#exGo'); await wait(150); await free(); await p.waitForFunction(() => /^#\/sales\//.test(location.hash), null, { timeout: 5000 }).catch(() => {});
   out.done = await p.evaluate(() => location.hash.split('/').pop());
-  console.log(JSON.stringify(out)); await b.close();
-})().catch((e) => { console.error(e); process.exit(1); });
-"""
+""" + TAIL
+
+# The number typed beside a box is of that box alone, whatever of the box before it is still on its way
+COUNTS = HEAD + r"""
+  const N = '#exAdd [name=n]', Q = '#exAdd [name=q]', each = () => p.$$eval('#exNew tbody tr', (x) => x.map((r) => [r.cells[0].innerText.trim().split(' ')[0], parseInt(r.cells[1].innerText)]).sort());
+  const round = async (name, n, did) => { await did(); await many(n); await wait(200); out[name] = [await each(), await p.inputValue(N), await box()]; await empty(); await p.fill(N, '1'); await p.focus(Q); };
+  const first = async (keys = [...ONE, 'Enter']) => { await p.focus(Q); await hold('line'); await send(keys); await held(); };      // a box whose answer waits
+  await round('typed for the second', 2, async () => { await first(); await p.fill(N, '3'); await send([...TWO, 'Enter'], 200); await wait(150); await free(); });
+  await round('typed for the first', 2, async () => { await p.fill(N, '3'); await first(); await send([...TWO, 'Enter'], 200); await wait(150); await free(); });
+  await round('a name', 2, async () => { await first(); await p.fill(N, '2'); await p.focus(Q); await p.keyboard.type('corvanol', { delay: 60 }); await p.keyboard.press('Enter'); await wait(150); await free(); });
+  // the answer of the first one comes while he is typing «12» for the next: the cursor stays where he types
+  await round('in the middle of a number', 2, async () => { await first(); await p.focus(N); await p.keyboard.press('Control+A'); await p.keyboard.type('1'); await free(); await many(1); await wait(200); await p.keyboard.type('2'); await wait(150); await send([...TWO, 'Enter']); });
+  // a code of no item: the number is back in its place for the right box
+  await round('of no item', 1, async () => { await p.fill(N, '3'); await p.focus(Q); await send([...'6229999999999', 'Enter']); await wait(500); out.back = await p.inputValue(N); await send([...ONE, 'Enter'], 300); });
+  // one box twice: the answer of the first comes between the last figure of the second and its Enter, and finds the very code it was asked for
+  await round('the same box twice', 1, async () => { await first(); await send([...ONE], 200); await free(); await many(1); await wait(200); await press('Enter', 6); await p.waitForFunction(() => parseInt(document.querySelector('#exNew [data-xqty]').innerText) === 2, null, { timeout: 4000 }).catch(() => {}); });
+  // a box that has expired, and the next one before its answer: the next one is on the exchange, and what is said of the first stays in sight
+  await round('expired', 1, async () => { await p.focus(Q); await hold('search'); await send([...LABEL, 'Enter']); await held(); await send([...ONE, 'Enter'], 200); await wait(150); await free(); await many(1); await wait(200); out.said = await p.innerText('#exRes'); await p.fill(Q, ''); });
+""" + TAIL
 
 
 @needs_browser
 class TwoBoxesOnTheExchange(APICase):
-    def test_each_box_is_on_the_exchange_by_its_own_code(self):
-        for name, code, own in (("Zentrovex 20mg 20 tab", SOLD, None), ("Alphazeta 10mg 20 tab", ONE, None), ("Corvanol 5mg 30 tab", TWO, OWN),
-                                ("Wrongadol 1g 10 tab", None, "0044"), ("Wrongalin 2g 10 tab", None, "044"), ("Labelodin 5mg 10 tab", None, None)):
+    def shelf(self, *items, days=400):
+        for name, code, own in items or (("Zentrovex 20mg 20 tab", SOLD, None), ("Alphazeta 10mg 20 tab", ONE, None), ("Corvanol 5mg 30 tab", TWO, OWN)):
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 5000, **({"code": own} if own else {})}, barcodes=[code] if code else [], force=True)
             with self.db.transaction():
-                lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
+                lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=days)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=100, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
-            label = item[-12:]                       # an item with no barcode and no code: what the bars of the shop's own label hold, letters and figures
+        return item
+
+    def test_the_number_typed_beside_a_box_is_of_that_box(self):
+        self.shelf()
+        self.shelf(("Gammaprim 5mg 10 tab", "6220000000051", None), days=-40)                  # all of it has expired
         CashDrawer(self.db).open(self.ctx, 0)
+        out = run_node(self, COUNTS, "owner", OWNER_PW, SOLD, ONE, TWO, OWN, "6220000000051")
+        for name, rows in (("typed for the second", [["ALPHAZETA", 1], ["CORVANOL", 3]]), ("typed for the first", [["ALPHAZETA", 3], ["CORVANOL", 1]]), ("a name", [["ALPHAZETA", 1], ["CORVANOL", 2]]),
+                           ("in the middle of a number", [["ALPHAZETA", 1], ["CORVANOL", 12]]), ("of no item", [["ALPHAZETA", 3]]), ("the same box twice", [["ALPHAZETA", 2]]), ("expired", [["ALPHAZETA", 1]])):
+            with self.subTest(name):
+                self.assertEqual(out[name], [rows, "1", ""])
+        self.assertEqual((out["back"], "GAMMAPRIM" in out["said"], "نفد" in out["said"]), ("3", True, True), out["said"])
+        self.assertEqual(out["errors"], [])
+
+    def test_each_box_is_on_the_exchange_by_its_own_code(self):
+        self.shelf()
+        item = self.shelf(("Wrongadol 1g 10 tab", None, "0044"), ("Wrongalin 2g 10 tab", None, "044"), ("Labelodin 5mg 10 tab", None, None))
+        CashDrawer(self.db).open(self.ctx, 0)
+        label = item[-12:]                           # an item with no barcode and no code: what the bars of the shop's own label hold, letters and figures
         out = run_node(self, SCRIPT, "owner", OWNER_PW, SOLD, ONE, TWO, OWN, label)
         self.assertEqual(out["first"], ["ALPHAZETA", "CORVANOL"])
         self.assertEqual(out["typed"], [["ALPHAZETA"], "corv"])
