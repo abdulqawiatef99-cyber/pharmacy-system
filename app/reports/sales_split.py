@@ -7,6 +7,7 @@ from ..core.errors import ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
+from ..inventory.service import no_cost
 from ..sales.service import cost_piasters, line_fixed, local_day_bounds, local_today, outstanding_value, returns_history
 
 _PERIOD = """
@@ -56,9 +57,10 @@ def _profit(db: Database, org_id: str, params: tuple, groups: dict) -> None:
         kept = {a["id"]: a["qty_base"] - a["returned_qty"] for a in allocs}
         if not any(kept.values()):
             continue
-        if any(a["unit_cost"] is None and kept[a["id"]] for a in allocs):
+        if any(no_cost(a["unit_cost"]) and kept[a["id"]] for a in allocs):
             groups[key]["unknown_cost_lines"] += 1
-            continue
+        if any(a["unit_cost"] is None and kept[a["id"]] for a in allocs):
+            continue                         # out of this profit; a line at 0.00 is counted above and stays in it, as it was
         revenue[key] += outstanding_value(
             allocs, kept, line["discount_bp"], line["line_total"], line_id,
             history.get(line["sale_id"], []), fixed=line_fixed(line),
