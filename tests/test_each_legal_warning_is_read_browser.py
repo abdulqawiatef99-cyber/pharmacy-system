@@ -56,6 +56,10 @@ SALE = HEAD + r"""
   await round(async () => { await held(LAW, LAW2); await wait(200); await opens(); out.first = await p.locator('#regDlg h3').count(); await scan(NEXT); await wait(200); await waits(); await opens(); await wait(500); out.behind = [await names(), await p.locator('#regDlg h3').count()]; });
   // three medicines with a legal rule: the second and the third scanned while the warning of the first is open
   await round(async () => { await scan(LAW); await p.waitForSelector(legal); await wait(200); await scan(LAW2); await wait(200); await scan(LAW3); await wait(200); });
+  // on a phone, the three in one box: each one's name and «فهمت» are in sight, whatever the law says of them
+  await p.setViewportSize({ width: 390, height: 844 });
+  await round(async () => { await held(LAW, LAW2, LAW3); await wait(200); for (let i = 0; i < 3; i += 1) { await waits(); await opens(); } out.sight = await p.evaluate(() => { const box = document.querySelector('#regDlg').getBoundingClientRect(), seen = (x) => { const r = x.getBoundingClientRect(); return r.height > 0 && r.top >= box.top && r.bottom <= Math.min(box.bottom, innerHeight); };
+    return [[...document.querySelectorAll('#regDlg .reg-names bdi')].filter(seen).length, seen(document.querySelector('#regDlg button'))]; }); });
 """ + TAIL
 
 EXCHANGE = HEAD + r"""
@@ -90,11 +94,12 @@ class EachLegalWarningIsRead(APICase):
     def test_at_the_sale(self):
         out = self.run_it(SALE)
         rounds = out["rounds"]
-        for got in rounds[:-2]:
+        for got in rounds[:-3]:
             self.assertEqual(got, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
-        self.assertEqual((out["first"], out["behind"], rounds[-2]), (1, [["GABATEST", "PREGATEST"], 2], [[["GABATEST", "PREGATEST"]], ["CORVANOL", "GABATEST", "PREGATEST"], ""]))
-        seen, names, _ = rounds[-1]
-        self.assertEqual((sorted(sum(seen, [])), names), (["GABATEST", "PREGATEST", "TRAMATEST"],) * 2, "each of the three stood in the warning when he closed it")
+        self.assertEqual((out["first"], out["behind"], rounds[-3]), (1, [["GABATEST", "PREGATEST"], 2], [[["GABATEST", "PREGATEST"]], ["CORVANOL", "GABATEST", "PREGATEST"], ""]))
+        for seen, names, _ in rounds[-2:]:
+            self.assertEqual((sorted(sum(seen, [])), names), (["GABATEST", "PREGATEST", "TRAMATEST"],) * 2, "each of the three stood in the warning when he closed it")
+        self.assertEqual((out["sight"], len(rounds[-1][0])), ([3, True], 1))
 
     def test_on_the_exchange(self):
         first, second = self.run_it(EXCHANGE)["rounds"]

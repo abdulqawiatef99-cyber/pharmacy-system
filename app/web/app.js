@@ -12610,10 +12610,11 @@ function regAlert(notes) {
   dlg.notes = notes = [...(dlg.open ? dlg.notes : []), ...notes];
   dlg.innerHTML = `<form method="dialog">
     <h2>⛔ تحذير: صنف ليه شروط صرف قانونية</h2>
-    ${notes.map((n) => `<div class="reg-note"><h3><bdi>${esc(n.item || n.ingredient)}</bdi>${n.group ? ` — ${esc(n.group)}` : ""}</h3>
+    ${notes.length > 1 ? `<p class="reg-names">${notes.map((n) => `<bdi>${esc(n.item || n.ingredient)}</bdi>`).join(" · ")}</p>` : ""}
+    <div class="reg-notes">${notes.map((n) => `<div class="reg-note"><h3><bdi>${esc(n.item || n.ingredient)}</bdi>${n.group ? ` — ${esc(n.group)}` : ""}</h3>
       ${n.injectable_banned ? `<p class="reg-ban">حقن: ممنوع صرفها من الصيدلية، تُصرف عن طريق منشأة طبية مرخصة بس</p>` : ""}
       <ul>${n.rules.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
-      ${n.source ? `<p class="small">المرجع: ${esc(n.source)}</p>` : ""}</div>`).join("")}
+      ${n.source ? `<p class="small">المرجع: ${esc(n.source)}</p>` : ""}</div>`).join("")}</div>
     <p><b>قبل الحفظ هيتطلب منك تكتب بيانات الروشتة أو المريض.</b></p>
     <button class="btn danger" value="ok" autofocus>فهمت</button></form>`;
   if (!dlg.open) dlg.showModal();
