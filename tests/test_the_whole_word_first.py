@@ -19,13 +19,16 @@ class TestTheOrder(APICase):
     def setUp(self):
         super().setUp()
         self.boxes = {}
-        for name in SHELF:
+        self.shelve(*SHELF)
+        self.http_login()
+
+    def shelve(self, *names):
+        for name in names:
             item = cat.create_item(self.db, self.ctx, {("name_en" if name.isascii() else "name_ar"): name, "public_price": 1000}, force=True)
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "B1", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=5, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
             self.boxes[name] = item, lot
-        self.http_login()
 
     def first(self, q):
         rows = self.c.get("/api/items", params={"q": q, "limit": 8, "meta": 1, "stock": "first"}, headers=H).json()["items"]
@@ -51,6 +54,34 @@ class TestTheOrder(APICase):
                 got = self.c.get("/api/items", params={"q": q, "limit": 8, "meta": 1, "stock": stock}, headers=H).json()
                 self.assertEqual((name(got["gone"]), name(got["items"][0]), got["items"][0]["guess"]), (gone, there, False), (stock, q))
 
+    def test_every_word_of_his_name_and_not_its_first_alone(self):
+        """A name that begins with its shape or with another word, a second word, one letter, two letters beside a shape: his own first, and said when it is finished."""
+        pairs = (("Cream vexa hydrating 100 gm", "Cream vexahel 15 gm", "vexa", "vexa cream", "cream vexa"), ("Co-zoka 5 mg 20 cap", "Co-zokahel 5 mg cap", "co-zoka", "co zoka", "zoka co", "co zoka cap", "cap co zoka 5"),
+                 ("فيكسوميل بلس 30 كبسولة", "فيكسوميل بلسم 200 مل", "فيكسوميل بلس", "بلس فيكسوميل"), ("Vexomil K cap", "Vexomil kids", "vexomil k", "k vexomil"), ("Vexomil D 1000 iu cap", "Vexomil duo cap", "vexomil d", "cap vexomil d"),
+                 ("فيكسوميل سي 20 كبسولة", "فيكسوميل سيرين كبسول", "فيكسوميل سي", "كبسول فيكسوميل سي"), ("دو فيكسا نقط 10 مل", "دوكساميل نقط", "دو نقط", "نقط دو"),
+                 ("Vexor plus", "Vexor plusidol", "vexor plus", "رثءخق حمعس"))                                                    # and with the keyboard left on Arabic
+        self.shelve(*(name for own, longer, *_ in pairs for name in (longer, own)))
+        for finished in (False, True):
+            if finished:
+                self.finish(*(own for own, *_ in pairs))
+            for own, longer, *asked in pairs:
+                for q in asked:
+                    row = search(self.db, self.ctx, q)["items"][0]                                                              # as a purchase and the items' list ask
+                    self.assertEqual(row["name_en"] or row["name_ar"], own, q)
+                    got = self.c.get("/api/items", params={"q": q, "limit": 8, "meta": 1, "stock": "first"}, headers=H).json()
+                    first = got["gone"] if finished else got["items"][0]
+                    self.assertEqual((first and (first["name_en"] or first["name_ar"]), bool(got["gone"])), (own, finished), q)
+                    self.assertIn(longer, [r["name_en"] or r["name_ar"] for r in got["items"] if not r["guess"]], q)
+
+    def test_a_shape_a_unit_or_a_word_of_the_box_makes_no_other_item(self):
+        """What is there under another spelling of them is what he asked for: nothing is said to be finished, and Enter takes it."""
+        for own, there, *asked in (("فيكسوميل 40 مج 2 حقن", "فيكسوميل 40 مجم 5 حقنة", "فيكسوميل حقن", "فيكسوميل 40 مج", "حقن فيكسوميل 40"), ("Vexomil new 20 tab", "Vexomil newer 20 tablets", "vexomil tab", "vexomil new")):
+            self.shelve(own, there)
+            self.finish(own)
+            for q in asked:
+                got = self.c.get("/api/items", params={"q": q, "limit": 8, "meta": 1, "stock": "only"}, headers=H).json()
+                self.assertEqual((got["gone"], got["items"][0]["name_en"] or got["items"][0]["name_ar"], got["items"][0]["guess"]), (None, there, False), q)
+
     def test_the_half_step_is_less_than_any_other(self):
         """It tells apart two that are named alike, and nothing else: his words as he typed them still come before it."""
         rank = lambda q, name, **more: Typed(q).rank({"id": "x" * 12, "name_en": name, **more})                                   # noqa: E731
@@ -61,14 +92,16 @@ class TestTheOrder(APICase):
         self.assertGreater(rank("زوكا", "Zoka 5 mg", name_ar="زوكا 5 مجم"), rank("زوكا", "Zokahel 5 mg", name_ar="زوكاهيل 5 مجم"))
         self.assertEqual(rank("zoka", "Zokahel 5 mg"), rank("zoka", "Zokamet 5 mg"))
         self.assertEqual(rank("zo", "Zo 5 mg"), rank("zo", "Zokahel 5 mg"))                                                         # two letters are no whole name yet
+        self.assertGreater(rank("corbac zok k", "Zokam night corbac kids"), rank("corbac zok k", "Zok k corbacmol"))                    # and more than two short ones
+        self.assertEqual(rank("zokab nov", "Corbac", code="ZOKAB NOV"), rank("zokab nov", "Novam zokabel 5 mg"))                      # its code: as the least of the names
         self.assertGreater(rank("e3796", "Zoka", code="E3796"), 0)
         self.assertLess(rank("e3796", "Zoka", code="E3796"), rank("zoka", "Zokahel"))
 
     def test_a_card_with_both_names_and_a_number(self):
         for en, ar in (("Vexa moisturizing cream 100 gm tube", "فيكا مرطب للبشرة كريم 100 جم"), ("Vexahel cream 15 gm", "فيكاهيل كريم 15 جم"), ("Zorel 100 ml syrup", None), ("Zorel 10 mg 200 effervescent tab", None)):
             cat.create_item(self.db, self.ctx, {"name_en": en, "name_ar": ar, "public_price": 1000}, force=True)
-        self.assertEqual([search(self.db, self.ctx, q)["items"][0]["name_en"] for q in ("فيكا كريم", "vexa cream", "zorel 10", "zorel 100", "zok tab")],              # as a purchase and the items' list ask
-                         ["Vexa moisturizing cream 100 gm tube"] * 2 + ["Zorel 10 mg 200 effervescent tab", "Zorel 100 ml syrup", SHELF[4]])
+        self.assertEqual([search(self.db, self.ctx, q)["items"][0]["name_en"] for q in ("فيكا كريم", "vexa cream", "zorel 10", "zorel 100", "zok tab", "zok")],              # as a purchase and the items' list ask
+                         ["Vexa moisturizing cream 100 gm tube"] * 2 + ["Zorel 10 mg 200 effervescent tab", "Zorel 100 ml syrup", SHELF[4], SHELF[4]])
 
     def test_what_he_has_not_finished_typing_is_as_it_was(self):
         """No word of it stands whole in any name: the shortest name first; and «%» stands for the letters he is not sure of."""
