@@ -280,15 +280,18 @@ def parse_name(raw: str) -> ParsedName:
         modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)), price=paid and paid[1] + (paid[2] or ""))
 
 
-_RAW_PRICE = re.compile(r"\s*[-\u2013]?\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:\s?\.?\s?م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
+# «ج.م» and «ج م» are pounds, «جم» is grams
+_RAW_PRICE = re.compile(r"\s*([-\u2013]?)\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:(?:\s?\.\s?|\s)م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
 
 
 def new_card_name(raw: str) -> dict:
-    """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language."""
-    price = parse_name(raw).price
-    if price:
-        raw = _RAW_PRICE.sub(lambda m: " " if normalize_text(m[1]) == price else m[0], raw)
-    name = " ".join(raw.split())
+    """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language. A number before «ج» is
+    surely the price when a dash stands before it, or when the name says a strength, a size, a count or a shape that is not sold by the gram. In
+    «زانلاك لبن 400ج» it may be the grams of the tin: it stays, and the person sees it in the box before he saves."""
+    p = parse_name(raw)
+    sure = p.strength or p.content or p.pack_count or p.form not in (None, "powder")
+    name = _RAW_PRICE.sub(lambda m: " " if m[1] or sure and normalize_text(m[2]) == p.price else m[0], raw)
+    name = " ".join((re.sub(r"\(\s*\)|\[\s*\]", " ", name) if name != raw else raw).split()) or " ".join(raw.split())
     arabic = len(re.findall("[\u0621-\u064a]", name)) > len(re.findall("[A-Za-z]", name))                    # «زانبين XR 5 مجم» is an Arabic name
     return {"name_ar" if arabic else "name_en": name}
 

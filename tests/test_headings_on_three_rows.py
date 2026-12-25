@@ -38,6 +38,13 @@ class TestAReportSavedAsExcel(Base):
         again = self.read(dearer)
         self.assertEqual((again["source"], again["columns"], again["first"][0]["real_bp"]), ("remembered", {"1": "discount_pct", "5": "public_price", "7": "raw_name"}, 2600))
 
+    def test_one_plain_header_row_is_read_by_itself(self):
+        """Under his header stands the name of the store: two rows with no number, as a printed report's. The header is the one row, as before, and what was kept for it holds."""
+        plain = [["اسم الصنف", "الخصم", "سعر الجمهور"], ["المخزن الرئيسي", N, "سعر"], ["Zedocal 500 mg 20 tab", 25, 100], ["Norvexin 10 mg 30 tab", 30.5, 60]]
+        r = self.read(plain)
+        self.assertEqual((r["ready"], r["source"], r["header"], r["lines"]), (True, "read", ["اسم الصنف", "الخصم", "سعر الجمهور"], 2))
+        self.assertEqual(r["sample"][0][0], "المخزن الرئيسي")                     # the rows under it are shown as they are
+
     def test_a_row_that_holds_a_number_is_no_heading(self):
         """A file with no headings: a name that says «خصم» and one that says «الصنف» make no header, and the person names the columns, as before."""
         r = self.read([["Zedocal اسم الصنف", 100, 25], ["Norvexin 10 mg", 60, 30, "خصم للكمية"], ["Zanplain 5 mg", 10, 20]])
