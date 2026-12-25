@@ -8858,7 +8858,11 @@ function exchangeDevices(r) {
 }
 // a return with nothing instead of it, typed on the exchange screen: the invoice's own page opens with these quantities in it
 let RETURN_TYPED = null;
+// a scan on the exchange is a scan wherever the cursor is, as on the sale screen; only the box that finds the invoice reads its own
+let EX_SCAN = null;
+globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && !dialogOpen(), skip: (el) => !!el?.closest?.("#exF"), onScan: (code) => EX_SCAN(code) });
 async function viewExchange() {
+  EX_SCAN = null;
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
     <form class="row" id="exF"><input name="q" class="grow" placeholder="رقم الفاتورة أو كود الصنف أو الباركود أو تليفون العميل أو اسمه" autofocus><button class="btn small">ابحث</button></form>
     <div id="exList" class="mt"></div></section><div id="exSale"></div>`;
@@ -8963,12 +8967,16 @@ async function viewExchange() {
     // paid back instead of paying (23/12/2026). A name that finds several items shows them, never the first in silence.
     const add = $("#exAdd"), res = $("#exRes");
     let found = [], asked = "", doing = null;                 // doing: as on the sale screen, one press adds once
+    // One box after the other, each by its own code. The second one's code was being typed when the answer of the first emptied the box, and what was left of it
+    // («0044») was another item's own code (25/12/2026). In turn, for two at once would open two invoices
+    let turn = Promise.resolve();
+    const inTurn = (work) => (turn = turn.then(work).catch((err) => toast(err.message, true)));
     const mark = (step) => {
       const rows = [...res.children].filter((r) => $("[data-xadd]", r)), on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
       rows.forEach((r) => r.classList.toggle("on", r === on));
       on?.scrollIntoView({ block: "nearest" });
     };
-    const put = async (it, strip) => {
+    const put = async (it, strip, text) => {
       if (refuseSuspended(it)) return;
       const n = typedWhole(add.n.value) || 1;
       let [packs, units, partial] = scanAddQty({ ...it, available_qty: it.available_qty ?? it.stock_qty }, strip);
@@ -8976,13 +8984,14 @@ async function viewExchange() {
       if (!draft) draft = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
       draft = await api(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } });
       if (partial) toast(`مفيش علبة كاملة، اتنزل ${unitName(it)}`, "warn");
-      add.q.value = ""; add.n.value = "1"; res.innerHTML = ""; found = [];
-      drawDraft(); totals(); add.q.focus();
+      if (add.q.value.trim() === text) add.q.value = "";       // never what he has typed or scanned since
+      add.n.value = "1"; res.innerHTML = ""; found = [];
+      drawDraft(); add.q.focus(); await totals();                // «سجّل» waits for the figures too: two questions for them at once, and one is refused
     };
     const putSafe = async (it, strip) => {
       if (doing != null) return;
       doing = asked;
-      try { await put(it, strip); } catch (err) { toast(err.message, true); } finally { doing = null; }
+      try { await inTurn(() => put(it, strip, asked)); } finally { doing = null; }
     };
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
@@ -8996,29 +9005,34 @@ async function viewExchange() {
         strip = false;
       }
     });
+    const ask = async (q, asStrip, scan = false) => {
+      const r = await findItems(q, 8, "first", false, scan || /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
+      if (!scan && add.q.value.trim() !== q) return;
+      const near = !r.gone && items[0]?.guess;                  // nothing among them is what he named: shown, and he chooses
+      if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip, q); return; }
+      if (scan && !add.q.value) add.q.value = q;                // the code in sight, for he has to look
+      if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
+      [found, asked] = [items, q];
+      res.innerHTML = (near ? guessHtml(r.hint) : "") + items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
+        ${it === r.gone ? `<span class="badge b-err">✕ نفد</span></div>` : `${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
+        ${it.pack_size > 1 && !it.is_service ? `<button type="button" class="btn small secondary" data-xadd="${i}" data-strip="1">${esc(unitName(it))}</button>` : ""}</div>`}`).join("");
+      res.querySelectorAll("[data-xadd]").forEach((b) => b.addEventListener("click", () => withBusy(b, () => putSafe(found[+b.dataset.xadd], !!b.dataset.strip))));
+      if (!r.gone && !near) mark(1);                         // with the named one gone he chooses by the arrow, never by Enter alone
+    };
     add.addEventListener("submit", async (e) => {
       e.preventDefault();
       const q = add.q.value.trim(), asStrip = strip;
       strip = false;
       if (!q || q === doing) return;
       doing = q;
-      try {
-        const r = await findItems(q, 8, "first", false, /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
-        if (add.q.value.trim() !== q) return;
-        if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
-        const near = !r.gone && items[0].guess;                  // nothing among them is what he named: shown, and he chooses
-        if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip); return; }
-        [found, asked] = [items, q];
-        res.innerHTML = (near ? guessHtml(r.hint) : "") + items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
-          ${it === r.gone ? `<span class="badge b-err">✕ نفد</span></div>` : `${it.public_price == null ? "" : `<b class="price">${money(it.public_price)} ج</b>`}<button type="button" class="btn small" data-xadd="${i}">${esc(it.pack_size > 1 ? packName(it) : unitName(it))}</button>
-          ${it.pack_size > 1 && !it.is_service ? `<button type="button" class="btn small secondary" data-xadd="${i}" data-strip="1">${esc(unitName(it))}</button>` : ""}</div>`}`).join("");
-        res.querySelectorAll("[data-xadd]").forEach((b) => b.addEventListener("click", () => withBusy(b, () => putSafe(found[+b.dataset.xadd], !!b.dataset.strip))));
-        if (!r.gone && !near) mark(1);                         // with the named one gone he chooses by the arrow, never by Enter alone
-      } catch (err) { toast(err.message, true); }
-      finally { doing = null; }
+      await inTurn(() => ask(q, asStrip));
+      if (doing === q) doing = null;
     });
+    EX_SCAN = (code) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, false, true)); };      // the box is free for the next one at once
     $("#exGo").addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget, lines = typedBack();
+      const btn = ev.currentTarget;
+      await turn;                                                // the box he has just scanned is part of it
+      const lines = typedBack();
       if (Object.keys(lines).length && !draft?.lines.length) {              // nothing instead of it: the invoice's own page returns it, with what he typed
         RETURN_TYPED = { id: sale.id, lines, why: $("#exWhy").value };
         location.hash = `#/sales/${sale.id}`;
