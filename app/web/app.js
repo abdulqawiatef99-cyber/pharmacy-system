@@ -8457,6 +8457,7 @@ let CAME_FROM = "";             // the address before this one
 const SALE_PAGE = /^#\/sales\/[\w-]+$/;
 function salesLeft(hash) {
   CAME_FROM = hash;
+  if (hash === "#/exchange") exchangeLeft();
   if (hash === "#/sales") SALES_PLACE = BESIDE?.box.isConnected && SALE_PAGE.test(location.hash)
     ? { ...BESIDE.leave(), user: ME?.user?.id, day: localDay() } : null;
 }
@@ -9020,11 +9021,24 @@ function exchangeDevices(r) {
 }
 // a return with nothing instead of it, typed on the exchange screen: the invoice's own page opens with these quantities in it
 let RETURN_TYPED = null;
+// The open invoice that holds the new items goes with its exchange. He left the screen, or opened another invoice on it, and it stayed open, one more each time:
+// nobody had opened it, it could come to the sale screen by itself, and the next customer's box went on it (24/12/2026)
+const exKey = () => `exDraft:${ME?.user.id}`;          // kept by the window: the page may be loaded again in the middle of one
+const exKeep = (id) => { try { if (id) sessionStorage.setItem(exKey(), id); else sessionStorage.removeItem(exKey()); } catch { /* not kept here */ } };
+const exKept = () => { try { return sessionStorage.getItem(exKey()); } catch { return null; } };
+const EX_HIDDEN = new Set();                  // being closed, or recorded: no tab of the sale screen, whichever answer comes first
+const EX_LEFT = "لم يُسجَّل المرتجع والاستبدال: تركت فاتورته قبل أن يتم. لتسجيله افتحها من جديد";
+function exchangeLeft(id = exKept()) {
+  if (!id) return;
+  if (id === exKept()) { exKeep(null); if ($("#exNew [data-xdel]")) toast(EX_LEFT, "warn"); }
+  EX_HIDDEN.add(id);
+  api(`/api/sales/${id}/discard`, { method: "POST", body: {}, quiet403: true }).catch(() => EX_HIDDEN.delete(id));      // refused: it was recorded, or closed, by then
+}
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
 globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && !dialogOpen(), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"), onScan: (code) => EX_SCAN(code) });
 async function viewExchange() {
-  EX_SCAN = null;
+  EX_SCAN = null; exchangeLeft();
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
     <form class="row" id="exF"><input name="q" class="grow" placeholder="رقم الفاتورة أو كود الصنف أو الباركود أو تليفون العميل أو اسمه" autofocus><button class="btn small">ابحث</button></form>
     <div id="exList" class="mt"></div></section><div id="exSale"></div>`;
@@ -9057,6 +9071,14 @@ async function viewExchange() {
       return { lines, t };
     } catch (e) { box.innerHTML = `<p class="badge b-err">${esc(e.message)}</p>`; return null; }
   };
+  // An answer is for the exchange it was asked on. Late, it put his box on the next customer's exchange, or wrote «Cannot set properties of null» on the sale screen
+  const change = async (path, opts) => {
+    const mine = $("#exAdd");
+    let got;
+    try { got = await api(path, opts); } catch (err) { if (mine.isConnected) throw err; return false; }
+    if (mine.isConnected) draft = got;
+    return mine.isConnected;
+  };
   const drawDraft = () => {
     // the replacement changed: decisions typed for the old findings never carry over (Codex P1 on #396)
     findings = []; if ($("#exSafe")) $("#exSafe").innerHTML = "";
@@ -9067,10 +9089,10 @@ async function viewExchange() {
     $("#exNew").querySelectorAll("[data-xqty]").forEach((b) => b.addEventListener("click", async () => {
       const l = draft.lines.find((x) => x.id === b.dataset.xqty), r = await qtyDialog(l.item, l.qty_base);
       if (!r || r.qty === l.qty_base) return;
-      try { draft = await api(`/api/sales/${draft.id}/lines/${l.id}`, { method: "PATCH", body: { qty_base: r.qty } }); drawDraft(); totals(); } catch (e) { toast(e.message, true); }
+      try { if (await change(`/api/sales/${draft.id}/lines/${l.id}`, { method: "PATCH", body: { qty_base: r.qty } })) { drawDraft(); totals(); } } catch (e) { toast(e.message, true); }
     }));
     $("#exNew").querySelectorAll("[data-xdel]").forEach((b) => b.addEventListener("click", async () => {
-      try { draft = await api(`/api/sales/${draft.id}/lines/${b.dataset.xdel}`, { method: "DELETE" }); drawDraft(); totals(); } catch (e) { toast(e.message, true); }
+      try { if (await change(`/api/sales/${draft.id}/lines/${b.dataset.xdel}`, { method: "DELETE" })) { drawDraft(); totals(); } } catch (e) { toast(e.message, true); }
     }));
   };
   // the invoice on the screen, or on its way there: its own number opens it by itself, and a press on its row then would draw it again over what he is typing
@@ -9085,6 +9107,7 @@ async function viewExchange() {
       CHANNELS = CHANNELS || (await api("/api/payment-channels")).channels.filter((c) => c.is_active);   // card devices (Codex P2 on #396). Asked for here: the search listens from the first moment
     } catch (e) { if (shown === id) shown = null; throw e; }
     if (shown !== id) return;                   // another one was pressed since
+    exchangeLeft();
     sale = one;
     const item = Object.fromEntries(full.lines.map((l) => [l.id, l.item])), Q = (q, l) => esc(fmtStock(q, item[l.id]));
     const back = (l, size, word) => `<label class="row nowrap"><input class="narrow" type="number" min="0" max="${Math.floor(l.returnable / size)}" step="1" inputmode="numeric" data-xr="${esc(l.id)}" data-size="${size}"> <span>${esc(word)}</span></label>`;
@@ -9132,7 +9155,7 @@ async function viewExchange() {
     // One box after the other, each by its own code. The second one's code was being typed when the answer of the first emptied the box, and what was left of it
     // («0044») was another item's own code (25/12/2026). In turn, for two at once would open two invoices
     let turn = Promise.resolve();
-    const inTurn = (work) => (turn = turn.then(work).catch((err) => toast(err.message, true)));
+    const inTurn = (work) => (turn = turn.then(() => add.isConnected && work()).catch((err) => { if (add.isConnected) toast(err.message, true); }));
     const mark = (step) => {
       const rows = [...res.children].filter((r) => $("[data-xadd]", r)), on = rows[Math.min(rows.length - 1, Math.max(0, rows.findIndex((r) => r.classList.contains("on")) + step))];
       rows.forEach((r) => r.classList.toggle("on", r === on));
@@ -9143,8 +9166,12 @@ async function viewExchange() {
       const n = typedWhole(add.n.value) || 1;
       let [packs, units, partial] = scanAddQty({ ...it, available_qty: it.available_qty ?? it.stock_qty }, strip);
       if (partial && n > 1) [packs, units, partial] = [1, 0, false];               // two boxes asked for are never two strips
-      if (!draft) draft = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
-      draft = await api(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } });
+      if (!draft) {
+        const one = await api("/api/sales", { method: "POST", body: { customer_id: sale.customer_id || null } });
+        if (!add.isConnected) { exchangeLeft(one.id); toast(EX_LEFT, "warn"); return; }
+        draft = one; exKeep(one.id);
+      }
+      if (!await change(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } })) { toast(EX_LEFT, "warn"); return; }
       if (partial) toast(`مفيش علبة كاملة، اتنزل ${unitName(it)}`, "warn");
       if (add.q.value.trim() === text) add.q.value = "";       // never what he has typed or scanned since
       add.n.value = "1"; res.innerHTML = ""; found = [];
@@ -9176,7 +9203,7 @@ async function viewExchange() {
     });
     const ask = async (q, asStrip, scan = false) => {
       const r = await findItems(q, 8, "first", false, scan || /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
-      if (!scan && add.q.value.trim() !== q) return;
+      if (!add.isConnected || (!scan && add.q.value.trim() !== q)) return;
       const near = !r.gone && items[0]?.guess;                  // nothing among them is what he named: shown, and he chooses
       if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip, q); return; }
       if (scan && !add.q.value) add.q.value = q;                // the code in sight, for he has to look
@@ -9198,9 +9225,10 @@ async function viewExchange() {
       if (doing === q) doing = null;
     });
     EX_SCAN = (code) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, false, true)); };      // the box is free for the next one at once
-    $("#exGo").addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget;
+    const gone = () => !add.isConnected && (toast(EX_LEFT, true), true);
+    const record = async (btn) => {
       await turn;                                                // the box he has just scanned is part of it
+      if (gone()) return;
       const lines = typedBack();
       if (Object.keys(lines).length && !draft?.lines.length) {              // nothing instead of it: the invoice's own page returns it, with what he typed
         RETURN_TYPED = { id: sale.id, lines, why: $("#exWhy").value };
@@ -9208,15 +9236,20 @@ async function viewExchange() {
         return;
       }
       const got = await totals();
+      if (gone()) return;
       if (!got) { toast("اكتب كمية المرتجع، وأضف صنف الاستبدال", true); return; }
       await withBusy(btn, async () => {
+        const id = draft.id;
+        exKeep(null); EX_HIDDEN.add(id);                         // being recorded: a screen he leaves now closes nothing
         try {
           const r = await api(`/api/sales/${sale.id}/exchange`, { method: "POST", body: { lines: got.lines, new_sale_id: draft.id,
             refund_method: $("#exRm").value, pay_method: $("#exPm").value, channel_id: $("#exCh").value || null, reason: $("#exWhy").value, version: draft.version, request_id: (draft.request_id ||= newKey()), safety_decisions: decisions(), expected_new_total: got.t.new_total, expected_refund_due: got.t.refund_due, cost_reason: draft.cost_reason || null, credit_only_reason: draft.credit_only_reason || null, receipt: true } });
           exchangeDevices(r);
           toast(r.net >= 0 ? `✓ اتسجل — العميل يدفع ${money(r.net)} ج` : `✓ اتسجل — يرجع للعميل ${refundParts(r.refund_due || got.t.refund_due || [])}`);
-          location.hash = `#/sales/${r.sale_id}`;
+          if (add.isConnected) location.hash = `#/sales/${r.sale_id}`;      // he may be selling to the next one by now
         } catch (err) {
+          if (!add.isConnected) { exchangeLeft(id); toast(FAR.includes(err.code) ? err.message : `لم يُسجَّل المرتجع والاستبدال: ${err.message}`, true); return; }
+          exKeep(id); EX_HIDDEN.delete(id);
           if (err.code === "at_cost_reason") {              // U2-33: down to cost only, with a written reason
             const why = (prompt(`${err.message}\n${(err.details?.lines || []).map((l) => l.name).join("، ")}`, "") || "").trim();
             if (why.length >= 3) { draft.cost_reason = why; setTimeout(() => btn.click(), 0); }
@@ -9229,10 +9262,16 @@ async function viewExchange() {
           toast(err.message, true);
           if (err.code === "safety_unresolved") showFindings(err.details?.findings);
           if (["price_changed", "stale_version"].includes(err.code)) {   // the server repriced it: show the new draft
-            try { draft = await api(`/api/sales/${draft.id}`); drawDraft(); totals(); } catch { /* the toast says why */ }
+            try { if (await change(`/api/sales/${draft.id}`)) { drawDraft(); totals(); } } catch { /* the toast says why */ }
           }
         }
       });
+    };
+    let pressed = false;                                         // a second press while the first is on its way is the same one
+    $("#exGo").addEventListener("click", async (e) => {
+      if (pressed) return;
+      pressed = true;
+      try { await record(e.currentTarget); } finally { pressed = false; }
     });
   };
   let listed = "";
@@ -11352,7 +11391,10 @@ function linePrice(l) {
 // One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
 // last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
 // other device is on, else a new one; an invoice of the other device is opened only when he presses it and says so.
-const openDrafts = () => api("/api/sales/drafts").then((r) => r.drafts.filter((d) => !(d.blank && d.elsewhere)));      // an empty invoice of the other device is nobody's business here
+const openDrafts = () => {
+  if (routeHash() !== "#/exchange") exchangeLeft();      // what an exchange left behind when the page was loaded again
+  return api("/api/sales/drafts").then((r) => r.drafts.filter((d) => !EX_HIDDEN.has(d.id) && !(d.blank && d.elsewhere)));      // an empty invoice of the other device is nobody's business here
+};
 const draftHere = (tabs) => {
   let last = null;
   try { last = localStorage.getItem(`posLast:${ME.user.id}`); } catch { /* not kept here */ }
