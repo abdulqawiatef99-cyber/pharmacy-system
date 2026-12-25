@@ -119,6 +119,11 @@ def _variant_column(db: Database) -> bool:
     return any(r["name"] == "price_variant" for r in db.all("PRAGMA table_info(batches)"))
 
 
+def _merges_table(db: Database) -> bool:
+    """0091 applied? Same reason as _owner_column."""
+    return db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_merges'") is not None
+
+
 def _hospital_lot(db: Database, org_id: str, batch_id: str | None) -> bool:
     if not batch_id:
         return False
@@ -271,8 +276,11 @@ def _update_avg_cost(db: Database, org_id: str, branch_id: str, item_id: str,
 
 def _came_at(db: Database, org_id: str, branch_id: str, item_id: str) -> tuple[set[Decimal], set[Decimal]]:
     """The costs (EGP a unit) that the pharmacy's units of an item came in at: what was bought and stands, opening stock, an old program's
-    invoice given back. A cancelled purchase is not among them, nor what a customer gives back of a sale of ours: it brings back the average it
-    was charged. And the costs of the lots still on the shelf, by the same arrivals and by what was found there at a cost."""
+    invoice given back. A cancelled purchase is not among them, nor what a merge of two cards had brought once it was taken back, nor what a
+    customer gives back of a sale of ours: it brings back the average it was charged. And the costs of the lots still on the shelf, by the
+    same arrivals and by what was found there at a cost."""
+    undone = (" AND NOT (m.ref_type='item_merge' AND EXISTS (SELECT 1 FROM item_merges g WHERE g.id=m.ref_id AND g.org_id=m.org_id AND g.kept_id=m.item_id"
+              " AND g.undone_at IS NOT NULL))" if _merges_table(db) else "")
     rows = db.all(
         "SELECT DISTINCT m.unit_cost, m.movement_type='adjustment' found, coalesce(sb.qty,0)>0 here FROM stock_movements m"
         " LEFT JOIN batches b ON b.id=m.batch_id AND b.org_id=m.org_id"
@@ -283,7 +291,7 @@ def _came_at(db: Database, org_id: str, branch_id: str, item_id: str) -> tuple[s
         " AND m.movement_type IN ('purchase','opening','transfer_in','sale_return','adjustment')"
         " AND (m.movement_type<>'sale_return' OR m.ref_type='estock_sale_return') AND coalesce(m.ref_type,'')<>'pack_fix'"
         " AND NOT EXISTS (SELECT 1 FROM stock_movements r WHERE r.ref_type=m.ref_type AND r.ref_id=m.ref_id AND r.ref_line_id=m.ref_line_id"
-        " AND +r.movement_type='purchase_reversal' AND +r.org_id=m.org_id)", (org_id, branch_id, item_id))
+        " AND +r.movement_type='purchase_reversal' AND +r.org_id=m.org_id)" + undone, (org_id, branch_id, item_id))
     return {Decimal(r["unit_cost"]) for r in rows if not r["found"]}, {Decimal(r["unit_cost"]) for r in rows if r["here"]}
 
 

@@ -52,6 +52,25 @@ def extract_batches(text: str) -> list[str]:
     return out
 
 
+def held_back(db: Database, ctx: Context, branch_id: str, item_ids, store: str = "pharmacy") -> dict[str, dict]:
+    """{item: {"units", "next_expiry"}} for those of `item_ids` that have boxes under a confirmed recall: how many, and the nearest expiry of what is
+    left to sell. The till refuses those boxes and says why; the search, the card, a purchase line and the similar items counted them as there, so the
+    seller said «موجود», and a recalled item was offered in place of another (24/12/2026). It is the till's own answer, asked for the few items that a
+    notice names: a pharmacy with none pays one small question."""
+    wanted = set(item_ids)
+    named = [r["item_id"] for r in db.all("SELECT DISTINCT item_id FROM recall_matches WHERE org_id=? AND status IN ('confirmed','handled')",
+                                          (ctx.org_id,)) if r["item_id"] in wanted]
+    if not named:
+        return {}
+    from ..sales.service import Sales
+    out = {}
+    for item, lots in Sales(db)._stock_many(ctx, branch_id, named, store).items():
+        units = sum(l["qty"] for l in lots if l["recalled"] and not l["expired"])          # past its date too: counted there already
+        if units:
+            out[item] = {"units": units, "next_expiry": next((l["expiry_date"] for l in lots if l["expiry_date"] and not (l["recalled"] or l["expired"])), None)}
+    return out
+
+
 def _now() -> str:
     """Now, cut down to the millisecond like the stock ledger's own clock. The sale screen holds a recalled
     lot received after its recall was handled by comparing this time with the receipt's; SQLite rounds a
