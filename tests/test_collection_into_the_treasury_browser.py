@@ -11,7 +11,7 @@ from tests.r3_debt import owe
 from tests.test_api import APICase
 
 PW = "Staff-Pass-2026"
-DRAWER, TREASURY, CARD, WALLET = "نقدًا في الخزينة", "نقدًا في الخزينة الرئيسية", "فيزا", "محفظة إلكترونية"
+DRAWER, TREASURY, CARD, WALLET = "نقدًا في خزينة الشيفت", "نقدًا في الخزينة الرئيسية", "فيزا", "محفظة إلكترونية"
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
@@ -87,7 +87,7 @@ class TestCollectionIntoTheTreasury(APICase):
         # an employee: the list he always had, the open drawer, and no box that asks for a PIN
         self.assertEqual((out["staff"], out["staffPaid"], out["staffAsked"], out["box"]), ([[DRAWER, CARD, WALLET], DRAWER], [200, False, "✓ تم التسجيل"], False, 0))
         # the owner's phone, in English
-        self.assertEqual(out["english"], [["Cash in the drawer", "Cash in the main safe", "Card", "E-wallet"], "Cash in the drawer"])
+        self.assertEqual(out["english"], [["Cash in the shift drawer", "Cash in the main safe", "Card", "E-wallet"], "Cash in the shift drawer"])
         self.assertEqual((out["wide"], out["phone"]), ([0, True, True, True], [200, False, "✓ Recorded in the main safe"]))
         into = {"method": "cash", "place": "treasury", "channel_id": None}
         self.assertEqual(out["sent"], [{"amount": 1_971_423, **into}, {"amount": 999_999_900, **into}, {"amount": 10_000, **into},

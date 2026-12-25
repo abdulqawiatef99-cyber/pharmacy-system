@@ -2424,7 +2424,7 @@ window.I18N_EN = {
 "في اليوم نفسه فقط": "Same day only",
 "نفس اليوم بس": "Same day only",
 "نقدي": "Cash",
-"نقدًا في الخزينة": "Cash in the drawer",
+"نقدًا في خزينة الشيفت": "Cash in the shift drawer",
 "نقدًا في الخزينة الرئيسية": "Cash in the main safe",
 "نقدي في الدرج": "Cash in the drawer",
 "نقدي في الخزينة": "Cash in the drawer",

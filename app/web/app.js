@@ -16390,7 +16390,7 @@ async function viewCustomer(id) {
   <div class="totals"><div class="${c.balance > 0 ? "t-err" : "t-ok"}">${c.balance > 0 ? "✕ عليه" : c.balance < 0 ? "له" : "✓ لا شيء عليه"}<b>${money(Math.abs(c.balance))} ج</b><span>الحد المسموح ${money(c.credit_limit)} ج</span></div>
     <div class="${c.whatsapp_ok ? "t-ok" : ""}">${c.whatsapp_ok ? "✓ موافق على واتساب" : "لا يوافق على الرسائل"}<b>${esc(c.phone || "—")}</b></div></div>
   ${canM && c.balance > 0 ? `<form class="panel row" id="cPay"><h2 class="grow">تحصيل من الحساب</h2><label class="f">المبلغ (ج) <input name="a" type="number" step="0.01" min="0" required></label>
-    <label class="f">المصدر <select name="m"><option value="cash">نقدًا في الخزينة</option>${keeps ? `<option value="treasury" ${drawer && !drawer.shift_open ? "selected" : ""}>نقدًا في الخزينة الرئيسية</option>` : ""}<option value="card">فيزا</option><option value="transfer">محفظة إلكترونية</option></select></label>
+    <label class="f">المصدر <select name="m"><option value="cash">نقدًا في خزينة الشيفت</option>${keeps ? `<option value="treasury" ${drawer && !drawer.shift_open ? "selected" : ""}>نقدًا في الخزينة الرئيسية</option>` : ""}<option value="card">فيزا</option><option value="transfer">محفظة إلكترونية</option></select></label>
     <label class="f" id="cPayCh" hidden>عن طريق <select name="ch"></select></label><button class="btn">سجّل</button></form>` : ""}
   <div class="grid2">
     <section class="panel" id="cUsual"><h2>أدوية العميل</h2><p class="muted">بيتحمل…</p></section>
