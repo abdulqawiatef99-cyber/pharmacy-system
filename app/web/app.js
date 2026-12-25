@@ -29,6 +29,8 @@ const fmtStock = (q, it) => {
 };
 // the same reading for a signed quantity: «−77 علبة + 4 شريط» for a shortage, «3 شريط» for a surplus
 const fmtStockSigned = (q, it) => `${q < 0 ? "−" : ""}${fmtStock(Math.abs(q), it) || "0"}`;
+// in a box that is read from the right, a figure and its word: the sign stays at the left of the digits, as it does on a figure alone
+const signLeft = (t) => t.replace(/^[-−+] ?[\d.,]+/, '<bdi dir="ltr">$&</bdi>');
 // Arabic-Indic (٠-٩) and Persian (۰-۹) digits as ASCII, and the one place a number box is allowed to see them:
 // a type=number input drops a «١» keystroke and stays EMPTY, so a cashier typing ١٠٠٠٠ opened the shift on 0.
 const AR_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/;
@@ -5624,7 +5626,7 @@ async function viewItem(id) {
     const expTxt = (r) => dmy(expRaw(r));
     const drawMoves = () => {
       $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
-        ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
+        ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${signLeft((x.qty < 0 ? "" : "+ ") + esc(q(x.qty)))}</b></div>`).join("")}
         <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
         <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>رقم الفاتورة</th><th>البيان</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>الرصيد قبل</th><th>الرصيد بعد</th><th>بواسطة</th></tr></thead><tbody>
         ${mv.rows.map((r) => `<tr><td>${esc(dayDmy(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}${r.store === "hospital" ? ` <span class="badge b-info">مخزن المستشفى</span>` : ""}</td>
@@ -14012,8 +14014,8 @@ async function viewShift(opts = {}) {
   const lastFloat = opts.float ?? drawer?.balance;
   const deviceLink = `<a href="#/registers">هذا الجهاز</a>`;
   const totals = shiftList.drawer_totals?.registers?.length > 1
-    ? `<div class="totals"><div>إجمالي الأدراج<b>${money(shiftList.drawer_totals.balance)} ج</b></div>
-      ${shiftList.drawer_totals.registers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : "";
+    ? `<div class="totals"><div>إجمالي الأدراج<b>${signLeft(money(shiftList.drawer_totals.balance))} ج</b></div>
+      ${shiftList.drawer_totals.registers.map((r) => `<div>${esc(r.register_name)}<b>${signLeft(money(r.balance))} ج</b></div>`).join("")}</div>` : "";
   const hist = recent.length ? `<section class="panel" id="shHist"><div class="row between"><h2>آخر الشيفتات</h2>${reportTools("shifts")}</div>${totals}<table><thead><tr><th>الخزينة</th><th>من</th><th>إلى</th><th>أغلقها</th><th>المتوقع</th><th>المعدود</th><th>النتيجة</th><th></th></tr></thead><tbody>
     ${recent.map((r) => `<tr data-closing="${esc(r.id)}"><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
       <td>${esc(r.closed_by_name || "")}</td><td class="num">${r.status === "closed" ? money(r.expected_cash) : ""}</td><td class="num">${r.status === "closed" ? money(r.counted_cash) : ""}</td>
@@ -14558,15 +14560,15 @@ async function viewMoney() {
   const drawers = MONEY.drawer_totals?.registers;
   const total = accs.reduce((x, a) => x + (a.id === "drawer" && drawers ? MONEY.drawer_totals.balance : a.balance || 0), 0);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الخزينة الرئيسية والحسابات</h1><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء</a>${ME.permissions.includes("balances.correct") ? ` · <a href="#/opening-fix">تصحيح الأرصدة بعد النقل</a>` : ""}</div>
-    <div class="totals"><div>كل الفلوس في البرنامج<b>${money(total)} ج</b><span>عدد الأماكن: ${accs.length}</span></div></div>
+    <div class="totals"><div>كل الفلوس في البرنامج<b>${signLeft(money(total))} ج</b><span>عدد الأماكن: ${accs.length}</span></div></div>
     <table><thead><tr><th>المكان</th><th>النوع</th><th>الرصيد</th><th></th></tr></thead><tbody>
     ${accs.map((a) => `<tr><td><b>${esc(drawers?.length > 1 ? a.register_name || a.name : a.name)}</b>${a.is_active ? "" : ` <span class="badge b-plain">موقوف</span>`}${a.allow_negative ? ` <span class="chip">مسموح بالسالب</span>` : ""}</td>
       <td>${a.id === "drawer" ? (a.shift_open ? "الشيفت مفتوح" : "الفكة من آخر شيفت") : esc(a.kind_label || "")}</td>
       <td class="num"><b>${money(a.balance)}</b></td>
       <td class="row">${a.id === "drawer" ? `<a href="#/shift">الشيفت</a>` : `<a class="btn small secondary" href="#/money/${esc(a.id)}">كشف الحساب</a>
         ${canM && a.is_active ? `<button class="btn small secondary" data-count="${esc(a.id)}" data-name="${esc(a.name)}" data-bal="${a.balance}">جرد الحساب</button>` : ""}`}</td></tr>`).join("")}</tbody></table>
-    ${drawers?.length > 1 ? `<div class="totals"><div>إجمالي الأدراج<b>${money(MONEY.drawer_totals.balance)} ج</b></div>
-      ${drawers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : ""}
+    ${drawers?.length > 1 ? `<div class="totals"><div>إجمالي الأدراج<b>${signLeft(money(MONEY.drawer_totals.balance))} ج</b></div>
+      ${drawers.map((r) => `<div>${esc(r.register_name)}<b>${signLeft(money(r.balance))} ج</b></div>`).join("")}</div>` : ""}
     <div id="mCount"></div></section>
   ${canM ? `<div class="grid2"><form class="panel" id="mTr"><h2>تحويل بين الحسابات</h2>
       <label class="f">من <select name="from">${srcOptions(accs, "drawer", { outside: false })}</select></label>
