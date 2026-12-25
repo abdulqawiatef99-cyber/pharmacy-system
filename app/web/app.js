@@ -15167,6 +15167,10 @@ async function viewSupplierReturns(arg) {
       const over = lines.find((l) => l.cap && l.capSup === $("#srSup").value && l.cap.bought_units && l.qty > l.cap.left_boxes);
       if (over) { toast(`عدد العلب أكبر من الذي اشتريته من هذا المورد؛ الباقي ${over.cap.left_boxes} علبة`, true); return; }
       SR.busy = true;                                              // one press is one return, however long its answer takes
+      // and it is what stood there when he pressed: a line added or a number corrected before the answer was in no return, and went away with the
+      // saved lines under the word «saved» (Codex on 1027)
+      const page = $("#srNew"), hold = (still) => { page.inert = still; $("#srGo", page).disabled = still; };
+      hold(true);
       try {
         const r = await api("/api/supplier-returns", { method: "POST", body: { supplier_id: $("#srSup").value, note: $("#srNote").value || null,
           lines: lines.map((l) => ({ item_id: l.item.id, batch_id: l.batch_id, reason: l.reason,
@@ -15182,10 +15186,12 @@ async function viewSupplierReturns(arg) {
         // lines stayed with the button under the cursor, and Enter four seconds later wrote the same return again (24/12/2026)
         if (location.hash !== "#/supplier-returns") { location.hash = "#/supplier-returns"; return; }
         await viewSupplierReturns().catch(() => {});                // no network just then: this form stays, empty, and the word is «saved»
+        hold(false);
         $("#srNew input")?.focus();                                 // the next return begins with its supplier
       } catch (err) {
         if (gone()) { toast(err.message, true); return; }
         SR.busy = false;
+        hold(false); $("#srGo").focus();                            // he goes on where he was, or in the box that is wrong (below)
         const at = lines[err.details?.line];                        // by its place: one item and lot may stand on two lines
         if (at && err.code === "zero_reason_required") {           // bought, and typed 0: why does it go back for nothing
           const why = (prompt(err.message) || "").trim();
