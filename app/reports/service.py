@@ -181,10 +181,14 @@ def _top_items(db: Database, ctx: Context, p: tuple, late: list[dict] = (), limi
     for x in late:
         if x["sign"] < 0 or x["voided_at"] < end:
             continue
-        for l in db.all("SELECT id, item_id, line_total FROM sale_lines WHERE org_id=? AND sale_id=?", (ctx.org_id, x["id"])):
-            item = of(l["item_id"])
-            item["revenue"] += l["line_total"] or 0
-            for a in db.all("SELECT qty_base, pack_size, unit_cost FROM sale_allocations WHERE sale_line_id=?", (l["id"],)):
+        took: dict[str, list[dict]] = {}
+        for a in db.all(f"SELECT {cols} FROM sale_lines l LEFT JOIN sale_allocations a ON a.sale_line_id=l.id WHERE l.org_id=? AND l.sale_id=?", (ctx.org_id, x["id"])):
+            took.setdefault(a["line_id"], []).append(dict(a))
+        for rows in took.values():
+            l, item, allocs = rows[0], of(rows[0]["item_id"]), [a for a in rows if a["id"]]
+            # its recorded total, or for a line of before it was recorded what its boxes were sold for, as in 3
+            item["revenue"] += outstanding_value(allocs, {a["id"]: a["qty_base"] for a in allocs}, l["discount_bp"], l["line_total"], l["line_id"], [], fixed=line_fixed(l))
+            for a in allocs:
                 item["sold"][a["pack_size"]] = item["sold"].get(a["pack_size"], 0) + a["qty_base"]
                 if a["unit_cost"] is None:
                     item["unknown"] += 1

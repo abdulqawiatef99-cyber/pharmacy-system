@@ -85,6 +85,17 @@ class TestEveryPlaceSaysTheSame(Order):
         z = TODAY.isoformat()
         self.assertEqual([(i["qty"], i["revenue"]) for i in reports.sales_report(self.db, self.ctx, y, z)["top_items"]], [(2, 20_000)])          # both days read together: it was not sold
 
+    def test_a_line_with_no_recorded_total_keeps_its_money_on_its_day(self):
+        """Lines of before the total was recorded: the order's item stood at a loss of its whole cost once the order was cancelled."""
+        sid, y = self.stage(), YESTERDAY.isoformat()
+        with self.db.transaction():
+            self.db.execute("UPDATE sale_lines SET line_total=NULL WHERE sale_id=?", (sid,))
+        top = lambda: [(i["qty"], i["revenue"], i["profit"]) for i in reports.sales_report(self.db, self.ctx, y, y)["top_items"]]      # noqa: E731
+        was = top()
+        self.s.void(self.ctx, sid, "العميل لغى الأوردر")
+        self.assertEqual(top(), was)
+        self.assertGreater(was[0][1], 0)
+
     def test_the_day_counts_it_among_what_was_cancelled(self):
         """The owner follows what is cancelled: his bell's line of today and the shift's summary left out an order of yesterday."""
         sid = self.stage()
