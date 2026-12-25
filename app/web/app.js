@@ -11807,8 +11807,8 @@ function drawPos(tabs) {
     : ME.permissions.includes("items.write") ? `<button type="button" class="btn small secondary" data-short="${i}">سجّله ناقصًا</button>` : "");
   // live = while typing: only lists results, never adds; a live answer that arrives after newer typing or an Enter
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
-  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id) => {
-    const v = given ?? q.value.trim(); if (!v || !saleId) return;
+  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id, press = null) => {
+    const v = given ?? q.value.trim(), was = q.value; if (!v || !saleId) return;
     const mine = live ? ++liveSeq : null;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
@@ -11843,7 +11843,7 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
-      const work = addItem({ ...res[0], scan: v }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
+      const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
     }
@@ -11897,6 +11897,7 @@ function drawPos(tabs) {
   };
   q.addEventListener("input", () => {
     if (!q.isConnected) return;                                         // he left in the middle of a code: its first keys are taken out of a box that has gone (scan.js)
+    typedOver(false);
     clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++; few = FEW;                                               // any suggestion still on its way is for other text
     const v = q.value.trim();
@@ -11905,10 +11906,13 @@ function drawPos(tabs) {
     }
     liveT = setTimeout(() => search(false, true).catch(() => {}), 250);
   });
-  // doing: the words whose search, or whose box, is on its way. Enter again on them is the same press: each one used to add a box of its
-  // own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
+  // doing: the press whose search, or whose box, is on its way. Enter again on its words, or on the box they have left, is the same press: each one used to add
+  // a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
   let lastEnter = -Infinity, doing = null;
-  const once = (words, work) => { doing = words; Promise.resolve(work).finally(() => { if (doing === words) doing = null; }); };
+  const presses = new Set();                                            // all that are on their way. over: he has written over the words of that press since (wordsUsed)
+  const typedOver = (all) => presses.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
+  const once = (press, work) => { presses.add(doing = press); Promise.resolve(work).finally(() => { presses.delete(press); if (doing === press) doing = null; }); };
+  q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
   q.addEventListener("keydown", (e) => {
     if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; POS.keys = { burst, burstAt }; }
     if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
@@ -11921,14 +11925,14 @@ function drawPos(tabs) {
     const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
-    if (q.value && (e.repeat || q.value.trim() === doing)) return;
+    if ((q.value && e.repeat) || q.value.trim() === doing?.words.trim()) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = shown[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
-      if (r) once(shownFor, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
+      if (r) once({ words: "" }, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
@@ -11940,13 +11944,14 @@ function drawPos(tabs) {
       return;
     }
     if (/^\d{3,}$/.test(v) || /^01\d{14}/.test(v)) {                  // a scan: free the field at once for the next one
-      q.value = ""; delete q.dataset.searched;
+      q.value = ""; delete q.dataset.searched; typedOver(true); doing = null;      // the Enter after a scan is for the payment
       if (movingOn() || !SALE) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
       return;
     }
     if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
-    once(v, trackPosAdd(search(e.shiftKey)));
+    const press = { q, words: q.value, over: false };
+    once(press, trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)));
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
@@ -12387,7 +12392,7 @@ function scanAddQty(r, unit) {
   return [0, 1, true];
 }
 
-// scanned = the field was already freed for the next scan: clearing it now would cut a barcode being typed
+// scanned = off a barcode: the search was freed at the scan, and what stands in it (item.was) is no word of this box
 // note = a line for the cashier once the add succeeded (UX-26: a unit instead of a box), shown with any warning
 // UX-27: boxes and strips of one item in one add (one line, one request)
 async function addMixed(item) {
@@ -12412,9 +12417,31 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  if (!sid && movingOn()) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
-  const on = sid || SALE.id;
-  return trackPosAdd(Object.assign(addPosLine({ ...item, box, sid: on }, packs, units, scanned, note), { sid: on }));
+  const back = scanned || !SALE || (sid && !item.press) ? null : wordsUsed(item.press);
+  if (!sid && movingOn()) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); back?.(); });
+  const on = sid || SALE.id, line = { ...item, box, sid: on }, work = addPosLine(line, packs, units, scanned, note);
+  return trackPosAdd(Object.assign(!back ? work : work.then((r) => { if (!line.added) back(); return r; },
+    (er) => { if (!back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; }), { sid: on }));
+}
+
+// The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
+// that came in the middle of the next name took its first letters, what was left of it («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
+// press: an Enter whose search was on its way until now. Its words stand in the box still, and what he typed behind them, or over them, is the next name.
+// Gives back what to do when the box is not added: the words return, unless he has typed since (false: the refusal has to say of what it speaks)
+function wordsUsed(press) {
+  const q = press ? press.q : $("#posQ"), all = q?.value || "", words = !press ? all : press.over || !all.startsWith(press.words) ? "" : press.words;
+  if (press) press.words = "";
+  if (!words) return () => true;
+  const searched = q.dataset.searched;
+  let since = words !== all;
+  q.value = all.slice(words.length); delete q.dataset.searched;
+  if (since) q.dispatchEvent(new Event("input", { bubbles: true }));      // the next name is looked up by itself
+  else q.addEventListener("input", () => { since = true; }, { once: true });
+  return () => {
+    if (since || q.value) return false;
+    q.value = words; if (searched) q.dataset.searched = searched;
+    return true;
+  };
 }
 
 async function addPosLine(item, packs, units, scanned, note = "") {
@@ -12429,6 +12456,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
     if (!lot || SALE?.id !== sid) return;
     update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { ...body, box: undefined, lot: lot.key } });
   }
+  item.added = true;                             // on its invoice, whatever is drawn of it (addItem)
   // what he has to know of this box is said wherever its answer finds him, with the box's name when it is not the one under his eyes: scanned just before
   // Insert, or answered after the box scanned behind it, «بوصفة طبية فقط» and the note of the item were never said (24/12/2026)
   const it = update.lines.find((l) => l.item_id === item.id)?.item || {}, left = SALE?.id !== sid || !$("#posCart"), older = !left && update.version < SALE.version;
@@ -12450,9 +12478,9 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   say();
-  $("#posRes").innerHTML = "";
-  if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
-  $("#posQ").focus();
+  const q = $("#posQ");
+  if (q.value === (scanned ? item.was : "")) $("#posRes").innerHTML = "";      // the answers go with their words; those of the next name stay
+  q.focus();
   renderSale();
   if (added) posChoose(added.id);
   return added;
