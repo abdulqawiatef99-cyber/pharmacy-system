@@ -74,11 +74,10 @@ def by_old_name(db: Database, org_id: str, q: str) -> list[dict]:
     words = normalize_text(q).split()
     if not words or not _table(db):
         return []
-    rows = db.all("SELECT m.kept_id, coalesce(g.name_norm,'')||' '||coalesce(g.name_ar_norm,'') names FROM item_merges m JOIN items g ON g.id=m.gone_id AND g.org_id=m.org_id"
+    rows = db.all("SELECT m.kept_id, coalesce(g.name_norm,'')||' '||coalesce(g.name_ar_norm,'') names FROM item_merges m JOIN items g ON g.id=m.gone_id"
                   " WHERE m.org_id=? AND m.undone_at IS NULL", (org_id,))
     ids = dict.fromkeys(r["kept_id"] for r in rows if all(f" {w}" in f" {r['names']}" for w in words))
-    stayed = (db.one("SELECT * FROM items WHERE id=? AND org_id=? AND status='active'", (i, org_id)) for i in ids)          # stopped since: nobody is offered it
-    return [dict(r) for r in stayed if r]
+    return [dict(db.one("SELECT * FROM items WHERE id=? AND org_id=?", (i, org_id))) for i in ids]
 
 
 # ------------------------------------------------------------------ the two cards beside each other
@@ -268,8 +267,8 @@ def merge(db: Database, ctx: Context, kept_id, gone_id, units) -> dict:
         moved["lots"] = _bring(db, ctx, run, kept, gone, _lots(db, ctx.org_id, gone["id"]))
         for table, key in POINTERS:
             rows = db.all(f"SELECT {', '.join(key)} FROM {table} WHERE org_id=? AND item_id=?"
-                          + (" AND customer_id NOT IN (SELECT customer_id FROM customer_refills WHERE org_id=? AND item_id=?)" if table == "customer_refills" else ""),
-                          (ctx.org_id, gone["id"], *((ctx.org_id, kept["id"]) if table == "customer_refills" else ())))
+                          + (" AND customer_id NOT IN (SELECT customer_id FROM customer_refills WHERE item_id=?)" if table == "customer_refills" else ""),
+                          (ctx.org_id, gone["id"], *((kept["id"],) if table == "customer_refills" else ())))
             moved[table] = [list(r) for r in rows]
             _point(db, ctx.org_id, table, key, moved[table], gone["id"], kept["id"])
         for n in (gone["name_en"], gone["name_ar"]):               # an invoice that writes the old card's name finds the item
@@ -294,8 +293,8 @@ def _point(db: Database, org_id: str, table: str, key: tuple, rows: list, was: s
 
 
 def _live(db: Database, ctx: Context, run):
-    """The merge, while it stands. Asked inside the transaction that moves its units: of two presses that come together, the second one finds it
-    taken back. Asked before it, both went on, and the units went back twice (Codex, 25/12/2026)."""
+    for right in RIGHTS:
+        ctx.require(right)
     m = db.one("SELECT * FROM item_merges WHERE id=? AND org_id=? AND undone_at IS NULL", (run, ctx.org_id)) if isinstance(run, str) else None
     if not m:
         raise NotFound("الدمج ده مش موجود أو رجع قبل كده", code="merge_gone")
@@ -315,21 +314,20 @@ def _another_pack(kept, gone, moved: dict) -> str | None:
 def undo(db: Database, ctx: Context, run) -> dict:
     """Both cards as they were. What was sold from the moved lots since stays sold on the card that stayed. The switch does not
     hold it back: a merge that was done can always be undone."""
-    for right in RIGHTS:
-        ctx.require(right)
+    m = _live(db, ctx, run)
     from ..inventory import service as inv
+    kept, gone, back, units = m["kept_id"], m["gone_id"], 0, 0
     with db.transaction():
-        m = _live(db, ctx, run)
-        kept, gone, moved, back, units = m["kept_id"], m["gone_id"], json.loads(m["moved"]), 0, 0
         if db.one("SELECT 1 FROM count_sessions WHERE org_id=? AND status='open' LIMIT 1", (ctx.org_id,)):
             raise Conflict("فيه جرد مفتوح: اقفله الأول", code="merge_refused")
+        moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (run,))["moved"])
         if why := _another_pack(_item(db, ctx, kept), _item(db, ctx, gone), moved):
             raise Conflict("مايرجعش دلوقتي: " + why, code="merge_refused")
         came = {(x[0], x[2]) for x in moved["lots"]}
         if why := _not_finished(db, ctx.org_id, _item(db, ctx, kept), [r for r in _lots(db, ctx.org_id, kept) if (r["branch_id"], r["batch_key"]) in came]):
             raise Conflict("مايرجعش دلوقتي: " + "، و".join(why), code="merge_refused")
         # said first: what this merge brought is then none of the costs that the card's own units came in at (`inventory._came_at`)
-        db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND org_id=?", (ctx.user_id, run, ctx.org_id))
+        db.execute("UPDATE item_merges SET undone_by=?, undone_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (ctx.user_id, run))
         for branch, src, dst, qty, cost in moved["lots"]:
             n = min(qty, max(inv.batch_qty(db, ctx.org_id, branch, kept, dst or None), 0))
             if n:
@@ -347,20 +345,19 @@ def undo(db: Database, ctx: Context, run) -> dict:
 
 def bring(db: Database, ctx: Context, run) -> dict:
     """An old sale returned after the merge puts its units on the card it was made on. This brings them to the card that stayed."""
-    for right in RIGHTS:
-        ctx.require(right)
+    m = _live(db, ctx, run)
     with db.transaction():
-        m = _live(db, ctx, run)
-        kept, gone, moved = _item(db, ctx, m["kept_id"]), _item(db, ctx, m["gone_id"]), json.loads(m["moved"])
+        kept, gone = _item(db, ctx, m["kept_id"]), _item(db, ctx, m["gone_id"])
         lots = [r for r in _lots(db, ctx.org_id, gone["id"]) if r["qty"] > 0]
         if not lots:
             raise Conflict("مفيش رصيد على البطاقة القديمة", code="merge_changed")
         if why := _not_finished(db, ctx.org_id, gone, lots):
             raise Conflict("مايتنقلش دلوقتي: " + "، و".join(why), code="merge_refused")
+        moved = json.loads(db.one("SELECT moved FROM item_merges WHERE id=?", (m["id"],))["moved"])
         if why := _another_pack(kept, gone, moved):
             raise Conflict("مايتنقلش دلوقتي: " + why, code="merge_refused")
         moved["lots"] += _bring(db, ctx, m["id"], kept, gone, lots)
-        db.execute("UPDATE item_merges SET moved=? WHERE id=? AND org_id=?", (json.dumps(moved), m["id"], ctx.org_id))
+        db.execute("UPDATE item_merges SET moved=? WHERE id=?", (json.dumps(moved), m["id"]))
         units = sum(r["qty"] for r in lots)
         audit.record(db, ctx, "item.merge", "item", gone["id"], after={"merge": m["id"], "into": kept["id"], "units": units})
     return {"units": units}
@@ -372,9 +369,9 @@ def of_card(db: Database, ctx: Context, item_id: str) -> dict:
     if not _table(db):
         return {}
     name = "coalesce(i.name_ar, i.name_en) name, i.code"
-    into = db.one(f"SELECT m.id, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.kept_id AND i.org_id=m.org_id WHERE m.org_id=? AND m.gone_id=? AND m.undone_at IS NULL", (ctx.org_id, item_id))
+    into = db.one(f"SELECT m.id, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.kept_id WHERE m.org_id=? AND m.gone_id=? AND m.undone_at IS NULL", (ctx.org_id, item_id))
     may = all(ctx.can(r) for r in RIGHTS)
     here = db.all(f"SELECT m.id, m.created_at at, i.id item_id, {name}, (SELECT coalesce(sum(qty),0) FROM stock_balances b WHERE b.org_id=m.org_id AND b.item_id=m.gone_id) returned"
-                  " FROM item_merges m JOIN items i ON i.id=m.gone_id AND i.org_id=m.org_id"
+                  " FROM item_merges m JOIN items i ON i.id=m.gone_id"
                   " WHERE m.org_id=? AND m.kept_id=? AND m.undone_at IS NULL ORDER BY m.rowid DESC", (ctx.org_id, item_id)) if may else []
     return {"merged_into": dict(into) if into else None, "merged_here": [dict(r) for r in here], "may_merge": may and on(db, ctx.org_id)}

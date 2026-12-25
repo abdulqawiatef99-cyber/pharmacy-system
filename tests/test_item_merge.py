@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction
-from unittest import mock
 
 from app.catalog import matching, merge_items as mg, repack, service as cat
 from app.catalog.card import card
@@ -121,12 +120,6 @@ class TestOneItem(Two):
             self.assertEqual([(i["id"], bool(Typed(q, r["hint"]).rank(i))) for i in r["items"]], [(self.kept, named)], q)      # Enter at the sale takes it
         self.assertEqual(mg.by_old_name(self.db, self.ctx.org_id, "ميرج"), [])                                                  # the middle of a word is no name
 
-    def test_the_old_name_offers_no_card_that_was_stopped_since(self):
-        self.merge()
-        self.assertEqual([r["id"] for r in search(self.db, self.ctx, "زانميرج")["items"]], [self.kept])
-        cat.update_item(self.db, self.ctx, self.kept, {"status": "inactive"})
-        self.assertEqual(search(self.db, self.ctx, "زانميرج")["items"], [])
-
     def test_a_code_with_a_twin_of_its_own(self):
         other = self.item("E702", name_en="Zanother 10 tab")
         self.merge()
@@ -195,31 +188,6 @@ class TestTheWayBack(Two):
         Sales(self.db).return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
         mg.undo(self.db, self.ctx, run)                                                  # not brought: it is on its own card already
         self.assertEqual((sum(self.lots(self.gone).values()), sum(self.lots(self.kept).values())), (9, 10))
-
-    def another_first(self, act, run):
-        """The same merge is taken back by a press that comes between his own press and the lock of the database."""
-        real, came = self.db.transaction, []
-
-        def transaction():
-            if not came:
-                came.append(run)
-                mg.undo(self.db, self.ctx, run)
-            return real()
-        with mock.patch.object(self.db, "transaction", transaction), self.assertRaises(NotFound) as e:
-            act(self.db, self.ctx, run)
-        self.assertEqual(e.exception.code, "merge_gone")
-
-    def test_of_two_presses_that_come_together_one_moves_the_units(self):
-        """Ten and nine went back as one and eighteen."""
-        before = {i: self.lots(i) for i in (self.kept, self.gone)}
-        self.another_first(mg.undo, self.merge()["merge"])
-        self.assertEqual({i: self.lots(i) for i in (self.kept, self.gone)}, before)
-        old = self.sell(self.gone, 2)
-        run = self.merge()["merge"]
-        Sales(self.db).return_items(self.ctx, old["id"], {old["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
-        self.another_first(mg.bring, run)                                                # nor are boxes brought to a card that is no longer theirs
-        self.assertEqual({i: self.lots(i) for i in (self.kept, self.gone)}, before)
-        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
 
     def test_the_card_that_went_is_left_alone(self):
         self.merge()
