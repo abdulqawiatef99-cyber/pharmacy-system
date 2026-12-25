@@ -26,17 +26,17 @@ _FORMS: list[tuple[str, str]] = [
     (r"f\.?\s?c\.?\s?tabs?|film\s?coated\s?tabs?", "tab"),
     (r"eff(?:ervescent)?\.?\s?tabs?|فوار", "eff"),
     (r"chewable\s?tabs?|مضغ", "chew"),
-    (r"tablets?|tabs?|tab\b|قرص|اقراص|اقرص", "tab"),
+    (r"tablets?|tabs?|tab\b|قرص|اقراص|اقرص|(?<=\d) ق", "tab"),          # «30 ق», as some suppliers write it
     (r"capsules?|caps?|cap\b|كبسوله|كبسول|كبسولات", "cap"),
     (r"syrup|syr|شراب", "syrup"),
     (r"suspension|susp|معلق", "susp"),
     (r"drops?|نقط|نقاط", "drops"),
-    (r"ampoules?|amps?|امبول|امبولات|حقن|حقنه", "amp"),
+    (r"ampoules?|amps?|امبول|امبوله|امبولات|حقن|حقنه", "amp"),
     (r"vials?|فيال", "vial"),
     (r"injection|inj", "amp"),
     (r"cream|crm|كريم", "cream"),
     (r"ointment|oint|مرهم", "oint"),
-    (r"gel|جل", "gel"),
+    (r"gel|جل|جيل", "gel"),
     (r"suppositor(?:y|ies)|supp|لبوس|اقماع", "supp"),
     (r"sachets?|sach|اكياس|كيس|ظرف", "sachet"),
     (r"spray|بخاخ|سبراي", "spray"),
@@ -55,10 +55,10 @@ _FORM_RES = [(re.compile(rf"(?<![a-z؀-ۿ])(?:{p})(?![a-z؀-ۿ])"), c)
 # parse_name reads the name 24 times; a plain `in` test says which patterns cannot match, so a name
 # pays for the regexes of its own form only (30,000 names: tests/test_search_build_speed.py).
 _FORM_NEEDLES: tuple[tuple[str, ...], ...] = (
-    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "اقراص", "اقرص"),
+    ("tab",), ("eff", "فوار"), ("chewable", "مضغ"), ("tab", "قرص", "اقراص", "اقرص", " ق"),
     ("cap", "كبسول"), ("syr", "شراب"), ("susp", "معلق"), ("drop", "نقط", "نقاط"),
     ("amp", "امبول", "حقن"), ("vial", "فيال"), ("inj",), ("cream", "crm", "كريم"), ("oint", "مرهم"),
-    ("gel", "جل"), ("supp", "لبوس", "اقماع"), ("sach", "اكياس", "كيس", "ظرف"),
+    ("gel", "جل", "جيل"), ("supp", "لبوس", "اقماع"), ("sach", "اكياس", "كيس", "ظرف"),
     ("spray", "بخاخ", "سبراي"), ("inhaler", "معلق استنشاق"), ("lotion", "لوشن"), ("shampoo", "شامبو"),
     ("sol", "محلول"), ("powder", "بودره"), ("lozenge", "استحلاب"), ("drop", "قطره عين"),
 )
@@ -73,10 +73,10 @@ FORM_GROUP = {"tab": "solid", "chew": "solid", "cap": "solid", "eff": "eff", "lo
               "shampoo": "topical"}
 
 _UNIT_MAP = {
-    "mg": "mg", "milligram": "mg", "مجم": "mg", "ملجم": "mg", "مج": "mg", "مللجم": "mg",
-    "mcg": "mcg", "µg": "mcg", "ug": "mcg", "ميكروجرام": "mcg",
+    "mg": "mg", "milligram": "mg", "مجم": "mg", "ملجم": "mg", "مج": "mg", "مللجم": "mg", "م": "mg",
+    "mcg": "mcg", "µg": "mcg", "ug": "mcg", "ميكروجرام": "mcg", "ميكروجم": "mcg", "مكجم": "mcg",
     "g": "g", "gm": "g", "gr": "g", "gram": "g", "grams": "g", "جم": "g", "جرام": "g",
-    "ml": "ml", "مل": "ml", "مللي": "ml", "l": "l",
+    "ml": "ml", "مل": "ml", "مللي": "ml", "ملي": "ml", "ملل": "ml", "l": "l",
     "iu": "iu", "i.u": "iu", "وحده": "iu", "%": "%",
 }
 _UNIT_ALT = "|".join(sorted((re.escape(u) for u in _UNIT_MAP), key=len, reverse=True))
@@ -84,7 +84,7 @@ _NUM = r"\d+(?:\.\d+)?"
 # 875/125 mg  |  500mg  |  1 gm  |  250mg/5ml  |  2%
 _STRENGTH_RE = re.compile(
     rf"(?<![\w.])({_NUM}(?:\s*/\s*{_NUM})*)\s*({_UNIT_ALT})"
-    rf"(?:\s*/\s*({_NUM})?\s*(ml|مل))?(?![a-z؀-ۿ])")
+    rf"(?:\s*/\s*({_NUM})?\s*(ml|ملل|مل))?(?![a-z؀-ۿ])")
 # pack count: '14 tab', '20 caps', 'x30', '30's', 'ع 20'
 _COUNT_RE = re.compile(r"(?:(?<![\w.])x\s*(\d{1,4})\b|\b(\d{1,4})\s*'?s\b)")
 
@@ -94,10 +94,13 @@ _NOISE = {"new", "جديد", "the", "and", "for", "of", "film", "coated", "fc",
 # release modifiers are meaningful and must not be dropped silently:
 _MODIFIERS = {"sr", "xr", "er", "mr", "cr", "retard", "forte", "extra", "plus", "fort",
               "junior", "pediatric", "kids", "adult", "night", "cold", "duo", "max",
-              "اكسترا", "فورت", "بلس", "نايت", "جونيور", "اطفال", "كولد"}
+              "اكسترا", "فورت", "بلس", "نايت", "جونيور", "اطفال", "كولد",
+              # the men's and the women's of one brand are two boxes, and in a long name one letter stands between them
+              "man", "men", "مان", "رجال", "رجالي", "للرجال", "woman", "women", "ومان", "سيدات", "للسيدات", "حريمي", "نسايي", "نساء", "للنساء"}
 _MOD_CANON = {"اكسترا": "extra", "فورت": "forte", "fort": "forte", "بلس": "plus",
               "نايت": "night", "جونيور": "junior", "اطفال": "kids", "pediatric": "kids",
-              "كولد": "cold"}
+              "كولد": "cold", "man": "men", "مان": "men", "رجال": "men", "رجالي": "men", "للرجال": "men",
+              "woman": "women", "ومان": "women", "سيدات": "women", "للسيدات": "women", "حريمي": "women", "نسايي": "women", "نساء": "women", "للنساء": "women"}
 
 
 @dataclass
