@@ -934,7 +934,7 @@ async function pinLimitedChoice(details, message) {
   leavesWithScreen(dlg).showModal();
   return await new Promise((resolve) => {
     dlg.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = e.submitter?.value || "cancel"; dlg.close(); resolve(v); }, { once: true });
-    dlg.addEventListener("close", () => resolve("cancel"), { once: true });      // Esc, or its screen is gone; after a choice the answer is given already
+    onClosed(dlg, () => resolve("cancel"));      // Esc, or its screen is gone; after a choice the answer is given already
   });
 }
 // The way back to his own password. The page is reloaded on purpose (review of item 7, P1): a box that was open
@@ -1006,7 +1006,7 @@ async function askApproval(details, message, method, path, operation) {
   dlg.querySelector("[name=pin]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
-    dlg.addEventListener("close", () => resolve(false), { once: true });      // «إلغاء», Esc, or its screen is gone; an approval has answered already
+    onClosed(dlg, () => resolve(false));         // «إلغاء», Esc, or its screen is gone; an approval has answered already
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (e.submitter?.value === "cancel") { dlg.close(); return; }
@@ -1357,8 +1357,16 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) STAND
 function leavesWithScreen(d) {
   const go = () => d.close("cancel");
   window.addEventListener("hashchange", go);
-  d.addEventListener("close", () => window.removeEventListener("hashchange", go), { once: true });
+  onClosed(d, () => window.removeEventListener("hashchange", go));
   return d;
+}
+// A box hears its own closing. The browser tells of it a frame late, and by then the same box may stand open with its next question: a second approval was
+// told «no» by the closing of the first, the owner's PIN was taken and the discount was never sent, in silence (25/12/2026). What waited for the question
+// before hears that it is closed when the next one is asked, if nobody has told it by then
+function onClosed(d, then) {
+  const tell = () => { if (!d.open) d.waiting.splice(0).forEach((heard) => heard()); };
+  if (d.waiting) tell(); else { d.waiting = []; d.addEventListener("close", tell); }
+  d.waiting.push(then);
 }
 async function withBusy(btn, fn) {
   if (btn?.disabled) return;
@@ -14183,7 +14191,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
-    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
+    onClosed(dlg, () => resolve(false));         // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
@@ -14268,7 +14276,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
   dlg.querySelector("[name=why]").focus();
   return await new Promise((resolve) => {
     const form = dlg.querySelector("form");
-    dlg.addEventListener("close", () => resolve(false), { once: true });      // Esc, or its screen is gone
+    onClosed(dlg, () => resolve(false));         // Esc, or its screen is gone
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
@@ -14326,8 +14334,7 @@ function askFloatReason(details, given) {
   leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
   return new Promise((done) => {
-    dlg.addEventListener("close", function once() {
-      dlg.removeEventListener("close", once);
+    onClosed(dlg, () => {
       const why = (dlg.querySelector("[name=why]").value || "").trim();
       done(dlg.returnValue === "ok" && why.length >= 3 ? why : "");
     });
