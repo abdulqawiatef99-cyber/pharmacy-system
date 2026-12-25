@@ -58,8 +58,12 @@ class TestTheServerSaysIt(Shelf):
         self.assertEqual(line()["other_prices"], [{"price": 5200, "qty": 10}])
         s.update_line(self.ctx, sid, line()["id"], qty_base=4)                      # three of the old and one of the new: both prices are on the line
         self.assertNotIn("other_prices", line())
+        packed = self.item("Lodexan 20mg 3x10 tab", price=9000, days=200, qty=6, pack_size=3, base_unit_name="شريط")      # and of a box of strips, what a strip of the other costs too
+        self.stock(packed, 6, 600, "NEW", 12000)
+        s.add_line(self.ctx, sid, packed, units=1)
+        self.assertEqual(next(x for x in s.get(self.ctx, sid)["lines"] if x["item_id"] == packed)["other_prices"], [{"price": 12000, "unit": 4000, "qty": 6}])
         s.add_line(self.ctx, sid, self.kinds["plain 24 tab"], packs=1)
-        self.assertTrue(all("other_prices" not in x for x in s.get(self.ctx, sid)["lines"]))
+        self.assertTrue(all("other_prices" not in x for x in s.get(self.ctx, sid)["lines"] if x["item_id"] != packed))
 
 
 SCRIPT = r"""
@@ -93,6 +97,12 @@ const { chromium } = require('playwright');
     const box = r.querySelector('.name-line').getBoundingClientRect(), en = r.querySelector('.name-line b bdi, .name-line b > *') || r.querySelector('.name-line b'), t = document.createRange(); t.selectNodeContents(en); const whole = [...t.getClientRects()].every((x) => x.left >= box.left - 1 && x.right <= box.right + 1 && x.bottom <= box.bottom + 3);
     const total = r.querySelector('.c-total b').getBoundingClientRect(), exp = r.querySelector('.c-exp .badge').getBoundingClientRect(); return { name: en.innerText.trim(), whole, apart: total.right <= exp.left + 1 }; }))); }
   await p.setViewportSize({ width: 1366, height: 768 });
+  // a strip, and then a box, of an item that stands there at two prices: each beside the other of its own kind
+  const priced = async (name, keys) => { await p.keyboard.type(name, { delay: 30 }); await p.waitForSelector('#posRes .res.on'); await p.keyboard.press(keys); await p.waitForFunction((n) => document.querySelector('#posCart .just-added')?.innerText.includes(n), name.split(' ')[0].toUpperCase()); await p.waitForTimeout(150);
+    return p.evaluate(() => { const r = document.querySelector('#posCart .just-added'); return [r.querySelector('.price-or').closest('td').innerText, r.querySelector('.other-price').innerText].map((t) => t.replace(/\s+/g, ' ').trim()); }); };
+  out.a_strip = await priced('stripodex', 'Shift+Enter'); out.a_box = await priced('boxodex', 'Enter');
+  // a name of more than sixty on the shelf: sixty more each time he asks, until none is left to ask for
+  await p.keyboard.type('manykind', { delay: 30 }); await p.waitForSelector('#posMore'); out.many = [await rows()]; for (let i = 0; i < 2; i++) { const n = await rows(); await p.click('#posMore'); await p.waitForFunction((n) => document.querySelectorAll('#posRes .res').length > n, n, { timeout: 5000 }).catch(() => {}); out.many.push(await rows()); } out.many.push(await p.locator('#posMore').count()); await p.keyboard.press('Escape');
   await p.reload(); await p.waitForFunction(() => document.querySelectorAll('[data-tab]').length === 2); await p.waitForTimeout(400); out.asked.length = 0;
   for (const x of await p.$$('[data-close]')) await x.click();
   console.log(JSON.stringify(out)); await b.close();
@@ -104,6 +114,10 @@ const { chromium } = require('playwright');
 class TestTheScreenSaysIt(Shelf):
     def test_at_the_counter_and_on_a_phone(self):
         self.item("Tramadexol 2.5 MG 20 CAP", rx_required=1, misuse_risk=1, sale_note="اسأل عن الحساسية أولًا")
+        for name in ("Stripodex 20mg 3x10 tab", "Boxodex 20mg 3x10 tab"):
+            self.stock(self.item(name, price=9000, days=200, qty=6, pack_size=3, base_unit_name="شريط"), 7, 600, "NEW", 12000)
+        for n in range(70):
+            self.item(f"Manykind {n + 1:02}mg 20 tab", qty=1)
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         self.assertEqual(out["errors"], [])
         self.assertEqual((out["foot"], out["seen"]), ("4 صنف آخر بهذا الاسم على الرف — اعرضهم", True))
@@ -112,6 +126,9 @@ class TestTheScreenSaysIt(Shelf):
         self.assertEqual(out["price"], "45.00 أو 52.00")
         self.assertEqual(out["strip"], "⚠ 10 وحدة بسعر 52.00 على الرف: راجع السعر المكتوب على العلبة")
         self.assertEqual(len(set(out["height"])), 1, out["height"])                  # a second price makes no row higher
+        self.assertEqual(out["a_strip"], ["30.00 أو 40.00", "⚠ 2 علبة + 1 شريط بسعر 120.00 للعلبة على الرف: راجع السعر المكتوب على العلبة"])
+        self.assertEqual(out["a_box"], ["90.00 أو 120.00", "⚠ 2 علبة + 1 شريط بسعر 120.00 للعلبة على الرف: راجع السعر المكتوب على العلبة"])
+        self.assertEqual(out["many"], [8, 60, 70, 0])
         self.assertEqual(len(out["phone"]), 6)
         for row in out["phone"]:
             self.assertEqual((row["whole"], row["apart"]), (True, True), row)

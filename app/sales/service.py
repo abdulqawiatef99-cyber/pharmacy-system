@@ -1176,7 +1176,8 @@ class Sales:
                     if price is not None and price not in here:
                         others[price] = others.get(price, 0) + r["qty"]
                 if others:
-                    l["other_prices"] = [{"price": p, "qty": q} for p, q in others.items()]
+                    size = item["pack_size"]
+                    l["other_prices"] = [{"price": p, "qty": q, **({"unit": unit_price(p, size)} if size > 1 else {})} for p, q in others.items()]
                 if l["lot_key"] is not None:           # what stands of the lot he chose, for the line's own words
                     l["lot"] = self._lot_state(ctx, s, l["item_id"], l["lot_key"])
                     if l.get("problem"):

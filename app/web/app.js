@@ -11291,7 +11291,8 @@ function linePrice(l) {
   const text = prices.length === 1 ? money(prices[0].price) :
     prices.map((p) => `${salePriceQty(p, l.item)} × ${money(p.price)}`).join("<br>");
   const cell = typeof linePriceCell === "function" ? linePriceCell(l, text) : text;      // a press on it changes it, for whoever has the right
-  return l.other_prices ? `${cell} <span class="price-or"><span>أو</span> ${l.other_prices.map((p) => money(p.price)).join(" / ")}</span>` : cell;
+  const strips = prices.length && !prices.some((p) => p.pack);      // a strip's price beside a strip's: the box's read «30.00 أو 120.00» (25/12/2026)
+  return l.other_prices ? `${cell} <span class="price-or"><span>أو</span> ${l.other_prices.map((p) => money(strips ? p.unit ?? p.price : p.price)).join(" / ")}</span>` : cell;
 }
 // One person at two counters, or at the counter and on his phone, has one list of open invoices. Each screen used to take the
 // last of them, so two customers' items met in one invoice (23/12/2026). It opens the one this device was on, else one that no
@@ -11527,7 +11528,7 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
-  const FEW = 8, ALL = 60;                                               // how many answers are asked for; all of them when he asks for them
+  const FEW = 8, ALL = 60, MOST = 200;                                   // how many answers are asked for; sixty more each time he asks for them, up to what the server gives
   let shown = [], few = FEW, liveSeq = 0, liveT = null, { burst = "", burstAt = 0 } = POS.keys || {};      // a code that was half typed when the invoice he asked for opened goes on in the new box
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
   // invoice's lines behind the open answers, and Enter sold the first strength of three (23/12/2026)
@@ -11553,7 +11554,7 @@ function drawPos(tabs) {
   };
   // «↓» on the last of them, or a press on the line under them: the rest of the names that hold what he typed
   const allAnswers = async (at = -1) => {
-    few = ALL;
+    few = Math.min(few < ALL ? ALL : few + ALL, MOST);
     const kept = pick;
     await search(false, true).catch((er) => toast(er.message, true));
     if (!q.isConnected || q.value.trim() !== shownFor) return;
@@ -11594,7 +11595,7 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
-      const work = addItem(res[0], packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
+      const work = addItem({ ...res[0], scan: v }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
     }
@@ -11623,7 +11624,7 @@ function drawPos(tabs) {
         ${packAsk(r) && canFixPack() ? `<button class="btn small secondary" data-search-pack="${i}">${PACK_QUESTIONS[packAsk(r)][0]}</button>` : ""}
         ${r.is_service ? "" : `<button class="btn small ${r.stock_qty ? "secondary" : ""}" data-alt="${i}" title="المثيل والبديل">↔ مثيل / بديل</button>`}</div>`).join("")
       + (found.hidden_no_stock ? `<p class="muted small">${found.hidden_no_stock} صنف رصيده صفر مش ظاهر — <a href="#" id="posShowZero">اعرضهم</a></p>` : "")
-      + (found.more ? `<p class="small res-more">${found.more} صنف آخر بهذا الاسم على الرف — <a href="#" id="posMore">اعرضهم</a></p>` : "")
+      + (found.more ? `<p class="small res-more">${found.more} صنف آخر بهذا الاسم على الرف — ${few < MOST ? `<a href="#" id="posMore">اعرضهم</a>` : "<span>اكتب حروفًا أكثر من الاسم</span>"}</p>` : "")
       || `<p class="muted">لا توجد نتائج</p>`;
     $("#posMore")?.addEventListener("click", (e) => { e.preventDefault(); allAnswers(); });
     $("#posShowZero")?.addEventListener("click", (e) => { e.preventDefault(); $("#posAll").checked = true; $("#posAll").dispatchEvent(new Event("change")); });
@@ -12182,7 +12183,8 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   SALE = update;
   if (update.said) note = [note, update.said].filter(Boolean).join(" · ");
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
-  if (MISSED.has(sid)) MISSED.set(sid, missedNow().filter((m) => !m.ids.includes(item.id)));      // it is on the invoice after all
+  // it is on the invoice after all: that very box (its own code again), or the one of several he has chosen. Another box of the item says nothing of an expired one in the bag
+  if (MISSED.has(sid)) MISSED.set(sid, missedNow().filter((m) => m.code !== item.scan && !(m.ids.length > 1 && m.ids.includes(item.id))));
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   if (added && (added.item.rx_required || added.item.misuse_risk || added.item.sale_note))
     toast([added.item.rx_required && "📋 بوصفة طبية فقط", added.item.misuse_risk && "⚠ يُساء استخدامه", added.item.sale_note && `📝 ${added.item.sale_note}`, note].filter(Boolean).join(" · "), true);
@@ -12531,7 +12533,7 @@ function renderCart(findings = null) {
           ${l.problem ? `<span class="badge b-err refusal">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}${l.last_month ? `<span class="badge b-warn refusal" role="note">آخر شهر في صلاحيته: عرّف العميل</span>` : ""}</div>
           <div class="line-more" data-of="${l.line_no} · ${esc(upperEn(l.item.name_en || l.item.name_ar || ""))}">${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${PREFS.names === "both" && l.item.name_en && l.item.name_ar ? `<bdi class="strip-only">${esc(l.item.name_ar)}</bdi>` : ""}
-          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> <span>بسعر</span> <bdi>${money(p.price)}</bdi>`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
+          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> <span>بسعر</span> <bdi>${money(p.price)}</bdi>${l.item.pack_size > 1 ? " <span>للعلبة</span>" : ""}`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
           ${l.item.sale_note ? `<span class="badge b-info strip-only">📝 ${esc(l.item.sale_note)}</span>` : ""}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"${boxesTitle(b.boxes, l.item)}><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi>${boxesOff(b.boxes)}</span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
