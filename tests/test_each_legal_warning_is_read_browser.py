@@ -37,7 +37,7 @@ const { chromium } = require('playwright');
   // the answers that put these boxes on the bill wait in the page until they are let go, one by one
   const INIT = () => { if (window.H) return; const ask = window.fetch; window.H = { hold: 0, q: [] }; window.fetch = async (...a) => { const r = await ask(...a); if (H.hold && /\/lines$/.test(String(a[0])) && a[1]?.method === 'POST') { H.hold -= 1; await new Promise((ok) => H.q.push(ok)); } return r; }; };
   await p.addInitScript(INIT); await p.evaluate(INIT);
-  const legal = '#regDlg[open]', waits = () => p.waitForFunction(() => H.q.length > 0, null, { timeout: 8000 }), held = async (...codes) => { await p.evaluate((n) => { H.hold = n; H.q = []; }, codes.length); for (const code of codes) await scan(code); await waits(); };
+  const legal = '#regDlg[open]', waits = () => p.waitForFunction(() => H.q.length > 0, null, { timeout: 8000 }), held = async (...codes) => { await p.evaluate(() => { H.hold = 0; H.q = []; }); for (const [i, code] of codes.entries()) { await p.evaluate(() => { H.hold += 1; }); await scan(code); await p.waitForFunction((n) => H.q.length === n, i + 1, { timeout: 8000 }); } };      // in the order they are scanned, on any machine
   const opens = async () => { await p.evaluate(() => H.q.shift()()); await p.waitForSelector(legal, { timeout: 5000 }); await wait(60); };
   // what stands in the warning when his hand closes it, one after the other until none is open
   const read = async () => { const seen = []; while (await p.waitForSelector(legal, { timeout: 1200 }).then(() => true, () => false)) { await wait(500); seen.push((await p.$$eval('#regDlg h3 bdi', (x) => x.map((b) => b.innerText.trim().split(' ')[0].toUpperCase())))); await p.click('#regDlg button'); await wait(250); } return seen; };
@@ -82,7 +82,7 @@ AGAIN = HEAD + r"""
   const LATE = () => addEventListener('close', (e) => { const box = e.target; if (!e.isTrusted || box.id !== 'regDlg' || window.told) return; window.told = true; e.stopImmediatePropagation();
     const give = () => (box.open ? box.dispatchEvent(new Event('close')) : setTimeout(give, 4)); give(); }, true);
   await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ'); await p.evaluate(LATE); await p.focus('#posQ');
-  await held(LAW, LAW2); await p.waitForFunction(() => H.q.length === 2); await opens(); await scan(NEXT); await wait(300); out.rounds.push(await names());
+  await held(LAW, LAW2); await opens(); await scan(NEXT); await wait(300); out.rounds.push(await names());
   await p.click('#regDlg button'); await opens(); await wait(500); out.rounds.push(await names(), await p.innerText('#regDlg h3 bdi')); out.rounds.push(await read(), await p.waitForFunction(() => document.querySelectorAll('#posCart [data-rm]').length === 3, null, { timeout: 8000 }).then(names));
 """ + TAIL
 
