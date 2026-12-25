@@ -102,10 +102,13 @@ def _all_grams(it) -> set[str]:
     return set().union(*(g for pair in it.grams for g in pair))
 
 
+_MILLIGRAMS = re.compile(r"(?<![\d./])(\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)*)mg")
+
+
 @lru_cache(maxsize=4096)
 def _amount(strength: str | None) -> str | None:
-    """«0.5mg» and «500mcg» are one amount. For comparing only: a card keeps its strength as it is written."""
-    return strength and re.sub(r"([\d.]+(?:/[\d.]+)*)mg", lambda m: "/".join(_fmt_num(float(x) * 1000) for x in m[1].split("/")) + "mcg", strength)
+    """«0.5mg» and «500mcg» are one amount. For comparing only: a card keeps its strength as it is written, and what a person typed there may be no number at all."""
+    return strength and _MILLIGRAMS.sub(lambda m: "/".join(_fmt_num(float(x) * 1000) for x in m[1].split("/")) + "mcg", strength)
 
 
 def _attrs(it) -> tuple:

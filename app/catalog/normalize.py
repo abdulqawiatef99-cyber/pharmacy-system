@@ -95,7 +95,7 @@ _NOISE = {"new", "جديد", "the", "and", "for", "of", "film", "coated", "fc",
 _MODIFIERS = {"sr", "xr", "er", "mr", "cr", "retard", "forte", "extra", "plus", "fort",
               "junior", "pediatric", "kids", "adult", "night", "cold", "duo", "max",
               "اكسترا", "فورت", "بلس", "نايت", "جونيور", "اطفال", "كولد",
-              # one letter, and the medicine has a second substance in it: «كونكور 5» and «كونكور 5 بلاس»
+              # a word more, and it is another medicine of the brand: «كونكور 5» and «كونكور 5 بلاس»
               "بلاس", "كو", "co", "كومب", "كومبو", "comp", "combo", "ماكس", "ريتارد", "الترا", "ultra", "ادفانس", "ادفانسد", "ادفانسيد", "advance", "advanced",
               # the men's and the women's of one brand are two boxes, and in a long name one letter stands between them
               "man", "men", "مان", "رجال", "رجالي", "للرجال", "woman", "women", "ومان", "سيدات", "للسيدات", "حريمي", "نسايي", "نساء", "للنساء"}
