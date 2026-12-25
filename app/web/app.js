@@ -8980,9 +8980,9 @@ function exchangeDevices(r) {
 }
 // a return with nothing instead of it, typed on the exchange screen: the invoice's own page opens with these quantities in it
 let RETURN_TYPED = null;
-// a scan on the exchange is a scan wherever the cursor is, as on the sale screen; only the box that finds the invoice reads its own
+// a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
-globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && !dialogOpen(), skip: (el) => !!el?.closest?.("#exF"), onScan: (code) => EX_SCAN(code) });
+globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && !dialogOpen(), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"), onScan: (code) => EX_SCAN(code) });
 async function viewExchange() {
   EX_SCAN = null;
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
@@ -9117,7 +9117,14 @@ async function viewExchange() {
     };
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
+    let burst = "", burstAt = -Infinity;
     add.q.addEventListener("keydown", (e) => {
+      // A box scanned here is its own code, whatever stood in the search before it: a name he was typing, or a code that is on no item. The shop's own labels hold
+      // letters too; no code is without a figure, or with a space in it
+      const quick = e.timeStamp - burstAt <= (globalThis.PharmScan?.SCAN_GAP_MS ?? 35), text = e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (text) burst = quick ? burst + e.key : e.key;
+      if (text || (quick && e.key !== "Enter")) burstAt = e.timeStamp;
+      if (e.key === "Enter" && quick && /^(?=\S*\d)\S{3,}$|^01\d{14}/.test(burst)) { e.preventDefault(); burstAt = -Infinity; EX_SCAN(burst); return; }
       strip = e.key === "Enter" && e.shiftKey;
       if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); mark(e.key === "ArrowDown" ? 1 : -1); }
       else if (found.length && e.key === "Enter" && add.q.value.trim() === asked) {
