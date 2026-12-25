@@ -13,7 +13,7 @@ from app.inventory import service as inv
 from app.sales.cash import CashDrawer
 from tests.helpers import needs_browser
 from tests.pos_browser import run_node
-from tests.test_a_box_he_walked_away_from_browser import HEAD, TAIL
+from tests.test_a_box_he_walked_away_from_browser import HEAD, NOT_OPEN, TAIL
 from tests.test_api import APICase
 
 PW = "Seller-Pass-2026"
@@ -25,8 +25,9 @@ SHELF = (("Kolbarin 20 tab", "6220000000204", 60, {"active_ingredient": "kolbari
 SAID = r"""
   await go('#/pos'); await quiet();
   const box = () => p.inputValue('#posQ'), cursor = () => p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName), marked = () => p.evaluate(() => document.querySelector('#posRes .res.on b')?.innerText.trim().split(' ')[0] || '');
+  const rows = () => p.locator('#posRes .res').count();
   const type = async (text) => { for (const k of text) { await p.keyboard.type(k); await wait(55); } }, listed = async (held = 0) => { await wait(330); await quiet(held); };
-  const list = async (text) => { await type(text); await p.waitForSelector('#posRes [data-add]'); await quiet(); }, enter = () => p.keyboard.press('Enter'), all = () => p.keyboard.press('Control+A');
+  const list = async (text, held = 0) => { await type(text); await p.waitForSelector('#posRes [data-add]'); await quiet(held); }, enter = () => p.keyboard.press('Enter'), all = () => p.keyboard.press('Control+A');
   const shelf = (n) => p.evaluate((n) => fetch('/api/test-shelf/' + n, { method: 'POST' }).then((r) => r.text()), n);
   const answered = (n = 1) => p.waitForFunction((n) => document.querySelectorAll('#posCart [data-rm]').length === n, n);
 """
@@ -37,9 +38,9 @@ NAMES = HEAD + SAID + r"""
     const sale = await next(), h = await take(); if (over) await all();
     for (const [i, k] of [...'Kolzeta'].entries()) { if (i === letters) { h.go(); await answered(); } await type(k); }
     if (letters > 6) { h.go(); await answered(); }
-    await listed(); const o = out[name] = { sale, box: await box(), marked: await marked() }; await enter(); await quiet(); o.left = await box(); o.bill = await bill();
+    await listed(); const o = out[name] = { sale, box: await box(), marked: await marked() }; await enter(); await quiet(); o.left = [await box(), await rows()]; o.bill = await bill();
   };
-  const taken = (words, press) => async () => { await list(words); const h = hold('line'); await press(); await h.came; return h; };
+  const taken = (words, press) => async () => { await list(words); if (words === 'Kol' && await marked() !== 'KOLBARIN') await p.keyboard.press('ArrowDown'); const h = hold('line'); await press(); await h.came; return h; };
   await one('typed over it, the same beginning, 3', taken('Kol', enter), 3, true); await one('typed over it, the same beginning, 7', taken('Kol', enter), 7, true);
   await one('typed behind it, 1', taken('Kol', enter), 1); await one('typed behind it, 5', taken('Kol', enter), 5); await one('another name, 3', taken('Probem', enter), 3); await one('another name, 7', taken('Probem', enter), 7);
   await one('pressed with the mouse', taken('Probem', () => p.click('#posRes [data-add]')), 3);
@@ -56,16 +57,23 @@ NAMES = HEAD + SAID + r"""
   { // several are named: what he types behind them is the rest of that name
     const sale = await next(); await type('corvanol'); const i = hold('items'); await enter(); await i.came; await type(' 5'); i.go(); await listed(); out.rest = { sale, box: await box(), marked: await marked() }; await enter(); await quiet(); out.rest.bill = await bill(); }
   { // the whole of the next name, and its Enter, before any answer
-    const sale = await next(); await list('Kol'); const a = hold('line'); await enter(); await a.came; await type('Kolzeta'); const b = hold('line'); await enter(); await b.came; b.go(); a.go(); await answered(2); await quiet(); out.ahead = { sale, bill: await bill(), box: await box() }; }
+    const sale = await next(); await list('Kolb'); const a = hold('line'); await enter(); await a.came; await type('Kolzeta'); const b = hold('line'); await enter(); await b.came; b.go(); a.go(); await answered(2); await quiet(); out.ahead = { sale, bill: await bill(), box: await box() }; }
+  { // the same name written again while its first box is on its way is a second box
+    const sale = await next(); await type('Probemol'); const a = hold('line'); await enter(); await a.came; await type('Probemol'); const b = hold('line'); await enter(); await b.came; a.go(); b.go(); await quiet(); out.twice = { sale, box: await box() }; }
   { // the next customer's name, typed while his invoice is opening
     const sale = await next(); await list('Probem'); const h = hold('line'); await enter(); await h.came; const m = hold('make'); await p.keyboard.press('Insert'); await m.came; await type('Kolz'); h.go(); await quiet(1); await type('eta'); m.go(); await moved(sale); await listed();
     out.customer = { sale, second: await on(), box: await box() }; await enter(); await quiet(); out.customer.bill = await bill(); }
+  { // his first box is a press of a button in that very moment, and the name comes after it
+    const sale = await next(), m = hold('make'); await list('Kolz'); await p.keyboard.press('Insert'); await m.came; await p.click('#posQuick [data-q]'); await type('Kolz'); const h = hold('line'); m.go(); await h.came; await type('eta'); h.go(); await answered(); await listed(); out.button = { sale, second: await on(), box: await box() }; }
+  { // that invoice never opened: what he chose for it is on no other, and its words are back
+    const sale = await next(); await scan(PLAIN); await answered(); await p.route('**/api/sales', async (r) => { if (r.request().method() !== 'POST') return r.fallback(); while (!out.stop) await wait(20); await r.fulfill({ status: 409, json: { error: { code: 'x', message: 'تعذّر' } } }); });
+    await p.keyboard.press('Insert'); await list('Kolb', 1); await enter(); await wait(100); const away = await box(); out.stop = true; await quiet(); out.closed = { sale, away, box: await box(), said: await said(), bill: await bill() }; }
 """ + TAIL
 
 PRESSES = HEAD + SAID + r"""
   { // until the answer comes Enter is the same press again, and Delete takes no other line out; after a scan Enter is for the payment, as ever
     const sale = await next(); await scan(PLAIN); await answered(); await quiet(); await list('Probem'); const h = hold('line'); await enter(); await h.came; for (const k of ['Enter', 'Enter', 'Delete']) { await wait(200); await p.keyboard.press(k); }
-    const o = out.again = { sale, box: await box(), at: await cursor() }; await quiet(1); h.go(); await answered(2); await quiet(); o.bill = await bill();
+    const o = out.again = { sale, box: await box(), at: await cursor() }; await quiet(1); h.go(); await answered(2); await quiet(); o.bill = await bill(); await enter(); o.then = await cursor(); await p.focus('#posQ');
     await list('Corvanol 5'); const l = hold('line'); await enter(); await l.came; const s = hold('line'); await scan(OTHER.replace('0013', '0204')); await s.came; await wait(200); await enter(); o.pay = await cursor(); s.go(); l.go(); await quiet(); }
   { // refused, for the other counter has sold the last one: the words are back with their answers, and Enter asks again
     const sale = await next(); await list('Lastb'); await shelf(-1); const h = hold('line'); await enter(); await h.came; const o = out.refused = { sale, away: await box() }; h.go(); await quiet();
@@ -82,6 +90,8 @@ PRESSES = HEAD + SAID + r"""
     const sale = await next(); await type('Probemol'); const i = hold('items'); await enter(); await i.came; await keys(PLAIN.slice(0, 9)); i.go(); await answered(); await quiet(); await keys(PLAIN.slice(9) + '\n', 0); await quiet(); out.codeEarly = { sale, bill: await bill(), box: await box() }; }
   { // a name typed after a scan: the answer of the scanned box leaves the name's list as it is
     const sale = await next(), h = hold('line'); await scan(OTHER.replace('0013', '0204')); await h.came; await type('Kolz'); await listed(1); h.go(); await answered(); await quiet(); out.scanned = { sale, box: await box(), marked: await marked() }; }
+  { // a scan with the cursor in another box is no press on the words that stand in the search: they stay, and their answers go, as ever
+    const sale = await next(); await list('Kolz'); await p.focus('#posCust'); await scan(OTHER.replace('0013', '0204')); await answered(); await quiet(); out.beside = { sale, box: await box(), rows: await rows() }; }
   { // an Enter that waits for its list, then a scan, then a name that begins with the words of that Enter
     const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await scan(PLAIN); await type('Kolbarin2'); i.go(); await answered(2); await quiet(); out.after = { sale, box: await box(), bill: await bill() }; }
 """ + TAIL
@@ -127,13 +137,13 @@ class TestTheNextNameIsHis(APICase):
 
     def test_it_is_whole_whenever_the_answer_comes(self):
         out = self.play(NAMES)
-        over, both, rest, ahead, customer = (out.pop(k) for k in ("over", "both", "rest", "ahead", "customer"))
+        over, both, rest, ahead, twice, customer, button, closed, _ = (out.pop(k) for k in ("over", "both", "rest", "ahead", "twice", "customer", "button", "closed", "stop"))
         first = {"typed": "KOLBARIN", "a box and a strip": "STRIPANOL", "an alternative": "KOLBARIN", "a quick button": "QUICKANOL"}
         self.assertEqual(len(out), 12)
         for name, got in out.items():
             with self.subTest(name):
                 want = sorted([next((v for k, v in first.items() if name.startswith(k)), "PROBEMOL"), "KOLZETA"])
-                self.assertEqual((got["box"], got["marked"], self.lines(got["sale"]), got["bill"], got["left"]), ("Kolzeta", "KOLZETA", want, want, ""))
+                self.assertEqual((got["box"], got["marked"], self.lines(got["sale"]), got["bill"], got["left"]), ("Kolzeta", "KOLZETA", want, want, ["", 0]))
         with self.subTest("over the words of an Enter, and beginning as they do"):
             self.assertEqual((over["box"], self.lines(over["sale"])), ("Kolbx", ["KOLBARIN"]))
         with self.subTest("two answers"):
@@ -144,14 +154,19 @@ class TestTheNextNameIsHis(APICase):
             self.assertEqual(self.db.one("SELECT i.name_en n FROM sale_lines l JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (rest["sale"],))["n"], "Corvanol 5mg 30 tab")
         with self.subTest("all of it before any answer"):
             self.assertEqual((ahead["bill"], self.lines(ahead["sale"]), ahead["box"]), (["KOLBARIN", "KOLZETA"], ["KOLBARIN", "KOLZETA"], ""))
+        with self.subTest("the same name again"):
+            self.assertEqual(([r["q"] for r in self.db.all("SELECT qty_base q FROM sale_lines WHERE sale_id=?", (twice["sale"],))], twice["box"]), ([2], ""))
         with self.subTest("the next customer's"):
             self.assertEqual((self.lines(customer["sale"]), customer["box"], self.lines(customer["second"]), customer["bill"]), (["PROBEMOL"], "Kolzeta", ["KOLZETA"], ["KOLZETA"]))
+            self.assertEqual((self.lines(button["sale"]), button["box"], self.lines(button["second"])), ([], "Kolzeta", ["QUICKANOL"]))
+            self.assertEqual((closed["away"], closed["box"], self.lines(closed["sale"]), closed["bill"]), ("", "Kolb", ["KOLZETA"], ["KOLZETA"]))
+            self.assertEqual(closed["said"], NOT_OPEN)
 
     def test_a_press_again_a_refusal_and_a_code(self):
         out = self.play(PRESSES)
         with self.subTest("the same press"):
             got = out["again"]
-            self.assertEqual((got["box"], got["at"], got["bill"], got["pay"]), ("", "posQ", ["KOLZETA", "PROBEMOL"], "payGiven"))
+            self.assertEqual((got["box"], got["at"], got["bill"], got["then"], got["pay"]), ("", "posQ", ["KOLZETA", "PROBEMOL"], "payGiven", "payGiven"))
             self.assertEqual({r["n"].split()[0]: r["q"] for r in self.db.all("SELECT i.name_en n, l.qty_base q FROM sale_lines l JOIN items i ON i.id=l.item_id WHERE l.sale_id=?", (got["sale"],))},
                              {"Kolzeta": 1, "Probemol": 1, "Corvanol": 1, "Kolbarin": 1})
         with self.subTest("refused"):
@@ -168,5 +183,7 @@ class TestTheNextNameIsHis(APICase):
                 self.assertEqual((out[name]["bill"], self.lines(out[name]["sale"]), out[name]["box"]), (["KOLZETA", "PROBEMOL"], ["KOLZETA", "PROBEMOL"], ""))
         with self.subTest("a name after a scan"):
             self.assertEqual((out["scanned"]["box"], out["scanned"]["marked"], self.lines(out["scanned"]["sale"])), ("Kolz", "KOLZETA", ["KOLBARIN"]))
+        with self.subTest("words that no press has used"):
+            self.assertEqual((out["beside"]["box"], out["beside"]["rows"], self.lines(out["beside"]["sale"])), ("Kolz", 0, ["KOLBARIN"]))
         with self.subTest("an Enter, a scan, a name"):
             self.assertEqual((out["after"]["box"], out["after"]["bill"], self.lines(out["after"]["sale"])), ("Kolbarin2", ["KOLBARIN", "KOLZETA"], ["KOLBARIN", "KOLZETA"]))

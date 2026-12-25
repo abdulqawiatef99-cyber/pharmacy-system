@@ -12418,9 +12418,8 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  const words = scanned || !SALE || (sid && !item.press) ? null : wordsUsed(item.press);
-  if (!sid && movingOn()) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); words?.back(); });
-  const on = sid || SALE.id;
+  const next = !sid && movingOn(), on = sid || (next ? null : SALE.id), words = scanned || (sid && !item.press) ? null : wordsUsed(item.press);
+  if (next) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); words?.back(); });
   let work = addPosLine({ ...item, box, sid: on }, packs, units, scanned, note);
   if (words) work = work.then(words.gone, (er) => { if (!words.back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });
   return trackPosAdd(Object.assign(work, { sid: on }));
