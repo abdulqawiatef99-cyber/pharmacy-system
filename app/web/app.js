@@ -8602,22 +8602,25 @@ const saleAsListed = (s) => ({ ...s, customer: s.customer?.name, delivery_status
     pack_unit_name: l.item.pack_unit, qty: l.qty_base, returned: l.allocations.reduce((t, a) => t + (a.returned_qty || 0), 0), gross: l.gross, net: l.line_total ?? l.net,
     invoice_share: l.invoice_share, official_prices: l.official_prices, expiries: l.allocations })) });
 
+// on a phone a list comes before what narrows it: the rest of its filters and its figures (.more-part, beside this line or in what stands beside it)
+// wait behind one line, but one that is in use. The wide screen has no such line, and everything in its place (app.css .phone-more)
+const moreOnPhone = (words, open = false) => `<details class="phone-more noprint" ${open ? "open" : ""}><summary>${words}</summary></details>`;
 async function viewSalesAdvanced() {
   const can = (p) => ME.permissions.includes(p), was = salesPlace("advanced");
   const now = new Date();
   const sel = new Set(), types = new Set(was?.types);
-  let R = null, item = was?.item || null, loadSeq = 0;
+  let R = null, item = was?.item || null, loadSeq = 0, moreFigures = false;       // the other figures, opened on a phone: the next answer keeps them open
   let marks = [""];     // where each listed page starts: "" = the newest invoice, else the last invoice of the page before
   app.innerHTML = `<section class="panel noprint"><div class="row between"><h1>فواتير البيع</h1><a href="#/owner-reports">تقارير المالك</a></div>
     <div class="row range"><div class="seg2 small">${Object.entries(periodPresets()).map(([k, [t]]) => `<button type="button" data-ip="${k}" class="${k === "week" ? "on" : ""}">${t}</button>`).join("")}</div>
-      <label class="f">من ${dmyField('id="iF"', isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 12)))}${timeField('id="iFh" aria-label="من الساعة"', "00:00")}</label>
-      <label class="f">إلى ${dmyField('id="iT"', isoDay(now))}${timeField('id="iTh" aria-label="إلى الساعة"', "23:59")}</label></div>
-    <div class="row tags mt" role="group" aria-label="نوع الفاتورة">${INV_TYPES.map(([k, t]) => `<button type="button" class="chip tgl" data-it="${k}" aria-pressed="false">${t}</button>`).join("")}</div>
-    <p class="muted small">بدون اختيار = كل الفواتير المكتملة. إذا اخترت أكثر من نوع تظهر الفواتير من أي منها. "ملغاة" و"معلقة" كل منهما بمفردها.</p>
+      <label class="f more-part">من ${dmyField('id="iF"', isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 12)))}${timeField('id="iFh" aria-label="من الساعة"', "00:00")}</label>
+      <label class="f more-part">إلى ${dmyField('id="iT"', isoDay(now))}${timeField('id="iTh" aria-label="إلى الساعة"', "23:59")}</label></div>
+    <div class="row tags mt more-part" role="group" aria-label="نوع الفاتورة">${INV_TYPES.map(([k, t]) => `<button type="button" class="chip tgl" data-it="${k}" aria-pressed="false">${t}</button>`).join("")}</div>
+    <p class="muted small more-part">بدون اختيار = كل الفواتير المكتملة. إذا اخترت أكثر من نوع تظهر الفواتير من أي منها. "ملغاة" و"معلقة" كل منهما بمفردها.</p>
     <div class="row"><label class="f grow">رقم الفاتورة أو اسم العميل أو هاتفه <input id="iQ" autocomplete="off" placeholder="مثال: 125 أو منى أو 0101"></label>
-      <label class="f grow">فيها صنف <input id="iItem" autocomplete="off" placeholder="اكتب اسم الصنف"></label>
-      <label class="f">الموظف <select id="iUser"><option value="">الكل</option></select></label>
-      <button class="btn" id="iGo">اعرض</button></div><div id="iItemRes" class="cands"></div><div id="iItemChip"></div></section>
+      <label class="f grow more-part">فيها صنف <input id="iItem" autocomplete="off" placeholder="اكتب اسم الصنف"></label>
+      <label class="f more-part">الموظف <select id="iUser"><option value="">الكل</option></select></label>
+      <button class="btn" id="iGo">اعرض</button></div>${moreOnPhone("بحث أدق: الساعة والنوع والصنف والموظف")}<div id="iItemRes" class="cands"></div><div id="iItemChip"></div></section>
   <section class="panel" id="iRep"><div id="iBox"><p class="muted">جارٍ التحميل…</p></div></section>`;
   const reportBox = $("#iBox");
   const beside = besideList({ list: reportBox, search: $("#iQ"),
@@ -8711,18 +8714,19 @@ async function viewSalesAdvanced() {
   const draw = () => {
     const T = R.totals, cost = R.show_cost;
     $("#iBox").innerHTML = `<div class="row between"><h2><span>فواتير البيع</span> <span class="muted">${esc(sub())}</span></h2>
-      <span class="row noprint"><button class="btn small secondary" id="iXl">⬇ Excel</button><button class="btn small secondary" data-pr="short">🖨 مختصر</button>
+      <span class="row noprint more-part"><button class="btn small secondary" id="iXl">⬇ Excel</button><button class="btn small secondary" data-pr="short">🖨 مختصر</button>
         <button class="btn small secondary" data-pr="full">🖨 كامل بالأصناف</button><button class="btn small secondary" data-pr="sel" disabled>🖨 المحدد</button>
         ${can("items.write") ? `<button class="btn small secondary" id="iShort" disabled>📝 أضف أصناف الفواتير المحددة إلى النواقص</button>` : ""}</span></div>
       ${paged() ? `<p class="row noprint"><span class="badge b-info">${pageText()} — <span>الإجماليات لكل فواتير الفترة، وملف Excel فيه كل الفواتير</span></span>
         <button class="btn small secondary" id="iPrev" ${R.page ? "" : "disabled"}>السابق</button><button class="btn small secondary" id="iNext" ${R.truncated ? "" : "disabled"}>التالي</button></p>` : ""}
-      <div class="totals"><div>الفواتير<b>${T.n}</b><span>${T.returned_n} <span>عليها مرتجع</span> · ${T.discounted_n} <span>عليها خصم</span></span></div><div>قبل الخصم<b>${money(T.subtotal)}</b></div>
-        <div>خصم الأصناف<b>${money(T.item_discount)}</b></div><div>خصم العميل (تعاقد)<b>${money(T.customer_discount)}</b></div><div>بعد الخصم<b>${money(T.total)}</b>${T.delivery_fee ? `<span>منها توصيل ${money(T.delivery_fee)}</span>` : ""}</div>
-        <div>المرتجع<b>${money(T.returned_total)}</b></div><div class="t-ok">الصافي<b>${money(T.net)}</b></div><div>النقدي<b>${money(T.paid_cash)}</b></div>
-        <div>بطاقة<b>${money(T.paid_card)}</b></div><div>تحويل<b>${money(T.paid_transfer)}</b></div><div>آجل<b>${money(T.on_credit)}</b></div>
-        ${cost ? `<div>ربح الأصناف<b>${money(T.profit)}</b>${T.unknown_cost_n ? `<span>${T.unknown_cost_n} فاتورة بها صنف بدون تكلفة</span>` : ""}</div>` : ""}</div>
-      <p class="legend noprint"><span class="lg inv-ret">عليها مرتجع</span><span class="lg inv-disc">عليها خصم</span><span class="lg inv-void">ملغاة</span><span class="lg inv-draft">معلقة</span> — <span>اضغط على أي فاتورة لعرض أصنافها بجانب القائمة.</span> <span><kbd>↑</kbd> <kbd>↓</kbd> <span>للتنقل بين الفواتير</span> · <kbd>Enter</kbd> <span>لفتح الفاتورة</span> · <kbd>Esc</kbd> <span>للإغلاق</span></span></p>
-      <div class="row end" id="iColsBox"></div>
+      <div class="totals"><div>الفواتير<b>${T.n}</b><span class="more-part">${T.returned_n} <span>عليها مرتجع</span> · ${T.discounted_n} <span>عليها خصم</span></span></div><div class="more-part">قبل الخصم<b>${money(T.subtotal)}</b></div>
+        <div class="more-part">خصم الأصناف<b>${money(T.item_discount)}</b></div><div class="more-part">خصم العميل (تعاقد)<b>${money(T.customer_discount)}</b></div><div class="more-part">بعد الخصم<b>${money(T.total)}</b>${T.delivery_fee ? `<span>منها توصيل ${money(T.delivery_fee)}</span>` : ""}</div>
+        <div class="more-part">المرتجع<b>${money(T.returned_total)}</b></div><div class="t-ok">الصافي<b>${money(T.net)}</b></div><div>النقدي<b>${money(T.paid_cash)}</b></div>
+        <div class="more-part">بطاقة<b>${money(T.paid_card)}</b></div><div class="more-part">تحويل<b>${money(T.paid_transfer)}</b></div><div class="more-part">آجل<b>${money(T.on_credit)}</b></div>
+        ${cost ? `<div class="more-part">ربح الأصناف<b>${money(T.profit)}</b>${T.unknown_cost_n ? `<span>${T.unknown_cost_n} فاتورة بها صنف بدون تكلفة</span>` : ""}</div>` : ""}</div>
+      ${moreOnPhone("باقي الأرقام والطباعة", moreFigures)}
+      <p class="legend noprint more-part"><span class="lg inv-ret">عليها مرتجع</span><span class="lg inv-disc">عليها خصم</span><span class="lg inv-void">ملغاة</span><span class="lg inv-draft">معلقة</span> — <span>اضغط على أي فاتورة لعرض أصنافها بجانب القائمة.</span> <span><kbd>↑</kbd> <kbd>↓</kbd> <span>للتنقل بين الفواتير</span> · <kbd>Enter</kbd> <span>لفتح الفاتورة</span> · <kbd>Esc</kbd> <span>للإغلاق</span></span></p>
+      <div class="row end more-part" id="iColsBox"></div>
       <div class="tablewrap mt"><table class="inv" id="iTable"><thead><tr><th class="noprint" data-c="sel"><input type="checkbox" id="iAll" aria-label="اختر الكل"></th><th data-c="no">رقم</th><th data-c="time">الوقت</th><th data-c="customer">العميل</th><th data-c="seller">الموظف</th><th data-c="lines">أصناف</th>
         <th data-c="gross">قبل الخصم</th><th data-c="item_disc">خصم الأصناف</th><th data-c="cust_disc">خصم العميل</th><th data-c="total">بعد الخصم</th><th data-c="returns">المرتجع</th><th data-c="net">الصافي</th><th data-c="cash">نقدي</th><th data-c="card">بطاقة</th><th data-c="transfer">تحويل</th><th data-c="credit">آجل</th>${cost ? `<th data-c="profit">الربح</th>` : ""}</tr></thead><tbody>
         ${R.rows.map((r, i) => `<tr class="clickable ${cls(r)}" data-i="${i}" data-id="${esc(r.id)}" tabindex="-1"><td class="noprint"><input type="checkbox" data-s="${i}" aria-label="اختر"></td>
@@ -8736,6 +8740,7 @@ async function viewSalesAdvanced() {
           <td class="num"><b>${money(T.total)}</b></td><td class="num">${money(T.returned_total)}</td><td class="num"><b>${money(T.net)}</b></td><td class="num">${money(T.paid_cash)}</td><td class="num">${money(T.paid_card)}</td>
           <td class="num">${money(T.paid_transfer)}</td><td class="num">${money(T.on_credit)}</td>${cost ? `<td class="num"><b>${money(T.profit)}</b></td>` : ""}</tr></tfoot>` : ""}</table></div>
       <p class="muted"><span>الفواتير الملغاة والمعلقة غير داخلة في الإجماليات. الصافي = بعد الخصم ناقص المرتجع.</span> ${cost ? "<span>الربح = صافي الأصناف التي بقيت مع العميل ناقص تكلفتها (دون رسوم التوصيل).</span>" : ""} <span>المرتجع هنا هو ما أُرجع من فواتير هذه الفترة؛ أما تقرير المرتجعات في تقارير المالك فيعرض كل مرتجع بتاريخ إرجاعه.</span></p>`;
+    $("#iBox > .phone-more").addEventListener("toggle", (e) => { moreFigures = e.target.open; });
     $("#iColsBox").innerHTML = colTools($("#iTable"), "invoices"); wireCols($("#iColsBox"), $("#iTable"), "invoices"); applyCols($("#iTable"), "invoices");
     beside.first();
     $("#iBox").querySelectorAll("[data-s]").forEach((cb) => cb.addEventListener("change", () => { cb.checked ? sel.add(+cb.dataset.s) : sel.delete(+cb.dataset.s); selUi(); }));

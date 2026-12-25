@@ -4059,6 +4059,8 @@ window.I18N_EN = {
 "✓ الباقي تمام": "✓ The rest is fine",
 "عُدّ الخزينة وأغلق الشيفت": "Count the drawer and close the shift",
 "بيانات العميل": "Customer details",
+"بحث أدق: الساعة والنوع والصنف والموظف": "Search closer: hour, kind, item, employee",
+"باقي الأرقام والطباعة": "The other figures and printing",
 "أصناف الاستبدال": "Replacement items",
 "اتباع": "Sold",
 "اترجع قبل كده": "Returned before",
