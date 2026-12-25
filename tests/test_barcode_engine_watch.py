@@ -114,6 +114,16 @@ const CODE = [{ rawValue: "6223001234567", format: "ean_13" }];
   use(() => [MARKED]);
   out.markedAlone = await run({ timeoutMs: 200 }, 60);
   out.boxOf = ["6223001234567", "(01)06223001234567(17)290331", "]d20106223001234567", "0106223001234567", "ITEM-12", ""].map(PharmBarcode.boxOf);
+  // the camera's card starts again with the box of before still in the picture: the clock goes by the frames
+  const again = { ...slow, held: A.rawValue }, slowly = async (ms, fn) => { const t0 = realNow(); Date.now = () => t0 + frames * ms; try { return await fn(); } finally { Date.now = realNow; } };
+  use((n, f) => (n <= 60 && light(f) ? [A] : []));
+  out.darkHeld = await byFrames(() => run(again, 0, closedAfter(700), sight(0)));         // white on dark, never away
+  use((n, f) => (n <= 60 && light(f) ? [A] : []));
+  out.lightHeld = await byFrames(() => run(again, 0, closedAfter(700), sight(255)));      // the ordinary print, the same
+  use((n, f) => (n <= 30 && light(f) ? [A] : []));                                        // a slow phone: two frames take longer than half of againMs
+  out.darkHeldSlow = await slowly(25, () => run(again, 0, closedAfter(500), sight(0)));
+  use((n, f) => (n > 40 && n <= 60 && light(f) ? [A] : []));                              // taken away first, then shown: a second box
+  out.darkHeldThenAnother = await byFrames(() => run(again, 0, closedAfter(700), sight(0)));
   console.log(JSON.stringify(out));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -197,6 +207,12 @@ class TestTheCameraReadsUntilTheFirstCode(unittest.TestCase):
     def test_a_box_he_has_just_sold_is_never_lost_to_the_other_way(self):
         """A picture spent on the other way is a moment without the box in his hand, and a box missed for long enough is sold twice."""
         self.assertEqual(self.out["lost"], {"while": True, "after": True})
+
+    def test_a_dark_box_still_there_when_the_camera_starts_again_is_not_sold_twice(self):
+        """Codex's P1 on 1003: the reading that began with a box held looked for it dark on light only, missed it for againMs, and took it again."""
+        codes = lambda name: [c for c in self.out[name]["calls"] if c[0] == "code"]      # noqa: E731
+        self.assertEqual((codes("darkHeld"), codes("lightHeld"), codes("darkHeldSlow")), ([], [], []))
+        self.assertEqual(len(codes("darkHeldThenAnother")), 1)
 
     def test_a_cut_piece_of_a_print_is_not_believed_in_a_picture_turned_over(self):
         self.ended("notBelieved", [["unreadable"]])

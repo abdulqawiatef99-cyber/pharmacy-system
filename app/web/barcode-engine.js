@@ -255,12 +255,14 @@ function plausible(raw, format = "") {
 //   A code printed white on a dark box: of three pictures with nothing in them the third is read turned over, and a code found that
 //   way goes on being read that way. Never while a box he has just sold may still be in his hand (againMs): it is read as it was, for a
 //   picture spent on the other way is a moment without it, and a box missed for long enough is sold twice.
+//   A box held from the reading before is looked for both ways until it is seen: white on dark, it would be missed the same way.
 //   part: () => {x, y, w, h}, what the person sees of the picture.
 async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, formats = FORMATS, everyMs = 150,
   many = false, againMs = 1200, held = null, part } = {}) {
   let stopped = false, timer = null, deadline = null, onDark = false, empty = 0;
   const seen = new Map(), beside = new Set();            // the boxes handed over, and when each was seen last; those that only stood beside one
-  if (held) seen.set(boxOf(held), Date.now());
+  let unmet = held ? boxOf(held) : null, looks = 0;       // the held box until this reading has seen it: how it is printed is not known yet
+  if (held) seen.set(unmet, Date.now());
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -279,8 +281,14 @@ async function watch(video, { onCode, onUnreadable, onError, timeoutMs = 10000, 
     try {
       const codes = await readFrame(video, formats, part && part(), onDark);
       if (stopped) return;
-      const now = Date.now(), here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
-      if (!codes.length) { if (!(many && [...seen.keys()].some(here))) { empty += 1; onDark = empty % 3 === 2; } } else {
+      const now = Date.now();
+      if (unmet) {                                          // it is not away before it was looked for both ways, however slow the phone is
+        if (looks < 3) seen.set(unmet, now);
+        looks += 1;
+        if (codes.some((c) => boxOf(c.raw) === unmet)) unmet = null;
+      }
+      const here = (box) => now - (seen.get(box) ?? -Infinity) < againMs;
+      if (!codes.length) { if (!(many && [...seen.keys()].some((box) => box !== unmet && here(box)))) { empty += 1; onDark = empty % 3 === 2; } } else {
         empty = 0;
         const mine = boxOf(codes[0].raw), code = ofOneBox(codes.filter((c) => boxOf(c.raw) === mine));      // the box nearest the middle
         const again = many && (here(mine) || (beside.has(mine) && [...seen.keys()].some(here)));
