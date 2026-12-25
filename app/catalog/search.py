@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 
+from . import merge_items
 from ..core.numbers import normalize_digits
 from ..core.permissions import Context
 from ..db import Database
@@ -186,9 +187,14 @@ def _exact_code(db: Database, org_id: str, q: str) -> list[dict]:
     letter case, and E<code> (an E-Stock item moved without a code of its own gets E + its E-Stock id)."""
     # read from the code index alone (a third of the time of reading every item row, #461); an item without
     # a code cannot match
-    return [dict(r) for r in db.all("SELECT * FROM items INDEXED BY ux_items_org_code WHERE org_id=? AND code IS NOT NULL"
-                                    " AND (lower(code)=lower(?) OR code=?) AND status='active'"
-                                    " ORDER BY code=? DESC", (org_id, q, f"E{q}", q))]
+    rows = [dict(r) for r in db.all("SELECT * FROM items INDEXED BY ux_items_org_code WHERE org_id=? AND code IS NOT NULL"
+                                    " AND (lower(code)=lower(?) OR code=?) ORDER BY code=? DESC", (org_id, q, f"E{q}", q))]
+    return [r for r in merge_items.follow(db, org_id, rows) if r["status"] == "active"]      # the code of a card merged into another finds that one
+
+
+def _code_of(r: dict) -> str:
+    """The code a row answered to: its own, or that of the card that was merged into it."""
+    return r.get("asked") or r.get("code") or ""
 
 
 _LABEL_KEY = re.compile(r"[0-9a-f]{12}")
@@ -221,6 +227,13 @@ def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | 
     Hidden items are left out for people without items.hidden.
     scan=True: the query is a code off a scanner or the camera, and only what that code IS answers (see _scan)."""
     r = _search(db, ctx, q, limit, category, scan)
+    r["items"] = merge_items.follow(db, ctx.org_id, r["items"])
+    if q and not scan and not category:
+        old = merge_items.by_old_name(db, ctx.org_id, q)
+        if old and (r["hint"] or {}).get("kind") in ("spelling", "fuzzy", "layout"):
+            r = {**r, "items": old[:limit], "hint": None}      # he named it, by the name of a card that is in it now: no guess stands beside it
+        elif old:
+            r["items"] = list({i["id"]: i for i in (*r["items"], *old)}.values())[:limit]
     if not ctx.can("items.hidden"):
         r["items"] = [i for i in r["items"] if not i.get("hidden")]
     return r
@@ -269,7 +282,7 @@ def _scan(db: Database, ctx: Context, q: str, limit: int) -> dict:
             # the code read in full answers alone, never together with its E-prefixed twin (_exact_code also
             # matches E<code>, the E-Stock item moved without a code of its own): two answers for a label the shop
             # printed would leave the cashier picking
-            for row in [r for r in codes if (r.get("code") or "").lower() == q.lower()] or codes:
+            for row in [r for r in codes if _code_of(r).lower() == q.lower()] or codes:
                 found.setdefault(row["id"], row)
     items = list(found.values())[:limit]
     if not items and hint is None:
@@ -324,7 +337,7 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         if rows:
             return {"items": rows[:limit], "hint": {"kind": "layout", "query": arabic}}
     codes = _exact_code(db, ctx.org_id, q)
-    if re.fullmatch(r"[0-9]{3,5}", q) and codes and codes[0]["code"] == q:
+    if re.fullmatch(r"[0-9]{3,5}", q) and codes and _code_of(codes[0]) == q:
         # Printed short codes are exact identifiers, even if another item's name contains the digits.
         return {"items": [codes[0]], "hint": None}
     found: dict[str, dict] = {}

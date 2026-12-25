@@ -39,6 +39,10 @@ NOT_COVER = PHARMACY_OWNED + (" AND NOT EXISTS (SELECT 1 FROM recall_matches rm"
 # lot's are the hospital store's (review 15/12 N5), as its stock is not the pharmacy's cover (NOT_COVER above).
 # For stock_movements aliased m: the lot joined as b, then PHARMACY_OWNED asks its owner.
 OWN_LOT = " LEFT JOIN batches b ON b.id=m.batch_id"
+# For many items at once: an item's movements are found by the item, all its years, and 100 lines of a purchase read 124,000 rows
+# after three years. No row that the question can take stands before the first one sold since `?`, in whatever order they came in.
+SINCE_ROW = (" AND m.rowid >= (SELECT min(f.rowid) FROM stock_movements f WHERE f.org_id=? AND f.movement_type IN"
+             " ('sale','sale_return') AND f.created_at >= ?)")
 
 
 @dataclass
@@ -224,8 +228,8 @@ class Procurement:
             sold.update(self._sold(ctx, self.db.all(
                     f"SELECT m.item_id, coalesce(sum(m.qty_delta),0) q, {repack.ANY_SQL} corrected FROM stock_movements m" + OWN_LOT +
                     f" WHERE m.org_id=? AND m.branch_id=? AND m.item_id IN ({ph}) AND m.movement_type IN"
-                    " ('sale','sale_return') AND m.created_at >= ?" + PHARMACY_OWNED + " GROUP BY m.item_id",
-                    (ctx.org_id, ctx.org_id, ctx.branch_id, *ids, since)), since, ids))
+                    " ('sale','sale_return') AND m.created_at >= ?" + SINCE_ROW + PHARMACY_OWNED + " GROUP BY m.item_id",
+                    (ctx.org_id, ctx.org_id, ctx.branch_id, *ids, since, ctx.org_id, since)), since, ids))
             for r in repack.uploaded_now(self.db, ctx.org_id, self.db.all(
                     f"SELECT item_id, period_start, period_end, qty_base, created_at, {repack.ANY_SQL} corrected FROM consumption_history"
                     f" WHERE org_id=? AND branch_id=? AND item_id IN ({ph}) AND period_end >= ? ORDER BY item_id, period_start",

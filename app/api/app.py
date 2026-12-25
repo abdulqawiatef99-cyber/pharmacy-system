@@ -59,7 +59,7 @@ from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
 from ..dataimport.service import DataImport, template_xlsx
 from ..safety.engine import SafetyEngine
-from ..recalls.service import Recalls, extract_batches
+from ..recalls.service import Recalls, extract_batches, held_back
 from ..inventory.counting import Counting
 from ..procurement.service import Procurement, import_consumption
 from ..procurement import deadstock
@@ -1783,6 +1783,32 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         return J(people.set_prefs(db, ctx, await body(req)))
 
     @handler
+    async def item_merge(req):
+        """Two cards of one item: GET names the likely ones, or puts two beside each other (?with=); POST makes them one, .../undo takes it back."""
+        from ..catalog import merge_items
+        ctx = await run_in_threadpool(ctx_of, req)
+        if run := req.path_params.get("run"):
+            return J(await run_in_threadpool(merge_items.bring if req.url.path.endswith("/bring") else merge_items.undo, db, ctx, run))
+        if req.method == "GET":
+            other = req.query_params.get("with")
+            return J(await run_in_threadpool(merge_items.look, db, ctx, req.path_params["id"], other) if other else
+                     await run_in_threadpool(merge_items.likely, db, ctx, req.path_params["id"]))
+        b = await body(req)
+        if not isinstance(b, dict):
+            raise ValidationFailed(msg("api.body_invalid"))
+        return J(await run_in_threadpool(merge_items.merge, db, ctx, req.path_params["id"], b.get("gone"), b.get("units")))
+
+    @handler
+    async def item_merge_setting(req):
+        # moving stock from one card to another is stock, so it ships off and the owner opens it after trying it
+        from ..catalog import merge_items
+        ctx = ctx_of(req)
+        ctx.require("settings.manage")
+        if req.method == "PUT":
+            return J(merge_items.set_on(db, ctx, await body(req)))
+        return J({"on": merge_items.on(db, ctx.org_id)})
+
+    @handler
     async def item_fix(req):
         """One ready correction of «فحص بيانات الأصناف», taken as the screen showed it; or taken back."""
         from ..catalog import item_fixes
@@ -3444,6 +3470,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
+                r["recalled_qty"] = 0
+            held = held_back(db, ctx, ctx.branch_id, ids, store)         # under a recall: held, and not there to sell
+            for r in rows:
+                if r["id"] in held:
+                    r["recalled_qty"], r["nearest_expiry"] = held[r["id"]]["units"], held[r["id"]]["next_expiry"]
+                    r["stock_qty"] -= r["recalled_qty"]
         hidden_no_stock, gone = 0, None
         if stock_first or query.get("meta") == "1":
             typed = Typed(query.get("q", ""), res["hint"])
@@ -3776,7 +3808,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return J(purch.price_review(ctx, req.path_params["id"]))
         b = await body(req)
         return J(purch.approve(ctx, req.path_params["id"], b.get("version"), require_price_review=True,
-                               price_decisions=b.get("price_decisions"), price_token=b.get("price_token")))
+                               price_decisions=b.get("price_decisions"), price_token=b.get("price_token"), with_prices=b.get("with_prices") is True))
 
     @handler
     async def purchase_cancel(req):
@@ -6074,6 +6106,10 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/items/{id}/pack-fix", item_pack_preview),
         Route("/api/items/{id}/pack-fix", item_pack_correct, methods=["POST"]),
         Route("/api/reports/item-health", item_health_api),
+        Route("/api/items/{id}/merge", item_merge, methods=["GET", "POST"]),
+        Route("/api/item-merges/{run}/undo", item_merge, methods=["POST"]),
+        Route("/api/item-merges/{run}/bring", item_merge, methods=["POST"]),
+        Route("/api/settings/item-merge", item_merge_setting, methods=["GET", "PUT"]),
         Route("/api/item-fixes/spaces", item_names_spaced, methods=["POST"]),
         Route("/api/item-fixes/{fix}/undo", item_fix, methods=["POST"]),
         Route("/api/items/{id}/fix", item_fix, methods=["POST"]),
