@@ -849,6 +849,15 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             return None
         return m[1] if isinstance(sent, dict) and sent.get("preview") is True else None
 
+    def _shown(req: Request, ctx) -> tuple[str, int] | None:
+        """The sale or the purchase this write is about, and its version now. Read before the words of the box: the approval holds
+        for that one, and an invoice changed since is asked about again (`Context.still_as_shown`)."""
+        table = next((t for start, t in (("/api/sales/", "sales"), ("/api/purchases/", "purchase_invoices"))
+                      if req.url.path.startswith(start)), None)
+        ref = req.path_params.get("id")
+        r = db.one(f"SELECT version FROM {table} WHERE id=? AND org_id=?", (ref, ctx.org_id)) if table and ref else None
+        return (ref, r["version"]) if r else None
+
     async def _approval_summary(req: Request, refusal: dict, reads: str | None = None) -> dict:
         """What the box shows and what the PIN opens: `method` and `target` are the action the grant will be bound to."""
         summary = {"method": "GET" if reads else req.method, "target": reads or req.url.path}
@@ -1053,7 +1062,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                         if before is not None:
                             await run_in_threadpool(approvals.restore_for_next_permission, token)
                         challenge = await run_in_threadpool(
-                            approvals.challenge, ctx, req.state.session_token, action, permission, intent)
+                            approvals.challenge, ctx, req.state.session_token, action, permission, intent,
+                            await run_in_threadpool(_shown, req, ctx))
                         details = {**details, "summary": await _approval_summary(req, details), "challenge": challenge}
                 status = 429 if e.code == "rate_limited" else e.status
                 message = e.message
@@ -2241,7 +2251,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         b = _shaped(await body(req), texts=("item_ids",))
         if b.get("sitting") is True:           # a press in the list of the doubtful: taken back with the sitting
             from ..catalog import suggest_sections
-            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None)})
+            return J({"updated": await run_in_threadpool(suggest_sections.file_one, db, ctx, b.get("item_ids") or [], b.get("category_id") or None, b.get("hand") is True)})
         n = item_card.set_category(db, ctx, b.get("item_ids") or [], b.get("category_id") or None)
         return J({"updated": n})
 
@@ -3455,6 +3465,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
             if only_stock:
                 hidden_no_stock = sum(not has(r) for r in rows)
                 rows = [r for r in rows if has(r)]
+        # named too, and left out only because the list ends: the screen says how many, or a kind of the medicine that is there is denied
+        more = sum(bool(named[r["id"]] and (r.get("is_service") or r.get("stock_qty"))) for r in rows[limit:]) if stock_first else 0
         rows = rows[:limit]
         told = [*rows, gone] if gone else rows
         if query.get("sale"):
@@ -3466,7 +3478,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         if not hint and rows and all(r.get("match") == "spelling" for r in rows):
             hint = {"kind": "spelling"}          # only spelling guesses left: Enter never adds one alone (Codex #400)
         if query.get("meta") == "1":
-            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone})
+            return J({"items": rows, "hint": hint, "hidden_no_stock": hidden_no_stock, "gone": gone, "more": more})
         return J(rows)
 
     ITEM_TEXTS = ("name_en", "name_ar", "code", "active_ingredient", "strength", "dosage_form", "manufacturer", "location",
@@ -4083,7 +4095,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                          recount=bool(b.get("recount")), device=req.headers.get("user-agent", "")[:80],
                                          confirm_repeat=b.get("confirm_repeat") is True,
                                          reason=reason[:300] if isinstance(reason, str) else reason,
-                                         confirm_big_difference=b.get("confirm_big_difference") is True))
+                                         confirm_big_difference=b.get("confirm_big_difference") is True,
+                                         ask_before_replace=b.get("ask_before_replace") is True))
 
     @handler
     async def counts_line_batch(req):

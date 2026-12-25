@@ -81,11 +81,10 @@ def day_totals(db: Database, ctx: Context, day=None, branch_id: str | None = Non
     from ..sales.service import local_day_bounds, local_today
     lo, hi = local_day_bounds(day or local_today())
     branch = branch_id or ctx.branch_id
-    # a void is allowed on the sale's own day only, so completed_at bounds the read to an index range of the day
-    # (review P2: discarded draft tabs are 'voided' too and grow forever)
+    # by the day it was cancelled, whatever day it was sold: an order the courier brings back is cancelled on any day (owner 04/12), and it was in no
+    # day's total. The index of 0090 holds the numbered ones only (review P2: discarded draft tabs are 'voided' too and grow forever)
     v = db.one("SELECT count(*) n, coalesce(sum(total),0) t FROM sales WHERE org_id=? AND branch_id=?"
-               " AND status='voided' AND completed_at>=? AND completed_at<? AND sale_no IS NOT NULL"
-               " AND voided_at>=? AND voided_at<?", (ctx.org_id, branch, lo, hi, lo, hi))
+               " AND status='voided' AND sale_no IS NOT NULL AND voided_at>=? AND voided_at<?", (ctx.org_id, branch, lo, hi))
     # from the shifts open during the day to their refund movements (shift index), never every movement ever
     # (review P1: cash_movements has no index on ref_id)
     r = db.one("SELECT count(*) n, coalesce(sum(r.total),0) t FROM cash_shifts h"

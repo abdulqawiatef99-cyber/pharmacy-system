@@ -19,6 +19,7 @@ from ..core.errors import ValidationFailed
 from ..core.messages import msg
 from ..core.permissions import Context
 from ..db import Database
+from ..inventory.service import no_cost
 from ..sales.service import cost_piasters, retail_value
 
 DAYS_ALLOWED = (30, 60, 90, 180, 365)
@@ -103,7 +104,7 @@ def report(db: Database, ctx: Context, *, days: int = 90, today=None) -> dict:
                "value_price": retail_value(qty, it["public_price"] or 0, it["pack_size"] or 1)}
         if show_cost:
             c = costs.get(it["id"])
-            row["value_cost"] = cost_piasters(Decimal(c) * qty * 100) if c else None
+            row["value_cost"] = None if no_cost(c) else cost_piasters(Decimal(c) * qty * 100)
         rows.append(row)
     # an item with no recorded cost sorts by its shelf value, never as worth nothing (review P2)
     key = ((lambda r: (r["value_cost"] if r.get("value_cost") is not None else r["value_price"], r["value_price"]))
