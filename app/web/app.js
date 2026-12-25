@@ -4591,7 +4591,7 @@ function openPurchaseLineCard(row) {
   showInvoiceItemCard(line.match_status === "suggested" ? null : line.item_id, {
     purchase: invoice.id,
     query: line.raw_name,
-    newName: line.raw_name,
+    newName: line.new_name || line.raw_name,
     onPick: draft ? (item) => update("", "PATCH", { changes: { item_id: item.id } }) : null,
     onCreate: draft ? (item, force) => update("/new-item", "POST", { item, force }) : null,
     onSaved: async (item) => {

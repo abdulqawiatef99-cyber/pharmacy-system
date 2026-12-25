@@ -280,6 +280,19 @@ def parse_name(raw: str) -> ParsedName:
         modifiers=modifiers, skeleton=skeleton(" ".join(core_tokens)), price=paid and paid[1] + (paid[2] or ""))
 
 
+_RAW_PRICE = re.compile(r"\s*[-\u2013]?\s*(?<![\d.,])(\d[\d.,٫٬]*)\s*(?:ج(?:\s?\.?\s?م\.?)?|جنيه|l\s?\.?\s?e\.?|egp)(?![A-Za-z\u0600-\u06ff])", re.I)
+
+
+def new_card_name(raw: str) -> dict:
+    """What a new card takes from a supplier's name for the item: without the price inside it, and in the box of its own language."""
+    price = parse_name(raw).price
+    if price:
+        raw = _RAW_PRICE.sub(lambda m: " " if normalize_text(m[1]) == price else m[0], raw)
+    name = " ".join(raw.split())
+    arabic = len(re.findall("[\u0621-\u064a]", name)) > len(re.findall("[A-Za-z]", name))                    # «زانبين XR 5 مجم» is an Arabic name
+    return {"name_ar" if arabic else "name_en": name}
+
+
 # ---------------------------------------------------------------------------
 # Script-independent consonant skeleton: lets 'بانادول' and 'panadol' meet.
 _AR_SKEL = {"ب": "b", "ت": "t", "ث": "s", "ج": "g", "ح": "h", "خ": "k", "د": "d",
