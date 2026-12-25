@@ -4747,7 +4747,10 @@ app.addEventListener("change", async (e) => {
 async function linkGuess(go) {
   const pick = $(`[data-pick="${go.dataset.link}"]`), chosen = pick?.selectedOptions[0], row = go.closest("tr").rowIndex;
   if (!CUR || !pick.value || go.disabled || PG_SAVING) return;
-  if (+chosen.dataset.near < 0.8 && !confirmInline(go)) {
+  const far = +chosen.dataset.near < 0.8, soon = go.dataset.armed && Date.now() - go._asked < 1000;
+  if (far) go._asked = Date.now();                                  // a key held down or tapped on is still the press that asked: the answer comes after a pause
+  if (far && soon) return;
+  if (far && !confirmInline(go)) {
     toast(`الصنف ده شبه الاسم المكتوب ${Math.round(chosen.dataset.near * 100)}% بس. لو هو نفس الصنف اضغط تاني، والبرنامج هيفتكره للمورد`, "warn");
     return;
   }
@@ -4756,8 +4759,10 @@ async function linkGuess(go) {
 }
 app.addEventListener("click", (e) => { const go = e.target.closest?.("[data-link]"); if (go) linkGuess(go); });
 app.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.repeat && e.target.matches?.("[data-link]")) e.preventDefault();         // held down from the line before: no press of this one
   if (e.key !== "Enter" || !e.target.matches?.("select[data-pick]")) return;
   e.preventDefault();
+  if (e.repeat) return;
   $(`[data-link="${e.target.dataset.pick}"]`)?.click();
 });
 
