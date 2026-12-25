@@ -71,6 +71,9 @@ const { chromium } = require('playwright');
   await send([...'6229999999999', 'Enter']); await wait(400); out.none = [await rows(), await box(), await said()]; await send([...ONE, 'Enter'], 300); await many(1); await wait(150); out.after = [await rows(), await box()]; await empty();
   // a name he was typing, and then a box: the box alone is asked for
   await p.keyboard.type('alph', { delay: 60 }); await send([...TWO, 'Enter']); await many(1); await wait(150); out.over = [await rows(), await box()]; await empty();
+  // a pause inside a code, of the scanner or of a busy screen: the whole of it is the code, and never what came after the pause («0044» and «044» are other items' own codes)
+  out.pause = [];
+  for (const [code, cut] of [[TWO, 9], [TWO, 10], [OWN, 1], [OWN, 2], [LABEL, 6]]) { await send([...code].slice(0, cut)); await send([...[...code].slice(cut), 'Enter'], 60); await many(1); await wait(150); out.pause.push([await rows(), await box()]); await empty(); }
   // the box that finds the invoice reads its own scan
   await p.focus('#exF [name=q]'); await p.fill('#exF [name=q]', ''); await send([...SOLD, 'Enter']); await wait(400); out.find = [await rows(), await p.inputValue('#exF [name=q]')];
   await p.click('[data-xs]'); await p.waitForFunction(() => document.querySelector('#exWhy')?.value === ''); await wait(200); await p.fill('#exSale [data-xr]', '1'); await p.fill('#exWhy', 'غيّر الصنف'); await p.focus('#exAdd [name=q]');
@@ -105,6 +108,7 @@ class TwoBoxesOnTheExchange(APICase):
         self.assertIn("الصنف غير موجود", out["none"][2])
         self.assertEqual(out["after"], [["ALPHAZETA"], ""])
         self.assertEqual(out["over"], [["CORVANOL"], ""])
+        self.assertEqual(out["pause"], [[["CORVANOL"], ""]] * 4 + [[["LABELODIN"], ""]])
         self.assertEqual(out["find"][1], SOLD)
         sold = self.db.all("SELECT i.name_en n, l.qty_base q, s.status FROM sales s JOIN sale_lines l ON l.sale_id=s.id JOIN items i ON i.id=l.item_id WHERE s.id=?", (out["done"],))
         self.assertEqual([(r["n"].split()[0], r["q"], r["status"]) for r in sold], [("Corvanol", 1, "completed")])

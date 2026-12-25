@@ -9186,12 +9186,9 @@ async function viewExchange() {
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     let burst = "", burstAt = -Infinity;
     add.q.addEventListener("keydown", (e) => {
-      // A box scanned here is its own code, whatever stood in the search before it: a name he was typing, or a code that is on no item. The shop's own labels hold
-      // letters too; no code is without a figure, or with a space in it
       const quick = e.timeStamp - burstAt <= (globalThis.PharmScan?.SCAN_GAP_MS ?? 35), text = e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
       if (text) burst = quick ? burst + e.key : e.key;
       if (text || (quick && e.key !== "Enter")) burstAt = e.timeStamp;
-      if (e.key === "Enter" && quick && /^(?=\S*\d)\S{3,}$|^01\d{14}/.test(burst)) { e.preventDefault(); burstAt = -Infinity; EX_SCAN(burst); return; }
       strip = e.key === "Enter" && e.shiftKey;
       if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); mark(e.key === "ArrowDown" ? 1 : -1); }
       else if (found.length && e.key === "Enter" && add.q.value.trim() === asked) {
@@ -9199,6 +9196,11 @@ async function viewExchange() {
         const on = $(".res.on [data-xadd]", res);
         if (on && !e.repeat) putSafe(found[+on.dataset.xadd], strip);
         strip = false;
+      } else if (e.key === "Enter") {
+        // a scanned code frees the box at once for the next one, as on the sale screen: a barcode, the square code, the shop's own short one, and its label, which holds letters too
+        const all = add.q.value.trim(), code = quick ? scanOf(all, burst) : all;
+        if (!/^\d{8,}$|^01\d{14}/.test(code) && !(quick && (/^\d{3,}$/.test(code) || (code === burst && /^(?=\S*\d)\S{3,}$/.test(code))))) return;
+        e.preventDefault(); if (!e.repeat) EX_SCAN(code, strip); strip = false;
       }
     });
     const ask = async (q, asStrip, scan = false) => {
@@ -9206,7 +9208,7 @@ async function viewExchange() {
       if (!add.isConnected || (!scan && add.q.value.trim() !== q)) return;
       const near = !r.gone && items[0]?.guess;                  // nothing among them is what he named: shown, and he chooses
       if (items.length === 1 && !r.gone && !near) { await put(items[0], asStrip, q); return; }
-      if (scan && !add.q.value) add.q.value = q;                // the code in sight, for he has to look
+      if (scan && !add.q.value) { add.q.value = q; add.q.focus(); add.q.select(); }      // the code in sight, for he has to look; the next one is typed over it
       if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
       [found, asked] = [items, q];
       res.innerHTML = (near ? guessHtml(r.hint) : "") + items.map((it, i) => `<div class="res ${it.stock_qty ? "" : "out"}"><div class="grow"><b>${itemHtml(it)}</b><div class="muted">${esc(it.strength_norm || "")} · رصيد: <b>${esc(fmtStock(it.stock_qty, it) || "0")}</b></div></div>
@@ -9224,7 +9226,7 @@ async function viewExchange() {
       await inTurn(() => ask(q, asStrip));
       if (doing === q) doing = null;
     });
-    EX_SCAN = (code) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, false, true)); };      // the box is free for the next one at once
+    EX_SCAN = (code, asStrip = false) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn(() => ask(code, asStrip, true)); };      // the box is free for the next one at once
     $("#exGo").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       await turn;                                                // the box he has just scanned is part of it
@@ -11428,6 +11430,10 @@ const movingOn = () => (POS.opening?.here() ? POS.opening.done : null);
 const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; }, !id);
 // a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
 const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
+// What stands in a search box when Enter comes, and what of it came last at a scanner's pace: the code alone when something stood before it (letters he had typed, a code that is on
+// no item). Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan (the scanner's own,
+// or a busy screen) left the end of the code by itself, and that can be another item's own code
+const scanOf = (all, last) => (/^\d{8,}$/.test(last) && all !== last && all.endsWith(last) && (/\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all))) ? last : all);
 const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
 
 async function viewPos(afterCheckout = false, doneId = null) {
@@ -11761,10 +11767,8 @@ function drawPos(tabs) {
     e.preventDefault();
     // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
     // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
-    // Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan
-    // (the scanner's own, or the invoice he asked for opening) left the end of the code by itself
-    const all = q.value.trim();
-    if (/^\d{8,}$/.test(burst) && e.timeStamp - burstAt <= pace && all !== burst && all.endsWith(burst) && (/\D/.test(all) || all.length > 14 || (wholeCode(burst) && !wholeCode(all)))) q.value = burst;
+    const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
+    if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     if (q.value && (e.repeat || q.value.trim() === doing)) return;
     clearTimeout(liveT); liveSeq++;
