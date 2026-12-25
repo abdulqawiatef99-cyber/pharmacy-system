@@ -110,6 +110,9 @@ input.ai { border-color: var(--ai); }
 .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 .totals div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .totals b { display: block; font-size: 1.125rem; direction: ltr; text-align: right; }
+/* a figure with an Arabic word goes from the right: «29 علبة + 2 وحدة», an item's balance on its card, was read «علبة + 2 وحدة 29», and on a phone
+   «29 2 + علبة» over «وحدة» (25/12/2026). A figure alone stays from the left, its minus before it */
+:is(.totals, td.num) b { unicode-bidi: plaintext; }
 .list a { color: var(--brand); }
 #toast { cursor: pointer; position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
