@@ -108,6 +108,25 @@ class TestTheReports(ThreeItems):
         self.assertEqual([x["value"] for x in r["rows"]], [None, None, -3000])
 
 
+    def test_orders_cancelled_on_the_next_day(self):
+        """Yesterday stays as it was read when its orders come back today, its warning with it: two of three lines have no cost."""
+        said = lambda: (expenses.profit(self.db, self.ctx, was, was)["unknown_cost_lines"], self.s.day_summary(self.ctx, was)["unknown_cost_lines"])   # noqa: E731
+        was, orders = (local_today() - timedelta(days=1)).isoformat(), []
+        for item, _ in self.shelf("order"):
+            sid = self.s.create(self.ctx)
+            self.s.add_line(self.ctx, sid, item, packs=1)
+            self.s.set_details(self.ctx, sid, {"kind": "delivery", "delivery": {"address": "شارع تجربة", "phone": "0100", "fee": 0}})
+            f = self.s.safety_check(self.ctx, sid)
+            self.s.complete(self.ctx, sid, payments=[{"method": "cash", "amount": 5000}], safety_decisions={k: "ok" for k in range(len(f))})
+            orders.append(sid)
+        with self.db.transaction():
+            self.db.execute(f"UPDATE sales SET completed_at=? WHERE id IN ({','.join('?' * 3)})", (was + "T12:00:00.000000Z", *orders))
+        self.assertEqual(said(), (2, 2))
+        for sid in orders:
+            self.s.void(self.ctx, sid, "العميل لغى الأوردر")
+        self.assertEqual(said(), (2, 2))
+
+
 class TestTheShelfByHand(ThreeItems):
     def test_a_hand_adjustment_tells_the_owner(self):
         """A box found on an item with no cost adds stock worth nothing, and the owner is told; of one at 0.00 it was silent."""

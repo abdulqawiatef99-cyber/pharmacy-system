@@ -503,7 +503,7 @@ def cancelled_later(db: Database, org: str, branch: str, start: str, end: str) -
             continue
         took = db.all("SELECT l.id line, a.unit_cost, a.qty_base FROM sale_lines l JOIN sale_allocations a ON a.sale_line_id=l.id WHERE l.org_id=? AND l.sale_id=?", (org, r["id"]))
         of = {**r, "lines": len({a["line"] for a in took}), "cost": sum((Decimal(a["unit_cost"]) * a["qty_base"] for a in took if a["unit_cost"] is not None), Decimal(0)),
-              "unknown": sum(a["unit_cost"] is None for a in took), "one": 1}
+              "unknown": sum(inventory.no_cost(a["unit_cost"]) for a in took), "one": 1}
         out += [{**of, "at": at, "sign": sign} for at, sign in ((r["completed_at"], 1), (r["voided_at"], -1)) if start <= at < end]
     return out
 
