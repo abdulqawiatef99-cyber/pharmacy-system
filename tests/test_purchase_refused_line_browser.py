@@ -26,7 +26,9 @@ const { chromium } = require('playwright');
   const add = async () => { const answer = p.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/lines')); await key('Control+Enter'); await answer; await p.waitForTimeout(300); };
   await p.focus('#qaQ'); await scan(first); await box('qaQty', '3'); await box('qaDisc', '20'); await box('qaExp', '1328'); await add(); out.refused = await now();
   await scan(second); out.next = await now();                                           // the next box, his eyes on the paper
-  await box('qaExp', '1228'); await add(); out.fixed = await now();
+  // he corrects another box first, and then the one that was wrong, and scans before the line is in: it still stands in its boxes
+  await box('qaQty', '4'); await scan(second); out.other = await now(); await box('qaExp', '1228'); await scan(second); out.ready = await now();
+  await p.focus('#qaExp'); await add(); out.fixed = await now();
   await scan(second); await box('qaExp', '1229'); await box('qaDisc', '120'); await add(); out.again = await now();
   await p.click('#qaQ'); await scan(first); out.left = await now();                    // he leaves that line by his own press
   // changed on another device meanwhile: the line still waits in its boxes, and goes in with the next press
@@ -54,6 +56,10 @@ class TestARefusedLineStays(APICase):
         self.assertRegex(r["said"].upper(), r"^لم يُضف: ZANOMEP 20 MG 14 CAP.*\. .*تاريخ صلاحية")
         self.assertEqual((out["next"]["boxes"], out["next"]["cursor"], out["next"]["lines"]), (r["boxes"], "qaExp", 0))
         self.assertIn("لم تُضف هذه العلبة", out["next"]["toast"])
+        for step, boxes, red in (("other", ["4", "1328", "20"], ["qaExp"]), ("ready", ["4", "1228", "20"], [])):
+            self.assertIn("ZANOMEP", out[step]["boxes"][0].upper(), step)
+            self.assertEqual((out[step]["boxes"][1:], out[step]["red"], out[step]["lines"]), (boxes, red, 0), step)
+            self.assertIn("لم يدخل الفاتورة بعد", out[step]["toast"], step)
         self.assertEqual((out["fixed"]["lines"], out["fixed"]["said"], out["fixed"]["red"], out["fixed"]["cursor"]), (1, "", [], "qaQ"))
         a = out["again"]
         self.assertIn("ZANVIT", a["boxes"][0].upper())
@@ -62,7 +68,7 @@ class TestARefusedLineStays(APICase):
         self.assertEqual((out["left"]["red"], out["left"]["said"], out["left"]["cursor"]), ([], "", "qaQty"))
         self.assertEqual((out["stale"]["boxes"][1:], out["stale"]["lines"]), (["5", "1129", "15"], 1), out["stale"])
         self.assertEqual(out["in"]["lines"], 2)
-        self.assertEqual([(x["qty"], x["expiry_date"], x["discount_bp"]) for x in service.get(self.ctx, invoice)["lines"]], [(3, "2028-12-31", 2000), (5, "2029-11-30", 1500)])
+        self.assertEqual([(x["qty"], x["expiry_date"], x["discount_bp"]) for x in service.get(self.ctx, invoice)["lines"]], [(4, "2028-12-31", 2000), (5, "2029-11-30", 1500)])
 
 
 class TestARefusalNamesItsBox(DBTestCase):

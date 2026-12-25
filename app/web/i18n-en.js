@@ -176,7 +176,7 @@ window.I18N_EN = {
 "الصلاحية من الباركود": "Expiry from barcode",
 "الباركود مش مسجل على أي صنف. سجّله من كارت الصنف.": "This barcode is unregistered. Register it from the item card.",
 "لم يُضف: 0. 0": "Not added: 0. 0",
-"لم تُضف هذه العلبة: السطر الذي قبلها ما زال مرفوضًا. صحّحه، أو اضغط على خانة الصنف لتتركه": "This box was not added: the line before it is still refused. Correct it, or press the item box to leave it",
+"لم تُضف هذه العلبة: السطر الذي قبلها لم يدخل الفاتورة بعد. صحّحه وأضفه، أو اضغط على خانة الصنف لتتركه": "This box was not added: the line before it is not on the invoice yet. Correct it and add it, or press the item's box to leave it",
 "إجمالي الكمية لهذا الصنف أعلى من المعتاد. راجع الكمية واكتب سبب قبولها": "The total quantity for this item is higher than usual. Review it and enter a reason for accepting it.",
 "فيه فرق سعر كبير عن سعر الجمهور. راجع السعر واكتب سبب قبوله": "The price differs substantially from the public price. Review it and enter a reason for accepting it.",
 "البونص أكبر من المعتاد مقارنة بالكمية المدفوعة، وهذا يخفض تكلفة العلبة كثيرًا. راجع البونص واكتب سبب قبوله": "The bonus is larger than usual for the paid quantity, which lowers the pack cost a lot. Review the bonus and enter a reason for accepting it.",
