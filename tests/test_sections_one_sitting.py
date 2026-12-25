@@ -226,6 +226,17 @@ class TestTheFridge(Sitting):
         self.assertEqual({k for k in self.sure()}, {"حقن", "ثلاجة"})
         self.assertEqual(self.rows()[warm[1]], ["ثلاجة", "حقن"])
 
+    def test_his_answer_settles_the_fridge_and_not_how_it_is_taken(self):
+        """What stands among the injections says of its likes that they are not kept cold. That an ampoule is drunk, or that the name says no form
+        at all, is another doubt, and it stays one (Codex on 1007)."""
+        self.item("زانفيت 5 امبول", section="حقن", active_ingredient="zanferol"), self.item("Zanfit 2 ml 3 amp", section="حقن", active_ingredient="zanferol")
+        drunk, silent = self.item("زانفيت 10 امبول بالفم", active_ingredient="zanferol"), self.item("زانفيت 20", active_ingredient="zanferol")
+        warm = self.item("زانفيت 3 امبول", active_ingredient="zanferol")
+        self.item("زانفيت 6 امبول", section="حقن")
+        self.assertEqual(self.sure(), {"حقن": [warm]})
+        rows = self.rows()
+        self.assertEqual((rows[drunk][0], set(rows)), ("حقن", {drunk, silent}))
+
 
 class TestTheOldGroups(Sitting):
     def archive(self, groups: dict):
