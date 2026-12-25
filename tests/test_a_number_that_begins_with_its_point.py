@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from app.catalog import matching, service as cat
-from app.catalog.normalize import normalize_text, parse_name
+from app.catalog.normalize import normalize_text, parse_name, point_unclear
 from app.catalog.search import POINTS_READ, backfill_search_keys, search
 from app.core.errors import Conflict
 from app.db import new_id
@@ -17,11 +17,20 @@ class TestHowItIsRead(unittest.TestCase):
     def test_a_point_with_nothing_before_it(self):
         for text, norm, strength in ((".5 mg", "0.5 mg", "0.5mg"), ("Zan .25MG 30TAB", "zan 0.25 mg 30 tab", "0.25mg"), ("زان ٫٥ مجم", "زان 0.5 مجم", "0.5mg"),
                                      ("Zan (.05%) cream", "zan 0.05% cream", "0.05%"), ("Zan 80/.5 mg", "zan 80/0.5 mg", "80/0.5mg"), ("Zan F.C. .5 gm", "zan f c 0.5 gm", "500mg"),
-                                     ("Zan .125 mg/5ml", "zan 0.125 mg/5 ml", "0.125mg/5ml"),
+                                     ("Zan .125 mg/5ml", "zan 0.125 mg/5 ml", "0.125mg/5ml"), ("Zan ,5 mg", "zan 0.5 mg", "0.5mg"),
+                                     # thousands, as the sale reads them; a comma between two digits is a decimal otherwise
+                                     ("Zan 1,000 mg", "zan 1000 mg", "1000mg"), ("زان ١٠٬٠٠٠ وحدة", "زان 10000 وحده", "10000iu"), ("Zan 1,200,000 IU", "zan 1200000 iu", "1200000iu"), ("Zan 0,125 mg", "zan 0.125 mg", "0.125mg"),
+                                     ("Zan 2,5 mg", "zan 2.5 mg", "2.5mg"), ("Zan tab,5 mg", "zan tab 5 mg", "5mg"), ("Zan cream ,30", "zan cream 30", None), ("Zanopril.5mg", "zanopril 5 mg", "5mg"),
                                      # as it was: a point after a letter or a full stop ends a word, and a number before it makes a decimal
                                      ("Zan tab.20 mg", "zan tab 20 mg", "20mg"), ("زان قرص.20", "زان قرص 20", None), ("Zan 2.5 mg", "zan 2.5 mg", "2.5mg"), ("Zan 0.5mg", "zan 0.5 mg", "0.5mg"),
                                      ("Zan 0,5 mg", "zan 0.5 mg", "0.5mg"), ("Zan. 5 mg", "zan 5 mg", "5mg"), ("Zan ..5 mg", "zan 5 mg", "5mg"), ("Zan 5. mg", "zan 5 mg", "5mg")):
             self.assertEqual((normalize_text(text), parse_name(text).strength), (norm, strength), text)
+
+    def test_a_point_between_the_name_and_its_strength_may_be_either(self):
+        for text, unclear in (("Zanopril.5mg 20 tab", True), ("Zanopril.25 mg", True), ("زانوبريل.٥ مجم", True), ("Zanopril,5mg", True), ("Zancream.05% 15 gm", True),
+                              ("Zanopril tab.20 mg", False), ("Zanopril F.C.Tab.20mg", False), ("زانوبريل قرص.20 مجم", False), ("Zanopril .5 mg", False), ("Zanopril 2.5 mg", False), ("Zanopril 10 mg.20 tab", False),
+                              ("Zanvit B.12 1000 mcg", False), ("Zanopril S.R.100 mg", False), ("Zanvit C.500 mg", False), ("Zanopril.20 tab", False), ("Zanopril", False), (None, False)):
+            self.assertEqual(point_unclear(text), unclear, text)
 
 
 class Cards(APICase):
@@ -39,6 +48,18 @@ class TestWhatALineIsLinkedTo(Cards):
         quarter = self.card("Zanrol .25 mg 30 tab")
         self.assertEqual({raw: self.linked(raw) for raw in ("ZANPIN .5 MG 20 TAB", "ZANPIN 0.5MG 20TAB", "ZANPIN 5 MG 20 TAB", "ZANROL .25 MG 30 TAB", "ZANROL 0.25 MG 30 TAB", "ZANROL 25 MG 30 TAB")},
                          {"ZANPIN .5 MG 20 TAB": half, "ZANPIN 0.5MG 20TAB": half, "ZANPIN 5 MG 20 TAB": five, "ZANROL .25 MG 30 TAB": quarter, "ZANROL 0.25 MG 30 TAB": quarter, "ZANROL 25 MG 30 TAB": None})
+
+    def test_where_the_writing_may_be_either_a_person_says(self):
+        five = self.card("Zanpin 5 mg 20 tab")
+        m = matching.match_line(self.db, self.ctx.org_id, raw_name="ZANPIN.5MG 20 TAB")
+        self.assertEqual((m.item_id, m.status, m.warnings), (five, "suggested", ["strength_unclear"]))           # offered, and not linked by itself
+        cat.add_alias(self.db, self.ctx, five, "ZANPIN.5MG 20 TAB")
+        self.assertEqual(self.linked("ZANPIN.5MG 20 TAB"), five)                                                  # he said it once
+        same = self.card("Zanrex.5mg 20 tab")
+        self.assertEqual((self.linked("ZANREX.5MG 20 TAB"), self.linked("ZANREX 5 MG 20 TAB"), self.linked("ZANREX TAB.5 MG 20")), (same, None, None))
+        thousand = self.card("Zanmet 1000 mg 30 tab")
+        self.card("Zanmet 1 mg 30 tab")
+        self.assertEqual(self.linked("ZANMET 1,000 MG 30 TAB"), thousand)
 
     def test_a_card_of_a_half_is_no_double_of_five_and_is_one_of_a_half(self):
         self.card("Zanpin 5 mg 20 tab")
@@ -111,21 +132,21 @@ class TestWhatWasKeptBefore(Cards):
 
     def test_the_spellings_and_the_lists_too(self):
         cat.add_alias(self.db, self.ctx, self.quarter, "ZANRL .25MG", supplier_id=self.sup), cat.add_alias(self.db, self.ctx, self.quarter, "ZNRL .25MG", supplier_id=self.sup)
-        cat.add_alias(self.db, self.ctx, self.quarter, "ZNRL 0.25MG X", supplier_id=self.sup)
-        mine = {r["alias_raw"]: r["id"] for r in self.db.all("SELECT id, alias_raw FROM item_aliases")}
-        self.old("item_aliases", mine["ZANRL .25MG"], alias_norm="zanrl 25 mg"), self.old("item_aliases", mine["ZNRL .25MG"], alias_norm="znrl 25 mg")
-        self.old("item_aliases", mine["ZNRL 0.25MG X"], alias_norm="znrl 0.25 mg")             # the right writing of the second is known too
+        mine = lambda: {r["alias_raw"]: r["id"] for r in self.db.all("SELECT id, alias_raw FROM item_aliases")}      # noqa: E731
+        self.old("item_aliases", mine()["ZANRL .25MG"], alias_norm="zanrl 25 mg"), self.old("item_aliases", mine()["ZNRL .25MG"], alias_norm="znrl 25 mg")
+        cat.add_alias(self.db, self.ctx, self.quarter, "ZNRL 0.25 MG", supplier_id=self.sup)   # the right writing of the second is known too
+        mine = mine()
         with self.db.transaction():
             lst = new_id()
             self.db.execute("INSERT INTO supplier_lists (id, org_id, supplier_id, list_date, file_sha256) VALUES (?,?,?,'2026-12-20','x')", (lst, self.ctx.org_id, self.sup))
-            for n, (raw, status) in enumerate((("ZANROL .25 MG", "auto"), ("ZANROL .25 MG X", "confirmed"), ("ZANPLAIN 2.5 MG", "auto"))):
-                self.db.execute("INSERT INTO supplier_list_lines (id, org_id, list_id, line_no, raw_name, name_norm, match_status, match_method, match_score, item_id) VALUES (?,?,?,?,?,'old',?,'fuzzy',1.0,?)",
-                                (new_id(), self.ctx.org_id, lst, n, raw, status, self.quarter))
+            for n, (raw, norm, status) in enumerate((("ZANROL .25 MG", "zanrol 25 mg", "auto"), ("ZANROL .25 MG X", "zanrol 25 mg x", "confirmed"), ("ZANPLAIN 2.5 MG", "zanplain 2.5 mg", "auto"), ("ZANPLAIN 1,000 MG", "zanplain 1.000 mg", "auto"))):
+                self.db.execute("INSERT INTO supplier_list_lines (id, org_id, list_id, line_no, raw_name, name_norm, match_status, match_method, match_score, item_id) VALUES (?,?,?,?,?,?,?,'fuzzy',1.0,?)",
+                                (new_id(), self.ctx.org_id, lst, n, raw, norm, status, self.quarter))
         self.start()
         self.assertEqual({r["id"]: r["alias_norm"] for r in self.db.all("SELECT id, alias_norm FROM item_aliases")},
-                         {mine["ZANRL .25MG"]: "zanrl 0.25 mg", mine["ZNRL .25MG"]: f"znrl 0.25 mg|{mine['ZNRL .25MG']}", mine["ZNRL 0.25MG X"]: "znrl 0.25 mg"})
+                         {mine["ZANRL .25MG"]: "zanrl 0.25 mg", mine["ZNRL .25MG"]: f"znrl 0.25 mg|{mine['ZNRL .25MG']}", mine["ZNRL 0.25 MG"]: "znrl 0.25 mg"})
         self.assertEqual([(r["name_norm"], r["match_status"], r["item_id"]) for r in self.db.all("SELECT * FROM supplier_list_lines ORDER BY line_no")],
-                         [("zanrol 0.25 mg", "new", None), ("zanrol 0.25 mg x", "confirmed", self.quarter), ("old", "auto", self.quarter)])      # linked by the program: looked at again; by a person: his
+                         [("zanrol 0.25 mg", "new", None), ("zanrol 0.25 mg x", "confirmed", self.quarter), ("zanplain 2.5 mg", "auto", self.quarter), ("zanplain 1000 mg", "new", None)])      # linked by the program: looked at again; by a person: his
 
 
 if __name__ == "__main__":

@@ -114,9 +114,13 @@ class ParsedName:
     skeleton: str = ""
 
 
+_N_THOUSAND = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")       # «1,000» is a thousand, as the sale reads it (app/sales/named.py)
 _N_COMMA = re.compile(r"(?<=\d),(?=\d)")
 _N_PUNCT = re.compile(r"[^\w\s.%/']")
-_N_POINT = re.compile(r"(?<![\w.])\.(?=\d)")       # «.5 mg», «(.05%)»; the point of «tab.20» stands after a letter and ends a word
+# a number that begins with its point: «.5 mg», «(.05%)», «,5 mg». The point of «tab.20 mg» stands after a letter and ends a word
+_N_POINT = re.compile(r"(?<![\w.])\.(?=\d)")
+_MEASURE = rf"(?=\d+\s*(?:{_UNIT_ALT})(?![a-z\u0600-\u06ff]))"
+_N_LEAD_COMMA = re.compile(r"(?<![\w.,])," + _MEASURE)
 _N_DOT = re.compile(r"(?<!\d)\.|\.(?!\d)")
 _N_DIGLET = re.compile(r"(\d)([a-z\u0600-\u06ff])")
 _N_LETDIG = re.compile(r"(?<![a-z\u0600-\u06ff])([a-wyz])\s?(\d{1,2})(?![\d.])")
@@ -130,7 +134,9 @@ def normalize_text(s: str | None) -> str:
     s = unicodedata.normalize("NFKC", s)
     s = s.translate(_AR_DIGITS).translate(_AR_NORMAL)
     s = _TASHKEEL.sub("", s).lower()
-    s = _N_COMMA.sub(".", s)                          # 2,5 -> 2.5
+    if "," in s:
+        s = _N_THOUSAND.sub(lambda m: m[0].replace(",", ""), s)
+        s = _N_LEAD_COMMA.sub("0.", _N_COMMA.sub(".", s))       # 2,5 -> 2.5
     s = _N_PUNCT.sub(" ", s)
     if "." in s:
         s = _N_POINT.sub("0.", s)                       # .5 -> 0.5: without its point half a milligram was read as five
@@ -141,6 +147,20 @@ def normalize_text(s: str | None) -> str:
     s = _N_LETDIG.sub(r"\1\2", s)
     s = _N_LETDIG2.sub(r"\1 \2", s)
     return _N_SPACES.sub(" ", s).strip()
+
+
+_GLUED = re.compile(r"^\D*?([^\W\d_]+)[.,]" + _MEASURE)
+_SHORTENED = frozenset("tab tabs tablet tablets cap caps capsule capsules amp amps ampoule ampoules vial vials syr syrup susp supp inj sach sachet sachets drop drops oint crm cream gel"
+                       " sol spray fc no pcs قرص اقراص كبسول كبسوله كبسولات امبول امبولات فيال شراب معلق كريم مرهم جل لبوس اقماع كيس اكياس نقط حقن حقنه".split())
+
+
+def point_unclear(name: str | None) -> bool:
+    """«Zanopril.5mg»: five, or a half? The point stands between the name and its first number, which is a strength. It is read as the end of the
+    word, as before, and whoever links a medicine by it asks a person first. «Tab.5 mg» and «S.R.100 mg» are words cut short, and five and a hundred."""
+    if not name or "." not in (s := unicodedata.normalize("NFKC", name).translate(_AR_DIGITS).translate(_AR_NORMAL).lower()) and "," not in s:
+        return False
+    m = _GLUED.match(s)
+    return bool(m) and len(m[1]) > 1 and m[1] not in _SHORTENED
 
 
 _SKEL_DROP = str.maketrans("", "", "اوي")

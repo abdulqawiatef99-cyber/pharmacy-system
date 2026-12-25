@@ -403,13 +403,13 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
 
 
 POINTS_READ = "names_read_with_their_point"              # in org_settings: how many cards were read again
-_WITH_POINT = "({0} GLOB '[.٫][0-9٠-٩]*' OR {0} GLOB '*[^0-9٠-٩][.٫][0-9٠-٩]*')"
+_WITH_POINT = "{0} GLOB '*[.,٫٬،][0-9٠-٩]*'"
 
 
 def _read_points(db: Database) -> None:
-    """«.5 mg» was kept as 5 and «.25» as 25 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
-    suppliers' lists that are written so are read again, once in each pharmacy: their keys only, never a name. A line of a list that the
-    program had linked by itself is looked at again; what a person linked stays."""
+    """«.5 mg» was kept as 5 and «1,000 mg» as 1 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
+    suppliers' lists that hold a point or a comma before a digit are read again, once in each pharmacy, and only what reads otherwise is
+    written: its keys, never a name. A line of a list that the program had linked by itself is looked at again; what a person linked stays."""
     from .service import read_from_names
     for org in [r["id"] for r in db.all("SELECT id FROM organizations")]:
         if db.one("SELECT 1 FROM org_settings WHERE org_id=? AND key=?", (org, POINTS_READ)):
@@ -430,7 +430,9 @@ def _read_points(db: Database) -> None:
                     if db.one("SELECT 1 FROM item_aliases WHERE org_id=? AND supplier_key=? AND alias_norm=?", (org, a["supplier_key"], norm)):
                         norm += f"|{a['id']}"                         # the right writing is known already: this one answers nobody
                     db.execute("UPDATE item_aliases SET alias_norm=? WHERE org_id=? AND id=?", (norm, org, a["id"]))
-            for l in db.all(f"SELECT id, raw_name FROM supplier_list_lines WHERE org_id=? AND {_WITH_POINT.format('raw_name')}", (org,)):
+            for l in db.all(f"SELECT id, raw_name, name_norm FROM supplier_list_lines WHERE org_id=? AND {_WITH_POINT.format('raw_name')}", (org,)):
+                if normalize_text(l["raw_name"]) == l["name_norm"]:
+                    continue
                 db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, l["id"]))
                 db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
                            " AND match_status='auto'", (org, l["id"]))
