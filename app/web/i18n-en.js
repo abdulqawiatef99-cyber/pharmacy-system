@@ -4064,6 +4064,8 @@ window.I18N_EN = {
 "بعد المدة": "After the window",
 "رقم الفاتورة أو كود الصنف أو الباركود أو تليفون العميل أو اسمه": "Invoice no., item code, barcode, or the customer's phone or name",
 "سجّل المرتجع والاستبدال": "Save the return and the replacement",
+"لم يُسجَّل المرتجع والاستبدال: تركت فاتورته قبل أن يتم. لتسجيله افتحها من جديد": "The return and the replacement were not saved: you left their invoice before it was done. To save them, open it again",
+"لم يُسجَّل المرتجع والاستبدال: 0": "The return and the replacement were not saved: 0",
 "ضيف": "Add",
 "فاتورة الاستبدال": "Replacement invoice",
 "في مدة المرتجع (0 يوم)": "Within the return window (0 days)",
