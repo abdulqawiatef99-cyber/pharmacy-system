@@ -71,8 +71,8 @@ function giveBack(snap, text) {
 function createScanDetector({ active = () => true, onScan, skip = () => false,
   gap = SCAN_GAP_MS, shortGap = SCAN_SHORT_GAP_MS, longLength = SCAN_LONG_LENGTH, minLength = SCAN_MIN_LENGTH, pause = SCAN_SURE_PAUSE_MS,
   setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let buf = "", last = -Infinity, worst = 0, quick = 0, apart = 0, stops = 0, snap = null, holding = false, timer = null, scanEnd = -Infinity;
-  const reset = () => { buf = ""; worst = quick = apart = stops = 0; holding = false; snap = null; if (timer) clearTimer(timer); timer = null; };
+  let buf = "", last = -Infinity, worst = 0, quick = 0, apart = 0, stops = 0, snap = null, holding = false, watching = false, timer = null, scanEnd = -Infinity;
+  const reset = () => { buf = ""; worst = quick = apart = stops = 0; holding = watching = false; snap = null; if (timer) clearTimer(timer); timer = null; };
   const flush = () => { if (holding) giveBack(snap, buf); reset(); };
   const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation?.(); };
   // a long code (product barcode, GS1) may come at the normal scanner pace; a short one (the shop's 3-5 digit
@@ -106,10 +106,17 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
 
   function keydown(e) {
     const now = e.timeStamp ?? Date.now(), el = e.target, since = now - last, fast = since <= gap;
-    if (!active() || e.isComposing) { flush(); return; }
+    // A code goes on to its end, though a box of the program opens over the screen in the middle of it. The legal warning of one box opened in the middle of the next one's code: its
+    // Enter closed the warning unread, or what was left of the code was another item's own («0044») and that medicine went on the bill, with no word (25/12/2026)
+    const rest = !!buf && (e.key === "Enter" ? ends(since) : goesOn(since));
+    if ((!active() && !(rest && (holding || watching))) || e.isComposing) { flush(); return; }
+    if (watching && rest && el !== snap.el && !(el && skip(el))) {      // the figures that stand in the box he was scanning in are the first of it
+      restore(snap); if (snap.kind === "text") snap.el.dispatchEvent(new Event("input", { bubbles: true }));
+      watching = false; holding = true;
+    }
     // while a scan is held it keeps going even if the focus moves (an added item focuses the search box), and the
     // modifier a scanner sends for the GS1 separator (Ctrl+], Alt codes) does not end it
-    if (holding && (e.key === "Enter" ? ends(since) : goesOn(since))) {
+    if (holding && rest) {
       if (e.key === "Enter") {
         took(since);
         if (isScan()) {
@@ -130,7 +137,14 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
       took(since, e.key); buf += e.key; last = now; swallow(e); arm();
       return;
     }
-    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || (el && skip(el))) { flush(); last = -Infinity; return; }
+    if (el && skip(el)) {                    // it reads its own scans: what is typed there is watched, and nothing of it is held
+      const beside = /^(Control|Alt|Shift|AltGraph)$/.test(e.key || "") || ((e.ctrlKey || e.altKey) && e.key?.length === 1), on = watching && rest && snap.el === el;
+      if (e.key?.length !== 1 || beside || e.metaKey || e.repeat) { if (on && beside) last = now; else if (!beside) { flush(); last = -Infinity; } return; }
+      if (on) took(since, e.key); else { flush(); watching = true; snap = snapshot(el); }
+      buf += e.key; last = now;
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) { flush(); last = -Infinity; return; }
     if (e.key === "Enter" && now - scanEnd < 150) { swallow(e); return; }   // the LF of a scanner sending CR+LF
     if (e.key === "Enter") { flush(); last = -Infinity; return; }      // a person's Enter: it acts in the field as usual
     if (e.key == null || e.key.length !== 1) {              // Shift (scanners send it for capitals), F12, arrows

@@ -166,6 +166,18 @@ Object.assign(out, { stopLong: stopped("6220000000044", 6, 60), stopShort: stopp
   personStart: run([["1", 1000], ["2", 1009], ["3", 1018], ["4", 1130], ["5", 1250], ["Enter", 1330]], new Field("")), personThree: run([["1", 1000], ["2", 1009], ["3", 1018], ["Enter", 1078]], new Field("")),
   personPhone: run([["0", 1000], ["1", 1009], ["0", 1018], ..."12345678".split("").map((c, i) => [c, 1130 + i * 110]), ["Enter", 2010]], new Field("")),
   personPairs: run([["1", 1000], ["5", 1090], ["0", 1100], ["0", 1190], ["7", 1200], ["Enter", 1290]], new Field("")), personRollOn: run([["1", 1000], ["5", 1028], ["0", 1100], ["Enter", 1250]], new Field("")) });
+// the search reads its own scans; a box of the program opens over the screen before the key at `cut` (0-based; the last one is Enter), and the screen is not active behind it unless it is the legal warning
+const opens = (code, cut, { step = 6, behind = true, value = "" } = {}) => {
+  const q = new Field(value), over = new Field("", "button"), scans = []; q.id = "posQ"; let open = false, passed = [];
+  const d = createScanDetector({ onScan: (c) => scans.push([c, open]), active: () => behind || !open, skip: (el) => el.id === "posQ", setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
+  [...code, "Enter"].forEach((key, i) => { if (i === cut) open = true; const target = open ? over : q; let prevented = false;
+    d.keydown({ key, timeStamp: 1000 + i * step, target, preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
+    if (!prevented) { if (key.length === 1 && target === q) q.setRangeText(key, q.selectionStart, q.selectionEnd); else if (target === over) passed.push(key); } });
+  timers.splice(0).forEach((f) => f && f());
+  return [scans.map(([c]) => c).join("+"), q.value, passed.join("")];
+};
+Object.assign(out, { opensLegal: [..."6220000000044", "Enter"].map((_, i) => i).slice(1).map((cut) => opens("6220000000044", cut)), opensOther: [1, 2, 4, 5].map((cut) => opens("70044", cut, { behind: false })),
+  opensAfterName: opens("6220000000044", 9, { value: "alph" }), opensNever: opens("6220000000044", 99), opensPerson: opens("alph", 2, { step: 100 }) });
 console.log(JSON.stringify(out));
 """
 
@@ -303,6 +315,14 @@ class TestScanDetector(unittest.TestCase):
         """«5», the «000» key and Enter a moment later: «000» was taken for a code, and 5 was left where he had typed 5000 (the independent review, 25/12/2026)."""
         self.assertEqual(self.out["zeros"], [["", "5000", True]] * 15)
         self.assertEqual((self.out["zerosAlone"]["scans"], self.out["zerosAlone"]["value"]), ([], "5000"))
+
+    def test_a_box_that_opens_in_the_middle_of_a_code_leaves_it_whole(self):
+        """25/12/2026: the legal warning of one box opened in the middle of the next one's code, typed in the search. Enter closed it unread, and what was left of the code was another item's."""
+        self.assertEqual(self.out["opensLegal"], [["6220000000044", "", ""]] * 13)
+        self.assertEqual(self.out["opensOther"], [["70044", "", ""]] * 4)
+        self.assertEqual(self.out["opensAfterName"], ["6220000000044", "alph", ""])                 # the letters he had typed there stay
+        self.assertEqual(self.out["opensNever"], ["", "6220000000044", ""])                         # the search reads its own scan, as before
+        self.assertEqual(self.out["opensPerson"], ["", "alph"[:2], "ph" + "Enter"])                 # a hand's keys are where they fell
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):

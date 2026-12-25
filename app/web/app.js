@@ -9036,7 +9036,8 @@ function exchangeLeft(id = exKept()) {
 }
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
-globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && !dialogOpen(), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"), onScan: (code) => EX_SCAN(code) });
+globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && (!dialogOpen() || legalOpen()), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"),
+  onScan: (code) => { const to = EX_SCAN; onceClosed(() => to?.(code)); } });
 async function viewExchange() {
   EX_SCAN = null; exchangeLeft();
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
@@ -11953,12 +11954,14 @@ const newTab = () => (movingOn() && POS.opening.fresh ? movingOn() : openTab(nul
 const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) => d.open && !d.classList.contains("soft"));      // a «soft» card leaves the screen behind it usable
 // The Enter of the next box closed the legal warning unread, and that box was on no invoice (24/12/2026): it waits, and is added when his hand closes it
 const legalOpen = () => !!$("#regDlg")?.open;
+// and so does a box whose code was still coming when another box of the program opened (the choice of a lot, a PIN)
+const onceClosed = (then) => { const d = [...document.getElementsByTagName("dialog")].find((x) => x.open && !x.classList.contains("soft")); if (d) d.addEventListener("close", then, { once: true }); else then(); };
 const posScanStop = globalThis.PharmScan?.installScanDetector({
   active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || legalOpen()),
   skip: (el) => el?.id === "posQ",
   onScan: (code, el, at) => {
     POS.scanAt = at;
-    if (legalOpen()) $("#regDlg").addEventListener("close", () => POS.scan(code), { once: true }); else POS.scan(code);
+    onceClosed(() => POS.scan(code));
   },
 });
 document.addEventListener("keydown", (e) => {
@@ -12603,7 +12606,8 @@ function regAlertFresh(s) {
 function regAlert(notes) {
   let dlg = $("#regDlg");
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "regDlg"; dlg.className = "reg-dlg"; document.body.append(dlg); }
-  if (dlg.open) dlg.close();
+  // what his hand has not closed yet stays in it: the warning of the next box took the place of this one, and nobody had read it (25/12/2026)
+  dlg.notes = notes = [...(dlg.open ? dlg.notes : []), ...notes];
   dlg.innerHTML = `<form method="dialog">
     <h2>⛔ تحذير: صنف ليه شروط صرف قانونية</h2>
     ${notes.map((n) => `<div class="reg-note"><h3><bdi>${esc(n.item || n.ingredient)}</bdi>${n.group ? ` — ${esc(n.group)}` : ""}</h3>
@@ -12612,7 +12616,7 @@ function regAlert(notes) {
       ${n.source ? `<p class="small">المرجع: ${esc(n.source)}</p>` : ""}</div>`).join("")}
     <p><b>قبل الحفظ هيتطلب منك تكتب بيانات الروشتة أو المريض.</b></p>
     <button class="btn danger" value="ok" autofocus>فهمت</button></form>`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   dlg.querySelector("button").focus();
 }
 

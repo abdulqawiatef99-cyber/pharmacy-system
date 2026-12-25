@@ -1,0 +1,98 @@
+"""The red legal warning is closed by his own hand, whatever the scanner sends meanwhile (25/12/2026).
+
+A box scanned right after a medicine with a legal rule: the warning opened in the middle of its code. The code's Enter closed the warning unread, or what was left of the code
+(«0044») was another item's own code and that medicine went on the bill, with no word. And the warning of the next box took the place of the one that was open. Every name here is
+invented, but the ingredients."""
+import json
+from datetime import timedelta
+from decimal import Decimal
+
+from app.catalog import service as cat
+from app.core.clock import local_today
+from app.inventory import service as inv
+from app.sales.cash import CashDrawer
+from tests.helpers import OWNER_PW, needs_browser
+from tests.pos_browser import LOGIN, run_node
+from tests.test_api import APICase
+
+LAW, LAW2, LAW3, NEXT, OWN = "6220000000013", "6220000000037", "6220000000051", "6220000000044", "70044"
+
+HEAD = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw, CODES] = process.argv.slice(1), [LAW, LAW2, LAW3, NEXT, OWN] = JSON.parse(CODES);
+""" + LOGIN + r"""
+  await p.setViewportSize({ width: 1366, height: 768 });
+  await p.evaluate(async () => { const { organization, user } = await (await fetch('/api/me')).json(); localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); });
+  const out = { errors: [], rounds: [] }, wait = (ms) => new Promise((ok) => setTimeout(ok, ms)); p.on('pageerror', (e) => out.errors.push(e.message)); p.on('dialog', (d) => d.accept());
+  // keys as a scanner sends them: 6 ms between two of them, however long the screen was busy in the middle
+  const cdp = await p.context().newCDPSession(p); let clock = 0;
+  const press = async (key, gap) => {
+    clock = Math.max(clock, gap ? 0 : Date.now() / 1000) + (gap || 0) / 1000;
+    const e = key === 'Enter' ? { key, code: key, windowsVirtualKeyCode: 13, text: '\r' } : { key, code: 'Digit' + key, windowsVirtualKeyCode: key.charCodeAt(0), text: key };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', timestamp: clock, ...e }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', timestamp: clock + 0.001, ...e, text: undefined });
+  };
+  const scan = async (code, at = -1, then = null) => { for (const [i, k] of [...code, 'Enter'].entries()) { if (i === at) await then(); await press(k, i ? 6 : 0); } };
+  // the answer that puts the first box on the bill waits in the page until it is let go
+  const INIT = () => { if (window.H) return; const ask = window.fetch; window.H = { on: false, go: null }; window.fetch = async (...a) => { const r = await ask(...a); if (H.on && /\/lines$/.test(String(a[0])) && a[1]?.method === 'POST') { H.on = false; await new Promise((ok) => { H.go = ok; }); } return r; }; };
+  await p.addInitScript(INIT); await p.evaluate(INIT);
+  const legal = '#regDlg[open]', held = async (code) => { await p.evaluate(() => { H.go = null; H.on = true; }); await scan(code); await p.waitForFunction(() => !!H.go, null, { timeout: 8000 }); };
+  const opens = async () => { await p.evaluate(() => { const go = H.go; H.go = null; go(); }); await p.waitForSelector(legal, { timeout: 5000 }); await wait(60); };
+  // what stands in the warning when his hand closes it, one after the other until none is open
+  const read = async () => { const seen = []; while (await p.waitForSelector(legal, { timeout: 1200 }).then(() => true, () => false)) { await wait(500); seen.push((await p.$$eval('#regDlg h3 bdi', (x) => x.map((b) => b.innerText.trim().split(' ')[0].toUpperCase())))); await p.click('#regDlg button'); await wait(250); } return seen; };
+"""
+TAIL = r"""
+  console.log(JSON.stringify(out)); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+SALE = HEAD + r"""
+  const names = () => p.$$eval('#posCart [data-rm]', (x) => x.map((b) => b.closest('tr').querySelector('.name-line b').innerText.trim().split(' ')[0]).sort());
+  const round = async (did) => { await p.focus('#posQ'); await wait(200); await did(); const seen = await read(); out.rounds.push([seen, await names(), await p.inputValue('#posQ')]); await p.keyboard.press('Control+Delete'); await p.waitForFunction(() => !document.querySelector('#posCart [data-rm]')); await wait(300); };
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
+  // the warning opens in the middle of the next box's code: after its first figure, before the end that is another item's code, before its Enter alone
+  for (const [code, at] of [[NEXT, 1], [NEXT, 9], [NEXT, 13], [OWN, 1], [OWN, 5]]) await round(async () => { await held(LAW); await wait(200); await scan(code, at, opens); });
+  // three medicines with a legal rule: the second and the third scanned while the warning of the first is open
+  await round(async () => { await scan(LAW); await p.waitForSelector(legal); await wait(200); await scan(LAW2); await wait(200); await scan(LAW3); await wait(200); });
+""" + TAIL
+
+EXCHANGE = HEAD + r"""
+  const Q = '#exAdd [name=q]', names = () => p.$$eval('#exNew tbody tr', (x) => x.map((r) => r.cells[0].innerText.trim().split(' ')[0]).sort());
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ'); await p.focus('#posQ'); await scan(NEXT); await p.waitForSelector('#posCart [data-rm]');
+  const was = await p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab); await p.keyboard.press('F9'); await p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was);
+  await p.goto(base + '/#/exchange'); await p.waitForSelector('#exF'); await p.fill('#exF [name=q]', '1'); await p.keyboard.press('Enter');
+  await p.waitForFunction(() => document.querySelector('#exAdd') || document.querySelector('[data-xs]')); if (!await p.$('#exAdd')) await p.click('[data-xs]'); await p.waitForSelector('#exAdd'); await wait(200);
+  await p.focus(Q); await held(LAW); await wait(200); await scan(NEXT, 9, opens); out.rounds.push([await read(), await names(), await p.inputValue(Q)]);
+  // a whole box scanned while the warning is open waits for his hand too
+  await p.focus(Q); await scan(LAW2); await p.waitForSelector(legal); await wait(200); await scan(LAW3); await wait(200); out.rounds.push([await read(), await names(), await p.inputValue(Q)]);
+""" + TAIL
+
+
+@needs_browser
+class EachLegalWarningIsRead(APICase):
+    def setUp(self):
+        super().setUp()
+        for name, code, own, what in (("Gabatest 300mg 50 cap", LAW, None, "Gabapentin"), ("Pregatest 75mg 20 cap", LAW2, None, "Pregabalin"), ("Tramatest 50mg 20 cap", LAW3, None, "Tramadol"),
+                                      ("Corvanol 5mg 30 tab", NEXT, OWN, None), ("Wrongadol 1g 10 tab", None, "0044", None)):
+            item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 5000, "active_ingredient": what, **({"code": own} if own else {})}, barcodes=[code] if code else [], force=True)
+            with self.db.transaction():
+                lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
+                inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=100, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
+        CashDrawer(self.db).open(self.ctx, 0)
+
+    def run_it(self, script):
+        out = run_node(self, script, "owner", OWNER_PW, json.dumps([LAW, LAW2, LAW3, NEXT, OWN]))
+        self.assertEqual(out["errors"], [])
+        return out["rounds"]
+
+    def test_at_the_sale(self):
+        rounds = self.run_it(SALE)
+        for got in rounds[:-1]:
+            self.assertEqual(got, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
+        seen, names, _ = rounds[-1]
+        self.assertEqual((sorted(sum(seen, [])), names), (["GABATEST", "PREGATEST", "TRAMATEST"],) * 2, "each of the three stood in the warning when he closed it")
+
+    def test_on_the_exchange(self):
+        first, second = self.run_it(EXCHANGE)
+        self.assertEqual(first, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
+        self.assertEqual(second, [[["PREGATEST"], ["TRAMATEST"]], ["CORVANOL", "GABATEST", "PREGATEST", "TRAMATEST"], ""])
