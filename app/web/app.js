@@ -16373,6 +16373,10 @@ async function viewCustomer(id) {
   // choice (#348 Codex P2), and nothing asks for an approval PIN just to open the customer
   const chans = canM && c.balance > 0 && ME.permissions.includes("sales.create")
     ? (await api("/api/payment-channels")).channels.filter((x) => x.is_active) : [];
+  // his cash goes into the open drawer, or straight into the main treasury for whoever keeps its money (the server asks for the same two rights).
+  // With no shift open the treasury is the one already chosen
+  const keeps = canM && c.balance > 0 && ["cash.see_expected", "cash.manage"].every((x) => ME.permissions.includes(x));
+  const drawer = keeps ? (await moneyAccounts(true).catch(() => [])).find((a) => a.id === "drawer") : null;
   const it = (r) => ({ pack_size: r.pack_size, base_unit_name: r.base_unit_name });
   app.innerHTML = `<section class="panel"><a href="#/customers">العملاء</a><div class="row between"><h1>${esc(c.name)}</h1>
       ${ME.permissions.includes("sales.create") ? `<button class="btn" id="cuSale">فاتورة له</button>` : ""}</div>
@@ -16393,7 +16397,7 @@ async function viewCustomer(id) {
   <div class="totals"><div class="${c.balance > 0 ? "t-err" : "t-ok"}">${c.balance > 0 ? "✕ عليه" : c.balance < 0 ? "له" : "✓ لا شيء عليه"}<b>${money(Math.abs(c.balance))} ج</b><span>الحد المسموح ${money(c.credit_limit)} ج</span></div>
     <div class="${c.whatsapp_ok ? "t-ok" : ""}">${c.whatsapp_ok ? "✓ موافق على واتساب" : "لا يوافق على الرسائل"}<b>${esc(c.phone || "—")}</b></div></div>
   ${canM && c.balance > 0 ? `<form class="panel row" id="cPay"><h2 class="grow">تحصيل من الحساب</h2><label class="f">المبلغ (ج) <input name="a" type="number" step="0.01" min="0" required></label>
-    <label class="f">المصدر <select name="m"><option value="cash">نقدًا في الخزينة</option><option value="card">فيزا</option><option value="transfer">محفظة إلكترونية</option></select></label>
+    <label class="f">المصدر <select name="m"><option value="cash">نقدًا في خزينة الشيفت</option>${keeps ? `<option value="treasury" ${drawer && !drawer.shift_open ? "selected" : ""}>نقدًا في الخزينة الرئيسية</option>` : ""}<option value="card">فيزا</option><option value="transfer">محفظة إلكترونية</option></select></label>
     <label class="f" id="cPayCh" hidden>عن طريق <select name="ch"></select></label><button class="btn">سجّل</button></form>` : ""}
   <div class="grid2">
     <section class="panel" id="cUsual"><h2>أدوية العميل</h2><p class="muted">بيتحمل…</p></section>
@@ -16429,9 +16433,9 @@ async function viewCustomer(id) {
   });
   $("#cPay")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = e.target;
+    const f = e.target, way = f.m.value === "treasury" ? { method: "cash", place: "treasury" } : { method: f.m.value };
     await withBusy(f.querySelector("button:not([type=button])"), async () => {
-      try { await api(`/api/customers/${id}/payments`, { method: "POST", body: { amount: toPiasters(f.a.value), method: f.m.value, channel_id: f.ch?.value || null } }); toast("✓ تم التسجيل"); viewCustomer(id); }
+      try { await api(`/api/customers/${id}/payments`, { method: "POST", body: { amount: toPiasters(f.a.value), ...way, channel_id: f.ch?.value || null } }); toast(way.place ? "✓ سُجّل في الخزينة الرئيسية" : "✓ تم التسجيل"); viewCustomer(id); }
       catch (err) { toast(err.message, true); }
     });
   });

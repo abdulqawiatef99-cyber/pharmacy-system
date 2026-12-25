@@ -49,6 +49,8 @@ DOORS = [
     ("sales.create", "the proof of a transfer", lambda t, c: attachments.attach(t.db, t.tmp, c, X, b"x")),
     ("sales.create", "the ticket of a contract sale", lambda t, c: contracts.set_ticket(t.db, c, X, {})),
     ("customers.manage", "a customer pays what he owes", lambda t, c: t.s.customer_payment(c, X, 100)),
+    ("cash.manage", "a customer's cash into the main treasury", lambda t, c: t.s.customer_payment(c, X, 100, place="treasury")),
+    ("cash.see_expected", "the same, by who may not see it", lambda t, c: t.s.customer_payment(c, X, 100, place="treasury")),
     ("customers.manage", "a customer's monthly medicine is taken off", lambda t, c: customers.remove_refill(t.db, c, X, X)),
     ("customers.manage", "a reminder to a customer", lambda t, c: customers.whatsapp_reminder(t.db, c, X)),
     ("sales.create", "opening the shift", lambda t, c: CashDrawer(t.db).open(c, 0)),
