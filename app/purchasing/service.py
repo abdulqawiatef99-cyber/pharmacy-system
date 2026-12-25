@@ -631,6 +631,8 @@ class Purchasing:
             " " + SELLABLE_STOCK_SQL + " stock_qty, " + EXPIRED_STOCK_SQL + " expired_qty"
             " FROM items i WHERE +org_id=? AND id IN (SELECT value FROM json_each(?))",
             (today, inv["branch_id"], today, inv["branch_id"], ctx.org_id, self._item_ids(lines)))}
+        from ..recalls.service import held_back
+        held = held_back(self.db, ctx, inv["branch_id"], items)
         for l in lines:
             l["field_sources"] = json.loads(l["field_sources"])
             l["field_confidence"] = json.loads(l["field_confidence"])
@@ -643,7 +645,7 @@ class Purchasing:
                     # card and the purchases plan use. The expired units are named apart, so the shelf's total is
                     # still there: a line that said 456 where 240 can be sold sent the pharmacist to buy for a
                     # shelf he does not have.
-                    l["stock_qty"], l["expired_qty"] = item["stock_qty"], item["expired_qty"]
+                    l["stock_qty"], l["expired_qty"] = item["stock_qty"] - held.get(l["item_id"], {"units": 0})["units"], item["expired_qty"]      # nor under a recall
                     l["on_hand_qty"] = item["stock_qty"] + item["expired_qty"]
                 else:
                     l["stock_qty"] = l["expired_qty"] = l["on_hand_qty"] = None

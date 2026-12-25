@@ -59,7 +59,7 @@ from ..purchasing.service import Purchasing
 from ..dataimport.estock_move import EstockMove
 from ..dataimport.service import DataImport, template_xlsx
 from ..safety.engine import SafetyEngine
-from ..recalls.service import Recalls, extract_batches
+from ..recalls.service import Recalls, extract_batches, held_back
 from ..inventory.counting import Counting
 from ..procurement.service import Procurement, import_consumption
 from ..procurement import deadstock
@@ -3444,6 +3444,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                 r["expired_qty"] = got.get("x") or 0               # of what is held, the part past its date
                 r["on_hand_qty"] = r["stock_qty"] + r["expired_qty"]   # what the pharmacy holds, all lots
                 r["nearest_expiry"] = soon.get(r["id"])
+                r["recalled_qty"] = 0
+            held = held_back(db, ctx, ctx.branch_id, ids, store)         # under a recall: held, and not there to sell
+            for r in rows:
+                if r["id"] in held:
+                    r["recalled_qty"], r["nearest_expiry"] = held[r["id"]]["units"], held[r["id"]]["next_expiry"]
+                    r["stock_qty"] -= r["recalled_qty"]
         hidden_no_stock, gone = 0, None
         if stock_first or query.get("meta") == "1":
             typed = Typed(query.get("q", ""), res["hint"])
