@@ -1131,6 +1131,10 @@ MESSAGES.update({
         "ar": "الموافقة المطلوبة لعملية أخرى: افتح العملية التي تحتاج الموافقة وأعد الطلب",
         "en": "That approval belongs to another operation: open the operation that needs approval and request it again",
     },
+    "approval.changed_since": {
+        "ar": "تغيّرت الفاتورة بعد ظهور طلب الموافقة: اطلبها من جديد على ما في الفاتورة الآن",
+        "en": "The invoice changed after the approval was asked for: ask for it again on what the invoice holds now",
+    },
     "approval.mismatch": {
         "ar": "الموافقة لعملية مختلفة: أعد طلب الموافقة من العملية نفسها",
         "en": "The approval is for a different operation: request it again from the operation itself",
@@ -1179,7 +1183,24 @@ MESSAGES.update({
     "approval.fact_count": {"ar": "عدد الأصناف", "en": "Number of items"},
     "approval.fact_price_now": {"ar": "السعر الآن", "en": "Price now"},
     "approval.fact_price_new": {"ar": "السعر الجديد", "en": "New price"},
+    "approval.fact_price_listed": {"ar": "السعر المسجل", "en": "Registered price"},
+    "approval.fact_price_here": {"ar": "السعر في هذه الفاتورة", "en": "Price in this invoice"},
+    "approval.fact_lot": {"ar": "الصلاحية المختارة", "en": "Chosen expiry"},
+    "approval.fact_lot_nearest": {"ar": "الأقرب صلاحية", "en": "Nearest expiry"},
     "approval.fact_change": {"ar": "تغيير الرصيد", "en": "Stock change"},
+    "approval.stock_becomes": {"ar": "يصبح {qty}", "en": "becomes {qty}"},
+    "approval.fact_paid_out": {"ar": "يخرج من الخزينة", "en": "Paid out of the drawer"},
+    "approval.fact_paid_in": {"ar": "يدخل الخزينة", "en": "Put into the drawer"},
+    "approval.not_said": {"ar": "غير مكتوب في الطلب", "en": "not written in the request"},
+    "approval.fact_cut": {"ar": "خصم من المورد", "en": "Supplier's discount"},
+    "approval.fact_from_place": {"ar": "من", "en": "From"},
+    "approval.fact_to_place": {"ar": "إلى", "en": "To"},
+    "approval.fact_place": {"ar": "الحساب", "en": "Account"},
+    "approval.fact_balance": {"ar": "الرصيد يصبح", "en": "Balance becomes"},
+    "approval.fact_goods_out": {"ar": "يخرج من المخزون", "en": "Out of stock"},
+    "approval.fact_expiry_now": {"ar": "الصلاحية الآن", "en": "Expiry now"},
+    "approval.fact_expiry_new": {"ar": "الصلاحية الجديدة", "en": "New expiry"},
+    "approval.fact_limit_new": {"ar": "حد الآجل الجديد", "en": "New credit limit"},
     "catalog.possible_duplicate": {
         "ar": "يوجد صنف مشابه جدًا: راجع «الأصناف» قبل الإضافة، أو أكمل إن كان صنفًا مختلفًا",
         "en": "A very similar item exists: check the item list before adding",
@@ -1800,6 +1821,10 @@ MESSAGES.update({
     "upload.pdf_unreadable": {
         "ar": "ملف PDF هذا ناقص أو تالف ولا يُفتح: احفظه من جديد ثم ارفعه",
         "en": "This PDF is incomplete or damaged and does not open: save it again, then upload it",
+    },
+    "upload.pdf_heavy": {
+        "ar": "ملف PDF هذا فيه رسوم أكثر بكثير مما في أي فاتورة: صوّر الفاتورة وارفع الصورة، أو اطلب من المورد ملف Excel",
+        "en": "This PDF draws far more than any invoice does: take a photo of the invoice and upload it, or ask the supplier for an Excel file",
     },
     "attach.problem_required": {
         "ar": "اكتب المشكلة (مثل: المبلغ لم يصل أو المبلغ أقل) في خانة الملاحظة بشاشة «مراجعة التحويلات» ثم أعد الحفظ",
@@ -2594,6 +2619,10 @@ MESSAGES.update({
     "returns.named_line_short": {
         "ar": "«{name}»: الباقي في الرصيد مما سُجّل {left} وحدة فقط والمطلوب {qty}؛ الرصيد نقص بعد تسجيله. ألغِ الطلب وصحّح السجل أولًا",
         "en": "“{name}”: only {left} units of what was registered are still in stock and {qty} are asked for: the stock went down since. Cancel the request and correct the register first",
+    },
+    "returns.lot_kept_for_supplier": {
+        "ar": "«{name}» تشغيلة {lot} معزولة لمرتجع الشركة. سجّل استلام الشركة، أو أخرجها من سجل المنتهي أولًا",
+        "en": "“{name}”, lot {lot}, is set aside for the supplier. Record what the supplier took, or take it out of the expired register first",
     },
     "returns.exceeds_bought": {
         "ar": "عدد العلب أكبر مما اشتريته من هذا المورد؛ المتبقي {left_boxes} علبة ({left_units} وحدة)",
