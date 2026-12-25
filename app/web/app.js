@@ -9051,7 +9051,7 @@ function exchangeLeft(id = exKept()) {
 // a scan on the exchange is a scan wherever the cursor is, as on the sale screen; the box that finds the invoice and the one that finds the item read their own
 let EX_SCAN = null;
 globalThis.PharmScan?.installScanDetector({ active: () => location.hash === "#/exchange" && !!EX_SCAN && (!dialogOpen() || waitsForHand()), skip: (el) => !!el?.matches?.("#exF *, #exAdd [name=q]"),
-  onScan: (code) => { const to = EX_SCAN; onceClosed(() => to?.(code)); } });
+  onScan: (code, el, at, end) => { const to = EX_SCAN; onceClosed(() => to?.(scanOf(code, end))); } });
 async function viewExchange() {
   EX_SCAN = null; exchangeLeft();
   app.innerHTML = `<section class="panel"><h1>مرتجع واستبدال</h1>
@@ -11977,13 +11977,13 @@ const dialogOpen = () => [...document.getElementsByTagName("dialog")].some((d) =
 // The Enter of the next box closed the legal warning unread (24/12/2026), or chose the price of a lot that nobody had looked at (25/12/2026), and that box was on no invoice:
 // it waits, and is added when his hand has closed what stands there. So does one whose code was still coming when any box of the program opened
 const waitsForHand = () => !!$("#regDlg[open], .lotdlg[open]");
-const onceClosed = (then) => { const d = $("dialog[open]:not(.soft, .scan-dialog)"); if (d) d.addEventListener("close", then, { once: true }); else then(); };      // the camera's card stands open for box after box
+const onceClosed = (then) => { const d = $("dialog[open]:not(.soft, .scan-dialog)"); if (d) onClosed(d, then); else then(); };      // the camera's card stands open for box after box
 const posScanStop = globalThis.PharmScan?.installScanDetector({
   active: () => location.hash.startsWith("#/pos") && !!POS.scan && !POS.completing && (!dialogOpen() || waitsForHand()),
   skip: (el) => el?.id === "posQ",
-  onScan: (code, el, at) => {
+  onScan: (code, el, at, end) => {
     POS.scanAt = at;
-    onceClosed(() => POS.scan(code));
+    onceClosed(() => POS.scan(scanOf(code, end)));
   },
 });
 document.addEventListener("keydown", (e) => {
@@ -14350,14 +14350,11 @@ function askFloatReason(details, given) {
     <div class="row"><button class="btn" value="ok">${kept ? "أكّد وكمّل التقفيل" : "متابعة التقفيل"}</button>
       <button class="btn secondary" value="cancel" formnovalidate>إلغاء</button></div></form>`;
   if (kept) dlg.querySelector("[name=why]").value = kept;
+  let why = "";                                   // read at the press: when its closing is heard, the next question's words may stand in the box
+  dlg.querySelector("form").addEventListener("submit", (e) => { if (e.submitter?.value === "ok") why = dlg.querySelector("[name=why]").value.trim(); });
   leavesWithScreen(dlg).showModal();
   dlg.querySelector("[name=why]").focus();
-  return new Promise((done) => {
-    onClosed(dlg, () => {
-      const why = (dlg.querySelector("[name=why]").value || "").trim();
-      done(dlg.returnValue === "ok" && why.length >= 3 ? why : "");
-    });
-  });
+  return new Promise((done) => onClosed(dlg, () => done(why.length >= 3 ? why : "")));
 }
 
 // ------------------------------------------------------------------ money accounts (F105): where the money is

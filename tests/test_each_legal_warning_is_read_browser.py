@@ -62,6 +62,26 @@ SALE = HEAD + r"""
     return [[...document.querySelectorAll('#regDlg .reg-names bdi')].filter(seen).length, seen(document.querySelector('#regDlg button'))]; }); });
 """ + TAIL
 
+# the camera's card stands open over the invoice, for box after box: a box scanned with the scanner behind the warning waits for the warning, not for the card
+CAMERA = HEAD + r"""
+  const names = () => p.$$eval('#posCart [data-rm]', (x) => x.map((b) => b.closest('tr').querySelector('.name-line b').innerText.trim().split(' ')[0]).sort()), rows = (n) => p.waitForFunction((k) => document.querySelectorAll('#posCart [data-rm]').length === k, n, { timeout: 8000 });
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ');
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => document.createElement('canvas').captureStream(); HTMLMediaElement.prototype.play = async () => {};
+    globalThis.PharmBarcode = { ...globalThis.PharmBarcode, watch: async (v, o) => { window.reads = (code) => o.onCode(code, 'ean_13'); return { stop() {}, stopped: false }; } }; document.querySelector('#posCam').click(); });
+  await p.waitForFunction(() => !!window.reads); await p.evaluate((c) => window.reads(c), LAW); await p.waitForSelector(legal); await wait(200);
+  await scan(NEXT); await wait(400); out.rounds.push(await names()); await p.click('#regDlg button'); await rows(2); out.rounds.push(await names(), await p.locator('.scan-dialog[open]').count());
+""" + TAIL
+
+# the browser tells of a closing a frame late, and the next warning may stand open by then (here every time): what waits goes on waiting for his hand
+AGAIN = HEAD + r"""
+  const names = () => p.$$eval('#posCart [data-rm]', (x) => x.map((b) => b.closest('tr').querySelector('.name-line b').innerText.trim().split(' ')[0]).sort());
+  const LATE = () => addEventListener('close', (e) => { const box = e.target; if (!e.isTrusted || box.id !== 'regDlg' || window.told) return; window.told = true; e.stopImmediatePropagation();
+    const give = () => (box.open ? box.dispatchEvent(new Event('close')) : setTimeout(give, 4)); give(); }, true);
+  await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ'); await p.evaluate(LATE); await p.focus('#posQ');
+  await held(LAW, LAW2); await p.waitForFunction(() => H.q.length === 2); await opens(); await scan(NEXT); await wait(300); out.rounds.push(await names());
+  await p.click('#regDlg button'); await opens(); await wait(500); out.rounds.push(await names(), await p.innerText('#regDlg h3 bdi')); out.rounds.push(await read(), await p.waitForFunction(() => document.querySelectorAll('#posCart [data-rm]').length === 3, null, { timeout: 8000 }).then(names));
+""" + TAIL
+
 EXCHANGE = HEAD + r"""
   const Q = '#exAdd [name=q]', names = () => p.$$eval('#exNew tbody tr', (x) => x.map((r) => r.cells[0].innerText.trim().split(' ')[0]).sort());
   await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ'); await p.focus('#posQ'); await scan(NEXT); await p.waitForSelector('#posCart [data-rm]');
@@ -108,6 +128,14 @@ class EachLegalWarningIsRead(APICase):
         for seen, names, _ in rounds[-2:]:
             self.assertEqual((sorted(sum(seen, [])), names), (["GABATEST", "PREGATEST", "TRAMATEST"],) * 2, "each of the three stood in the warning when he closed it")
         self.assertEqual((out["sight"], len(rounds[-1][0])), ([3, True], 1))
+
+    def test_with_the_cameras_card_open(self):
+        self.assertEqual(self.run_it(CAMERA)["rounds"], [["GABATEST"], ["CORVANOL", "GABATEST"], 1])
+
+    def test_the_next_warning_opens_as_the_first_one_closes(self):
+        first, second, open_now, seen, last = self.run_it(AGAIN)["rounds"]
+        self.assertEqual((first, second, open_now.split()[0].upper()), (["GABATEST"], ["GABATEST", "PREGATEST"], "PREGATEST"))      # the box behind them is not on the bill while a warning is open
+        self.assertEqual((seen, last), ([["PREGATEST"]], ["CORVANOL", "GABATEST", "PREGATEST"]))
 
     def test_on_the_exchange(self):
         first, second = self.run_it(EXCHANGE)["rounds"]
