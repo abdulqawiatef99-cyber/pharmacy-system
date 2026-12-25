@@ -37,7 +37,7 @@ const { chromium } = require('playwright');
     if (!window.H) {
       const ask = window.fetch; window.H = { opened: 0 };
       window.fetch = async (...a) => {
-        const r = await ask(...a), url = String(a[0]), kind = /\/lines$/.test(url) ? 'line' : /\/api\/items\?/.test(url) ? 'search' : null;
+        const r = await ask(...a), url = String(a[0]), kind = /\/lines$/.test(url) ? 'line' : /\/api\/items\?/.test(url) ? 'search' : /\/api\/sales$/.test(url) ? 'open' : null;
         if (/\/api\/sales$/.test(url)) H.opened += 1;
         if (kind && kind === H.what) { H.what = null; await new Promise((ok) => { H.go = ok; }); }
         return r;
@@ -54,6 +54,10 @@ const { chromium } = require('playwright');
   const was = await p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab); await p.keyboard.press('F9'); await p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was);
   await p.goto(base + '/#/exchange'); await p.waitForSelector('#exF'); await p.fill('#exF [name=q]', '1'); await p.keyboard.press('Enter');
   await p.waitForFunction(() => document.querySelector('#exAdd') || document.querySelector('[data-xs]')); if (!await p.$('#exAdd')) await p.click('[data-xs]'); await p.waitForSelector('#exAdd'); await wait(200);
+  // the invoice of the exchange is being opened for the first box when the second one's whole code is in: one invoice, not two
+  await p.focus('#exAdd [name=q]'); await hold('open'); await send([...ONE, 'Enter']); await held(); await send([...TWO, 'Enter'], 200); await wait(200); await free(); await many(2); await wait(150); out.first = await rows(); await empty();
+  // what a hand types while a box is being added stays as it was typed
+  await hold('line'); await send([...ONE, 'Enter']); await held(); await p.keyboard.type('corv', { delay: 60 }); await free(); await many(1); await wait(150); out.typed = [await rows(), await box()]; await empty();
   // the answer of the first box comes after this many keys of the second one's code
   out.cut = [];
   for (const [step, code, cut] of [['line', OWN, 1], ['line', OWN, 2], ['line', OWN, 5], ['line', OWN, 6], ['line', TWO, 1], ['line', TWO, 9], ['line', TWO, 14], ['search', OWN, 1], ['search', TWO, 9], ['search', TWO, 14]]) {
@@ -87,6 +91,8 @@ class TwoBoxesOnTheExchange(APICase):
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=100, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
         CashDrawer(self.db).open(self.ctx, 0)
         out = run_node(self, SCRIPT, "owner", OWNER_PW, SOLD, ONE, TWO, OWN)
+        self.assertEqual(out["first"], ["ALPHAZETA", "CORVANOL"])
+        self.assertEqual(out["typed"], [["ALPHAZETA"], "corv"])
         for step, code, cut, rows, box in out["cut"]:
             with self.subTest(step, code=code, cut=cut):
                 self.assertEqual((rows, box), (["ALPHAZETA", "CORVANOL"], ""))
