@@ -4624,7 +4624,7 @@ function openPurchaseLineCard(row) {
   showInvoiceItemCard(line.match_status === "suggested" ? null : line.item_id, {
     purchase: invoice.id,
     query: line.raw_name,
-    newName: line.raw_name,
+    newName: line.new_name || line.raw_name,
     onPick: draft ? (item) => update("", "PATCH", { changes: { item_id: item.id } }) : null,
     onCreate: draft ? (item, force) => update("/new-item", "POST", { item, force }) : null,
     onSaved: async (item) => {
@@ -10541,7 +10541,7 @@ async function viewSupplierLists() {
   const drawRead = (r) => {
     if (!r) return;
     const width = Math.max(r.header.length, ...r.sample.map((x) => x.length));
-    const cols = [...Array(width).keys()];
+    const cols = [...Array(width).keys()].filter((j) => r.columns[j] || r.header[j] || r.sample.some((x) => x[j]));     // a printed report leaves thirty empty ones between eight
     $("#slRead").innerHTML = `<h3>راجع الأعمدة قبل الحفظ</h3>
       ${r.sheets.length > 1 ? `<label class="f">الورقة <select id="slSheet">${r.sheets.map((t) => `<option value="${esc(t)}" ${t === r.sheet ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>` : ""}
       <div class="tablewrap"><table><thead><tr>${cols.map((j) => `<th><select data-col="${j}" aria-label="نوع العمود"><option value="">لا يُستخدم</option>${opts(SL_FIELDS, r.columns[j] || "")}</select></th>`).join("")}</tr>
