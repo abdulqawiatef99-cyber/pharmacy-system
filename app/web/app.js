@@ -11946,7 +11946,7 @@ function drawPos(tabs) {
       return;
     }
     if (/^\d{3,}$/.test(v) || /^01\d{14}/.test(v)) {                  // a scan: free the field at once for the next one
-      q.value = ""; delete q.dataset.searched; typedOver(true);
+      q.value = ""; delete q.dataset.searched;
       if (movingOn() || !SALE) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
       return;
     }

@@ -55,6 +55,8 @@ NAMES = HEAD + SAID + r"""
     const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await all(); await type('Kol'); await type('b'); const l = hold('line'); i.go(); await l.came; await type('x'); l.go(); await answered(); await listed(); out.over = { sale, box: await box() }; }
   { // the same in one piece: a paste, a word that a phone's keyboard offers
     const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await all(); await p.keyboard.insertText('Kolbarin5'); i.go(); await answered(); await listed(); out.piece = { sale, box: await box() }; }
+  { // or he took a letter of those words off, wrote it again, and went on
+    const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await p.keyboard.press('Backspace'); await type('n5'); i.go(); await answered(); await listed(); out.corrected = { sale, box: await box() }; }
   { // the search's answer in the middle of the name, the invoice's after it
     const sale = await next(); await type('Probemol'); const i = hold('items'), l = hold('line'); await enter(); await i.came; await type('Ko'); i.go(); await l.came; const seen = await box(); await type('lzeta'); await listed(1); const list = await marked(); l.go(); await answered(); out.both = { sale, seen, box: await box(), list, still: await marked() }; await enter(); await quiet(); out.both.bill = await bill(); }
   { // several are named: what he types behind them is the rest of that name
@@ -145,7 +147,8 @@ class TestTheNextNameIsHis(APICase):
 
     def test_it_is_whole_whenever_the_answer_comes(self):
         out = self.play(NAMES)
-        over, piece, both, rest, ahead, twice, customer, button, closed, _ = (out.pop(k) for k in ("over", "piece", "both", "rest", "ahead", "twice", "customer", "button", "closed", "stop"))
+        over, piece, corrected, both, rest, ahead, twice, customer, button, closed, _ = (
+            out.pop(k) for k in ("over", "piece", "corrected", "both", "rest", "ahead", "twice", "customer", "button", "closed", "stop"))
         first = {"typed": "KOLBARIN", "a box and a strip": "STRIPANOL", "an alternative": "KOLBARIN", "a quick button": "QUICKANOL"}
         self.assertEqual(len(out), 12)
         for name, got in out.items():
@@ -154,7 +157,8 @@ class TestTheNextNameIsHis(APICase):
                 self.assertEqual((got["box"], got["marked"], self.lines(got["sale"]), got["bill"], got["left"]), ("Kolzeta", "KOLZETA", want, want, ["", 0]))
         with self.subTest("over the words of an Enter, and beginning as they do"):
             self.assertEqual((over["box"], self.lines(over["sale"])), ("Kolbx", ["KOLBARIN"]))
-            self.assertEqual((piece["box"], self.lines(piece["sale"])), ("Kolbarin5", ["KOLBARIN"]))
+            for got in (piece, corrected):
+                self.assertEqual((got["box"], self.lines(got["sale"])), ("Kolbarin5", ["KOLBARIN"]))
         with self.subTest("two answers"):
             self.assertEqual((both["seen"], both["box"], both["list"], both["still"], both["bill"]), ("Ko", "Kolzeta", "KOLZETA", "KOLZETA", ["KOLZETA", "PROBEMOL"]))
             self.assertEqual(self.lines(both["sale"]), both["bill"])
