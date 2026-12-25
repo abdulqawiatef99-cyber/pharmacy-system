@@ -2,6 +2,7 @@
 line «.5 MG» was linked by itself to the card of 5 mg, a line «25 MG» to the card «.25 mg», and the check of the items' data offered to write 25 in the
 strength of a card of 0.25. Invented names only."""
 import unittest
+from unittest import mock
 
 from app.catalog import matching, service as cat
 from app.catalog.normalize import normalize_text, parse_name
@@ -93,6 +94,14 @@ class TestWhatWasKeptBefore(Cards):
         self.old("items", said, strength_norm="5mg", dedupe_key="zanfield|5mg|tab||30|1")
         self.start()
         self.assertEqual([self.row(said)[k] for k in ("strength", "strength_norm", "dedupe_key")], ["٫٥ مجم", "0.5mg", "zanfield|0.5mg|tab||30|1"])
+
+    def test_it_never_keeps_the_program_from_starting(self):
+        before = self.row(self.quarter)
+        with mock.patch.object(cat, "read_from_names", side_effect=ValueError("a name nobody can read")), self.assertLogs("pharm.search", "ERROR"):
+            self.start()
+        self.assertEqual((self.row(self.quarter), self.db.one("SELECT 1 FROM org_settings WHERE key=?", (POINTS_READ,))), (before, None))
+        self.start()                                                                           # the next start asks again
+        self.assertEqual(self.row(self.quarter)["strength_norm"], "0.25mg")
 
     def test_two_cards_of_one_name_stay_two(self):
         twin = self.card("Zanrol 0.25 mg 30 tab")

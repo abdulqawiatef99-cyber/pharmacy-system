@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 
 from ..core.numbers import normalize_digits
@@ -17,6 +18,8 @@ from ..core.permissions import Context
 from ..db import Database
 from . import gs1
 from .normalize import normalize_barcode, normalize_text, parse_name, spelling_key, spelling_sql
+
+log = logging.getLogger("pharm.search")
 
 # Windows Arabic (101) layout: English key -> Arabic character
 _EN_AR = {
@@ -420,22 +423,26 @@ def _read_points(db: Database) -> None:
                     keys["dedupe_key"] += f"|dup:{it['id']}"          # «.5» beside «0.5»: one name now, and still two cards
                 if any(it[k] != v for k, v in keys.items()):
                     again += 1
-                    db.execute(f"UPDATE items SET {', '.join(f'{k}=?' for k in keys)} WHERE id=?", (*keys.values(), it["id"]))
+                    db.execute(f"UPDATE items SET {', '.join(f'{k}=?' for k in keys)} WHERE org_id=? AND id=?", (*keys.values(), org, it["id"]))
             for a in db.all(f"SELECT id, supplier_key, alias_raw, alias_norm FROM item_aliases WHERE org_id=? AND {_WITH_POINT.format('alias_raw')}", (org,)):
                 norm = normalize_text(a["alias_raw"])
                 if norm != a["alias_norm"]:
                     if db.one("SELECT 1 FROM item_aliases WHERE org_id=? AND supplier_key=? AND alias_norm=?", (org, a["supplier_key"], norm)):
                         norm += f"|{a['id']}"                         # the right writing is known already: this one answers nobody
-                    db.execute("UPDATE item_aliases SET alias_norm=? WHERE id=?", (norm, a["id"]))
+                    db.execute("UPDATE item_aliases SET alias_norm=? WHERE org_id=? AND id=?", (norm, org, a["id"]))
             for l in db.all(f"SELECT id, raw_name FROM supplier_list_lines WHERE org_id=? AND {_WITH_POINT.format('raw_name')}", (org,)):
-                db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE id=?", (normalize_text(l["raw_name"]), l["id"]))
-                db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE id=? AND match_status='auto'", (l["id"],))
+                db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, l["id"]))
+                db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (org, l["id"]))
             db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?)", (org, POINTS_READ, str(again)))
 
 
 def backfill_search_keys(db: Database) -> int:
     """Fill name_ar_norm for items saved before Arabic search existed (runs once, fast)."""
-    _read_points(db)
+    try:
+        _read_points(db)
+    except Exception:                     # it never keeps the program from starting: the keys stay as they were, and the next start asks again
+        log.exception("the names with a number that begins with its point were not read again")
     rows = db.all("SELECT id, name_ar FROM items WHERE name_ar_norm IS NULL AND name_ar IS NOT NULL"
                   " AND name_ar <> ''")
     if not rows:
