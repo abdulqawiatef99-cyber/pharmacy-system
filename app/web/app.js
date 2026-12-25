@@ -572,8 +572,8 @@ const usedTitle = "مستخدم: له رصيد أو حركة بيع أو شرا�
 const codeHtml = (it) => `<bdi dir="ltr" class="icode${it.ever_used ? " used" : ""}"${it.ever_used ? ` title="${usedTitle}"` : ""}>${esc(it.code || "")}</bdi>`;
 const codeCell = (it) => (it.code ? codeHtml(it) : "");
 // search: English or Arabic name, code, barcode, pieces, %, wrong keyboard language
-async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false, scan = false) {
-  const sale = stock && location.hash === "#/pos" ? SALE?.id : null, box = document.activeElement, text = box?.value;
+async function findItems(q, limit = 8, stock = "", settleAfterNavigation = false, scan = false, on = null) {
+  const sale = on || (stock && location.hash === "#/pos" ? SALE?.id : null), box = document.activeElement, text = box?.value;
   // scan: the text came off a barcode, not off the keyboard, so the server answers only with what that code IS
   // (a barcode, a GS1 code, this program's own label, an item code in full) and never with a name that looks like it
   const r = await api(`/api/items?q=${encodeURIComponent(q)}&limit=${limit}&meta=1${stock ? `&stock=${stock}` : ""}${sale ? `&sale=${encodeURIComponent(sale)}` : ""}${scan ? "&scan=1" : ""}`, { settleAfterNavigation })
@@ -678,7 +678,7 @@ function openCameraScan(ask = {}) {
   // one box after the answer of the one before it. Asked for together on a slow Wi-Fi, a box that is on no item was given the high
   // note of the line before it, and the camera stayed over the words that said so: a box out of the shop and not on the invoice
   const one = async (code, format) => {
-    if (closed) { if (routeHash() === "#/pos") toast("قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى", "warn", 8000); return false; }
+    if (closed) { toast("قُرئت علبة بعدها ولم تُسجَّل: امسحها مرة أخرى", "warn", 8000); return false; }      // on whatever screen he stands by now
     const answer = onCode(code, format);
     if (answer === false) { beep(false); return false; }    // half a code: the message is said, and the camera goes on
     const line = said(await answer);
@@ -11443,7 +11443,13 @@ const wholeCode = (v) => /^(\d{8}|\d{12,14})$/.test(v) && [...v].reverse().reduc
 // no item). Digits alone are cut only when they are too many for one code, or when what came last is a whole code and all of them is not: a pause inside a scan (the scanner's own,
 // or a busy screen) left the end of the code by itself, and that can be another item's own code
 const scanOf = (all, last) => (/^\d{8,}$/.test(last) && all !== last && all.endsWith(last) && (/\D/.test(all) || all.length > 14 || (wholeCode(last) && !wholeCode(all))) ? last : all);
-const nextInvoice = async () => { let id; while (movingOn()) id = await movingOn(); if (!id) toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return id; };
+const noInvoice = () => { toast("لم تُفتح الفاتورة، ولم يُضف إليها ما مسحته. افتحها وامسحه مرة أخرى", true); return null; };
+const nextInvoice = async () => {
+  const gone = new Promise((ok) => window.addEventListener("hashchange", () => ok(null), { once: true }));      // he left the screen before it was open: he is told there
+  let id;
+  while (movingOn()) id = await Promise.race([movingOn(), gone]);
+  return id || noInvoice();
+};
 
 async function viewPos(afterCheckout = false, doneId = null) {
   QUICK = null;      // stock may have changed since the last visit (a purchase approved): no stale "نفد" (11/01; «ناقص» = not in the market, update 1)
@@ -11670,7 +11676,7 @@ function drawPos(tabs) {
     : ME.permissions.includes("items.write") ? `<button type="button" class="btn small secondary" data-short="${i}">سجّله ناقصًا</button>` : "");
   // live = while typing: only lists results, never adds; a live answer that arrives after newer typing or an Enter
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
-  const search = async (unit, live = false, given = null, saleId = SALE?.id) => {
+  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id) => {
     const v = given ?? q.value.trim(); if (!v || !saleId) return;
     const mine = live ? ++liveSeq : null;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
@@ -11679,12 +11685,11 @@ function drawPos(tabs) {
     // those digits is never a match, so a code nobody registered cannot put a wrong item on the bill
     const scanOnly = given != null || /^\d{8,}$/.test(v);
     // update 1 (owner): items with stock first; typed names leave out the ones with no stock unless «اعرض كمان»
-    const found = await findItems(v, live ? few : FEW, isScan || posShowAll() ? "first" : "only", true, scanOnly);
-    if (!current()) return;
-    // a scan, or an Enter, made on an invoice he has left since is still for that one (moveOn); a suggestion is not
-    const left = !live && (SALE?.id !== saleId || !q.isConnected);
-    if (!left) if (SALE?.id !== saleId || (live && mine !== liveSeq)) return;
-    if (live && !q.isConnected) return;
+    const found = await findItems(v, live ? few : FEW, isScan || posShowAll() ? "first" : "only", true, scanOnly, saleId);
+    // a suggestion is for the screen it was asked on. A scan, or an Enter, is for the invoice it was made on, and he may have left that invoice since (moveOn), or this
+    // screen: his box was on no invoice, with no word, and when he was back at once and pressed F9 the sale went out without it (25/12/2026)
+    const left = SALE?.id !== saleId || !q.isConnected;
+    if (live && (left || !current() || mine !== liveSeq)) return;
     // gone: the item he named, with nothing left to sell. The only one he named is the answer of his Enter, whatever guesses came with it:
     // «corvanol 5», Enter, sold the 5 or opened a list of the 5 and the 50, by how fast he had typed
     const res = found.gone ? [found.gone, ...found.items] : live ? found.items : onlyNamed(found);
@@ -11696,6 +11701,9 @@ function drawPos(tabs) {
     const onEnter = found.gone ? -1 : res.findIndex((r) => !r.guess && (hasPack(r) || hasUnit(r)));
     const near = !found.gone && onEnter < 0 && res.some((r) => r.guess && (hasPack(r) || hasUnit(r)));
     const exactShort = scanOnly || !short || res[0]?.code === v || res[0]?.code === `E${v}`;
+    // there is no list to show for an invoice he has left, so what was not added to it is said
+    const notAdded = () => { toast(`«${res.length === 1 ? itemText(res[0]) : v}» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه`, true); return false; };
+    if (ME?.user?.id !== who) return notAdded();              // he has signed out since: nothing is written in the name of the colleague after him (api)
     // a suspended item is found and refused by name (refuseSuspended), never with the not-found line: an
     // unknown code still keeps that line, and a row picked from a list of several is refused there too
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
@@ -11707,8 +11715,7 @@ function drawPos(tabs) {
     }
     if (given != null) scanMissed(v, res, res.length > 1 ? "الكود على أكثر من صنف: اختر الصنف من النتائج"
       : !res.length ? "الكود غير مسجل على أي صنف" : res[0].expired_qty > 0 ? "منتهية الصلاحية لا تُباع" : "رصيده في البرنامج صفر", saleId);
-    // there is no list to show for an invoice he has left, so what was not added to it is said
-    if (left) { toast(`«${res.length === 1 ? itemText(res[0]) : v}» لم يُضف إلى الفاتورة السابقة: ارجع إليها وابحث عنه`, true); return false; }
+    if (left) return notAdded();
     shown = res;                                            // what Enter takes is on the screen: a refused scan has answers too, and draws none
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
@@ -11755,6 +11762,7 @@ function drawPos(tabs) {
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
   };
   q.addEventListener("input", () => {
+    if (!q.isConnected) return;                                         // he left in the middle of a code: its first keys are taken out of a box that has gone (scan.js)
     clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++; few = FEW;                                               // any suggestion still on its way is for other text
     const v = q.value.trim();
@@ -11799,21 +11807,22 @@ function drawPos(tabs) {
     }
     if (/^\d{3,}$/.test(v) || /^01\d{14}/.test(v)) {                  // a scan: free the field at once for the next one
       q.value = ""; delete q.dataset.searched;
-      if (movingOn()) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
+      if (movingOn() || !SALE) POS.scan(v, e.shiftKey); else trackPosAdd(search(e.shiftKey, false, v));
       return;
     }
-    if (movingOn()) return;                                             // the name waits in the box, and is asked for on the invoice that opens
+    if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
     once(v, trackPosAdd(search(e.shiftKey)));
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
-    if (!q.isConnected || !SALE) return;
+    // closed at another device a moment ago, or a colleague's who has signed out since
+    if (!SALE || POS.tabsUser !== ME?.user?.id) return noInvoice();
     // a discount or amount typed in the focused field is saved first (its change event), then the item is added
     const at = document.activeElement;
-    if (at && at !== q && at.matches?.("input, select, textarea")) at.blur();
-    const sid = SALE.id;
-    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(unit, false, code, sid)).then((r) => {
+    if (q.isConnected && at && at !== q && at.matches?.("input, select, textarea")) at.blur();
+    const sid = SALE.id, who = ME?.user?.id;
+    return trackPosAdd(Promise.resolve(POS.saving).then(() => search(unit, false, code, sid, who)).then((r) => {
       // a code nobody has: show it in the search box with the results, so the cashier sees what was read
       if (r === false && q.isConnected && !q.value) { q.value = code; q.focus(); q.select(); }
       return r;
@@ -12222,8 +12231,8 @@ function trackPosAdd(work) {
   const sid = work.sid || SALE.id;              // addItem says it when the scan was made on an invoice he has left since
   const pending = work.catch((er) => {
     POS.addWhy = er.message;
-    if (SALE?.id === sid) { toast(er.message, true); POS.addFail = er.message; }   // kept for the finish press (D1)
-    else toast(`لم يُضف إلى الفاتورة السابقة: ${er.message}`, true);
+    if (SALE?.id === sid) POS.addFail = er.message;   // kept for the finish press (D1)
+    toast(SALE?.id === sid && $("#posCart") ? er.message : `لم يُضف إلى الفاتورة السابقة: ${er.message}`, true);
     return false;
   }).finally(() => {
     POS.adding.delete(pending);
@@ -12282,7 +12291,7 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   let update;
   try { update = await api(`/api/sales/${sid}/lines`, { method: "POST", body }); }
   catch (er) {
-    if (er.code !== "lot_choose" || SALE?.id !== sid) throw er;                  // one expiry at two prices: he says which box is in his hand
+    if (er.code !== "lot_choose" || SALE?.id !== sid || !$("#posCart")) throw er;      // one expiry at two prices: he says which box is in his hand, and not over the work of another screen
     const lot = await lotDialog(item, er.details.lots, er.message);
     if (!lot || SALE?.id !== sid) return;
     update = await api(`/api/sales/${sid}/lines`, { method: "POST", body: { ...body, box: undefined, lot: lot.key } });
@@ -12299,12 +12308,13 @@ async function addPosLine(item, packs, units, scanned, note = "") {
     else if (note && update.said) toast(note, "warn");
     else if (note) toast(note);          // Codex P2 on #478: never replaces a dispensing warning
   };
+  // it is on the invoice after all: that very box (its own code again), or the one of several he has chosen. Another box of the item says nothing of an expired one in the bag
+  if (MISSED.has(sid)) MISSED.set(sid, MISSED.get(sid).filter((m) => m.code !== item.scan && !(m.ids.length > 1 && m.ids.includes(item.id))));
+  if (left && SALE?.id === sid && update.version > SALE.version) SALE = update;      // he went to another screen: the box stands on its invoice the moment he is back, and is not scanned again
   if (whose) { say(); return; }
   const had = new Map(SALE.lines.map((l) => [l.id, l.qty_base]));
   SALE = update;
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
-  // it is on the invoice after all: that very box (its own code again), or the one of several he has chosen. Another box of the item says nothing of an expired one in the bag
-  if (MISSED.has(sid)) MISSED.set(sid, missedNow().filter((m) => m.code !== item.scan && !(m.ids.length > 1 && m.ids.includes(item.id))));
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   say();
   $("#posRes").innerHTML = "";
