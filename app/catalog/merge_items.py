@@ -326,9 +326,9 @@ def _another_pack(kept, gone, moved: dict) -> str | None:
 
 def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str) -> int:
     """How many units of this merge stand on a lot of the card that stayed, told by its movements one after the other: the units of a lot leave it in the
-    order they came; a box that a customer gives back is the last that was sold; and what is cancelled, or found in a count and lost again, takes back its
+    order they came; a box that a customer gives back is one of the sale it was sold on; and what is cancelled, or found in a count and lost again, takes back its
     own like. A pack corrected counts every unit anew."""
-    line, out = [], []                                      # [of this merge, what brought it, units]: what stands, the oldest first; what was sold, the last one last
+    line, out = [], []                                      # [of this merge, what brought it, units]: what stands, the oldest first; and what was sold, with its sale
     for m in db.all("SELECT qty_delta n, movement_type kind, ref_type, ref_id FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=?"
                     " ORDER BY rowid", (org_id, branch, kept, lot)):
         n, kind, stood = m["n"], m["kind"].replace("_reversal", "").replace("_out", "_in"), sum(x[2] for x in line)
@@ -336,20 +336,18 @@ def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str)
             for x in (*line, *out) if stood else ():
                 x[2] *= Fraction(stood + n, stood)
         elif n > 0 and kind == "sale_return" and m["ref_type"] != "estock_sale_return":
-            while n and out:
-                x = out[-1]
+            for x in sorted(reversed(out), key=lambda x: x[3] != m["ref_id"]):         # its own sale before the last one
                 k = min(n, x[2])
-                line.insert(0, [x[0], x[1], k])
+                if k:
+                    line.insert(0, [x[0], x[1], k])
                 x[2], n = x[2] - k, n - k
-                if not x[2]:
-                    out.pop()
         elif n > 0:
             line.append([m["ref_type"] == REF and m["ref_id"] == run, kind, n])
         else:
             for x in (*[x for x in reversed(line) if x[1] == kind and not x[0]], *line):
                 k = min(-n, x[2])
                 if k and m["kind"] == "sale":
-                    out.append([x[0], x[1], k])
+                    out.append([x[0], x[1], k, m["ref_id"]])
                 x[2], n = x[2] - k, n + k
             line = [x for x in line if x[2]]
     return int(sum(x[2] for x in line if x[0]))
