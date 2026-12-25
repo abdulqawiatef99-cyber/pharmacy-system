@@ -33,6 +33,8 @@ const { chromium } = require('playwright');
   out.pay = await within(p, '#cPay [name=a]', '#cPay button'); out.data = await seen(p, '#cPhone', '#cSave'); out.account = await top(p, '#cAccount') < await top(p, '#cUsual');
   await p.tap('.cu-data > summary'); await p.fill('#cPhone', '01000000222'); await p.tap('#cSave'); await p.waitForFunction(() => document.querySelector('.totals')?.innerText.includes('01000000222'));
   await p.fill('#cPay [name=a]', '10'); await p.tap('#cPay button'); await p.waitForFunction(() => document.querySelector('.totals')?.innerText.includes('20.00')); out.paid = true;
+  const small = await enter({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+  await go(small, '#/customers/' + cust, '#cPay'); out.small = await within(small, '#cPay [name=a]', '#cuSale'); await small.close();
   // ---- the count of the drawer
   await go(p, '#/shift', '#shHealth .badge'); out.door = await within(p, '#shToCount'); out.phone = await checks(p);
   await p.tap('#shWell > summary'); out.opened = await checks(p);
@@ -56,7 +58,7 @@ class TestMoneyStandsFirstOnAPhone(APICase):
         with self.db.transaction():
             lot = inventory.get_or_create_batch(self.db, self.ctx, self.pan, "B1", (date.today() + timedelta(days=400)).isoformat())
             inventory.post_movement(self.db, self.ctx, item_id=self.pan, qty_delta=20, batch_id=lot, movement_type="purchase", unit_cost=Decimal("15"))
-        cust = sales.create_customer(self.ctx, name="عميل تجربة", phone="01000000111", credit_limit=100000)
+        cust = sales.create_customer(self.ctx, name="عميل تجربة باسم ثلاثي", phone="01000000111", credit_limit=100000)
         sid = sales.create(self.ctx, cust)
         total = sales.add_line(self.ctx, sid, self.pan, units=2)["total"]
         sales.complete(self.ctx, sid, payments=[{"method": "credit", "amount": total}],
@@ -68,6 +70,7 @@ class TestMoneyStandsFirstOnAPhone(APICase):
         self.assertEqual(out["data"], [False, False], "the boxes of his data stand before the money")
         self.assertTrue(out["account"], "his account stands under all that he ever bought")
         self.assertTrue(out["paid"])
+        self.assertEqual(out["small"], [True, True], "what he pays is under the glass at 360 px")
         self.assertEqual(out["door"], [True], "the way to the count is not on the first look")
         look = out["phone"]["look"]
         self.assertGreater(look, 0)

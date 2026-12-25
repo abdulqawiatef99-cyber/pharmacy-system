@@ -466,7 +466,9 @@ a { color: var(--brand); }
   #app #iBox:has(> .phone-more:not([open])) table.cards :is(thead, td:first-child:has(> input[type=checkbox])) { display: none; }
   #app #iBox:has(> .phone-more:not([open])) table.cards tr:has(> td:first-child > input[type=checkbox]) { padding-inline-start: 0; }
 }
-@media (max-width: 700px) { #cAccount { order: -1; } .cu-data > summary, #shWell > summary { padding-block: 10px; min-block-size: 44px; } }
+@media (max-width: 700px) { #cAccount { order: -1; } .cu-data > summary, #shWell > summary { padding-block: 10px; min-block-size: 44px; }
+  /* «فاتورة له» stands beside the other button and not on a line of its own: what he pays was 5 px under the glass at 360 */
+  .row:has(> #cuSale) > .helpline { order: 1; } }
 .bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; align-items: end; height: 130px; }
 .bars > div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; }
 .bars span { display: block; width: 100%; background: var(--brand); border-radius: 4px 4px 0 0; min-height: 2px; }
