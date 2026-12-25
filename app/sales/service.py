@@ -642,14 +642,24 @@ class Sales:
     COLLECTION_METHODS = {"cash": "نقدًا", "card": "بطاقة", "transfer": "محفظة إلكترونية"}
 
     def customer_payment(self, ctx: Context, customer_id: str, amount: int, note: str | None = None,
-                         method: str = "cash", channel_id: str | None = None) -> int:
+                         method: str = "cash", channel_id: str | None = None, place: str | None = None) -> int:
+        """What a customer pays of his account; returns what is left on it. `place`, where the cash is: 'drawer' (or nothing said) is the
+        open drawer, 'treasury' the main treasury (owner's request, 25/12/2026). Money that never was in the drawer asks for no
+        shift and moves none; it is taken by whoever may move the treasury's money and see it."""
+        from ..finance import money
         ctx.require("customers.manage")
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise ValidationFailed(msg("sale.amount_positive"))
-        if method not in self.COLLECTION_METHODS:
+        # a place is said of cash alone: a card's or a wallet's money goes to the account its channel is tied to
+        if method not in self.COLLECTION_METHODS or place not in ((None, "", money.DRAWER, "treasury") if method == "cash" else (None, "")):
             raise ValidationFailed(msg("sale.payment_method"))
+        into_treasury = place == "treasury"
+        if into_treasury:
+            ctx.require("cash.manage")
+            ctx.require("cash.see_expected")
         with self.db.transaction():
-            if not self.db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
+            who = self.db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id))
+            if not who:
                 raise NotFound(msg("sale.customer_not_found"))
             # under the write lock: two screens together cannot collect more than the customer owes
             owed = self.balance(ctx, customer_id)
@@ -664,21 +674,25 @@ class Sales:
                                  (channel_id, ctx.org_id, method))
                 if not ch:
                     raise ValidationFailed(msg("sale.payment_channel_missing"))
-            if method == "cash":
+            treasury = money.treasury_id(self.db, ctx) if into_treasury else None
+            if method == "cash" and not treasury:
                 cash.record(self.db, ctx, amount, "customer_payment", customer_id, note)
-            # how it was paid stays with the row (no column for it): a card collection has no drawer movement
+            # how it was paid stays with the row (no column for it): a card collection has no drawer movement. The treasury by the words of the
+            # list it was chosen from: whoever opens the customer's page reads them, and the name the owner gave his account is his
             said = (str(note).strip() if note else "")[:200]
-            how = self.COLLECTION_METHODS[method] + (f" ({ch['name']})" if ch else "") + (f" — {said}" if said else "")
+            how = (self.COLLECTION_METHODS[method] + (f" ({ch['name']})" if ch else "") + (f" في {money.TREASURY_NAME}" if treasury else "")
+                   + (f" — {said}" if said else ""))
             lid = new_id()
             self.db.execute("INSERT INTO customer_ledger (id, org_id, customer_id, amount, kind, note,"
                             " created_by) VALUES (?,?,?,?, 'payment', ?, ?)",
                             (lid, ctx.org_id, customer_id, -amount, how, ctx.user_id))
             if method != "cash":                      # card / wallet money lands in its own account (F105)
-                from ..finance import money
                 money.receive(self.db, ctx, method, ch["id"] if ch else None, amount, "customer_payment",
                               ref_type="customer_ledger", ref_id=lid, note=how)
+            elif treasury:                            # its statement says who paid
+                money.collect(self.db, ctx, treasury, amount, ref_id=lid, note=who["name"] + (f" — {said}" if said else ""))
             audit.record(self.db, ctx, "customer.payment", "customer", customer_id,
-                         after={"amount": amount, "method": method})
+                         after={"amount": amount, "method": method, **({"place": "treasury"} if treasury else {})})
         return self.balance(ctx, customer_id)
 
     # ------------------------------------------------------------ draft
