@@ -18,6 +18,7 @@ from tests.test_api import APICase
 
 PW, PIN, OWN_PIN = "Staff-Pass-2026", "9753", "8642"
 NOTE = "العملية محتاجة موافقة وانت سبت شاشتها، افتحها تاني"
+SHORT = "الفكة للشيفت الجاي ناقصة"
 
 HEAD = r"""
 const { chromium } = require('playwright');
@@ -71,20 +72,51 @@ PIN_SESSION = HEAD + r"""
   await go('#/sales'); await go('#/pos'); if (!await p.isVisible('#posSide [data-kind=delivery]')) await p.click('#posDetailsToggle'); await p.click('#posSide [data-kind=delivery]'); await back('write', '#pinLimitedDlg', '#/sales');
 """ + TAIL
 
-SHIFT = HEAD + r"""
+# the shift's boxes: he presses, and leaves (or cancels) while the answer of one request is still on its way. What is open, said and sent from there on
+EARLY = r"""
+  const sent = []; p.on('request', (r) => { if (r.method() !== 'GET' && /\/api\/(cash\/(open|close)|approvals\/check)$/.test(r.url())) sent.push(r.url().split('/').at(-1)); });
+  let hold = null, go_on = null, answer = null;
+  await p.route(/\/api\/(cash|approvals)\//, async (r) => {
+    if (!hold || !r.request().url().endsWith(hold)) return r.continue();
+    hold = null; await new Promise((ok) => { go_on = ok; }); const a = answer; answer = null; return a ? r.fulfill(a) : r.continue();
+  });
+  const early = async (name, what, press, leave = async () => { await p.goBack(); await p.waitForFunction(() => location.hash === '#/home'); }) => {
+    await quiet(); go_on = null; hold = what; await press(); while (!go_on) await p.waitForTimeout(20);
+    const n = sent.length; await leave(); await quiet(); go_on(); await p.waitForTimeout(900);
+    out[name] = { boxes: await p.locator('dialog[open]').count(), said: await said(), sent: sent.slice(n) };
+  };
+"""
+
+SHIFT = HEAD + EARLY + r"""
   const count = async () => { await go('#/shift'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {}); await p.click('#shClose button.btn.big');
     await p.waitForSelector('#floatWhy[open]', { timeout: 15000 }); await p.fill('#floatWhy [name=why]', 'فكة ناقصة'); };
   await count(); await back('float', '#floatWhy', '#/home');
   const reason = async (pin) => { await count(); await p.click('#floatWhy button[value=ok]'); await p.waitForSelector('#delivWhy[open]', { timeout: 15000 }); await p.fill('#delivWhy [name=why]', 'المندوب لسه في الطريق'); await p.fill('#delivWhy [name=pin]', pin); };
   await reason(pin); await back('close', '#delivWhy', '#/home');
+  const ok = (box) => () => p.click(box + ' button[value=ok]');
+  await reason(pin); await early('check', '/approvals/check', ok('#delivWhy'));
+  await reason(pin); await early('cancel', '/approvals/check', ok('#delivWhy'), () => p.click('#delivWhy button[value=cancel]'));
+  await reason(pin); await early('try', '/cash/close', ok('#delivWhy'));
+  await count(); await early('first', '/cash/close', ok('#floatWhy'));
+  await count(); await early('back again', '/cash/close', ok('#floatWhy'), async () => { await p.goBack(); await go('#/shift'); });      // another count of the drawer: the box of the first one is not for it
+  // the server answers with the float: no box for its reason on another screen
+  const float = { status: 409, json: { error: { code: 'float_short_needs_ack', message: 'أكّد النقص', details: { short: 100, target: 200 } } } };
+  await reason(pin); answer = float; await early('float, try', '/cash/close', ok('#delivWhy')); await count(); answer = float; await early('float, first', '/cash/close', ok('#floatWhy'));
+  await go('#/shift'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {}); await p.waitForTimeout(900); await early('preview', '/cash/float-preview', () => p.click('#shClose button.btn.big'));
   // a wrong PIN, and he leaves while it is being checked: the refusal has no box to stand in, so it is said
   await p.route('**/api/approvals/check', async (r) => { await new Promise((ok) => setTimeout(ok, 700)); await r.continue(); });
   await reason('1111'); await p.click('#delivWhy button[value=ok]'); await p.waitForTimeout(300); await p.goBack(); await p.waitForTimeout(1200); out.wrong = { boxes: await p.locator('dialog[open]').count(), said: await said() };
 """ + TAIL
 
-OPEN = HEAD + r"""
+OPEN = HEAD + EARLY + r"""
   await go('#/shift'); await p.click('#shOpen button'); await p.waitForSelector('#openWhy[open]', { timeout: 15000 }); await p.fill('#openWhy [name=why]', 'المندوب لسه في الطريق'); await p.fill('#openWhy [name=pin]', pin);
   await back('open', '#openWhy', '#/home');
+  const fill = async () => { await go('#/shift'); await p.click('#shOpen button'); await p.waitForSelector('#openWhy[open]', { timeout: 15000 }); await p.fill('#openWhy [name=why]', 'المندوب لسه في الطريق'); await p.fill('#openWhy [name=pin]', pin); };
+  const ok = () => p.click('#openWhy button[value=ok]');
+  await fill(); await early('check', '/approvals/check', ok);
+  await fill(); await early('cancel', '/approvals/check', ok, () => p.click('#openWhy button[value=cancel]'));
+  await fill(); await early('try', '/cash/open', ok);
+  await go('#/home'); await go('#/shift'); await early('first', '/cash/open', () => p.click('#shOpen button'));
 """ + TAIL
 
 
@@ -137,7 +169,10 @@ class TestAnApprovalLeavesWithItsScreen(APICase):
         wrong = out.pop("wrong")
         self.assertEqual((wrong["boxes"], wrong["said"][0]), (0, "error"))
         self.assertIn("الرقم السري غير صحيح", wrong["said"][1])
-        self.assertEqual((out, shift()), ({name: {"boxes": 0, "said": None, "sent": []} for name in ("float", "close")}, "open"))
+        left = {name: {"boxes": 0, "said": ["warn", NOTE], "sent": []} for name in ("check", "try", "first")}
+        again = {"back again": left["first"]}
+        self.assertEqual((out, shift()), ({**{name: {"boxes": 0, "said": None, "sent": []} for name in ("float", "close", "cancel")}, **left, **again, "preview": {"boxes": 0, "said": ["warn", SHORT], "sent": []},
+                                           **{name: {"boxes": 0, "said": ["error", "أكّد النقص"], "sent": []} for name in ("float, try", "float, first")}}, "open"))
         CashDrawer(self.db).close(accounts.with_approval(self.db, self.login("asst", PW), self.ctx.user_id, PIN), 0, note="المندوب لسه في الطريق", float_ack=True)
         out = self.run_it(OPEN, {"username": "asst", "password": PW})
-        self.assertEqual((out["open"], shift()), ({"boxes": 0, "said": None, "sent": []}, "closed"))
+        self.assertEqual((out, shift()), ({**{name: {"boxes": 0, "said": None, "sent": []} for name in ("open", "cancel")}, **left}, "closed"))

@@ -1197,6 +1197,9 @@ function approvalLeftScreen() {
   return err;
 }
 
+// the screen a press was made on, as api() below knows it: a redraw is not another screen. A box that takes a PIN or a reason opens on that one alone
+const pressedHere = () => { const hash = routeHash(), epoch = SCREEN_EPOCH; return () => hash === routeHash() && epoch === SCREEN_EPOCH; };
+
 // quiet403: a 403 on this call means "nothing to show" and is never turned into an approval box (the strip:
 // a person without inventory.read must not be asked for the owner's PIN every ten minutes)
 async function api(path, { method = "GET", body, form, settleAfterNavigation = false, quiet403 = false, works = false, _approvals = 0, _key = null, _asked = [] } = {}) {
@@ -13541,7 +13544,7 @@ async function viewShift(opts = {}) {
     if (matchMedia("(pointer: fine)").matches) $("#shOpen").v.select();      // the count is typed at once; a phone's keyboard waits to be asked
     $("#shOpen").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const openBody = { opening_cash: toPiasters(e.target.v.value) || 0 };
+      const openBody = { opening_cash: toPiasters(e.target.v.value) || 0 }, here = pressedHere();
       const opened = (r) => {
         const w = r.opening_warning;
         if (w) {
@@ -13558,6 +13561,7 @@ async function viewShift(opts = {}) {
       try { opened(await api("/api/cash/open", { method: "POST", body: openBody })); }
       catch (err) {
         if (err.code === "deliveries_unchecked_open") {
+          if (!here()) { approvalLeftScreen(); return; }
           await openWithDeliveryOverride(openBody, err.details, err.message, opened);
           return;
         }
@@ -13683,7 +13687,7 @@ async function viewShift(opts = {}) {
   });
   $("#shClose")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const den = {};
+    const den = {}, here = pressedHere();
     document.querySelectorAll("[data-d]").forEach((inp) => { if (+inp.value) den[inp.dataset.d] = +inp.value; });
     if (!Object.keys(den).length && !confirm("لم تكتب أي فئة — أي أن الخزينة فارغة. هل تتابع؟")) return;
     if ((keeps || e.target.ho.checked) && Object.keys(den).length) {     // QA-31: say what stays and what moves before saving
@@ -13705,6 +13709,7 @@ async function viewShift(opts = {}) {
       const pv = await api("/api/cash/float-preview", { method: "POST", body: { denominations: den, shift_id: sh.id,
         ...(own != null ? { float_left: own } : {}) } }).catch(() => null);
       if (pv && pv.short > 0) {
+        if (!here()) { toast("الفكة للشيفت الجاي ناقصة", "warn"); return; }
         const why = await askFloatReason({ short: pv.short, target: pv.target }, f.note.value || "");
         if (!why) return;                                   // no confirmation: no close
         f.note.value = why;
@@ -13739,6 +13744,7 @@ async function viewShift(opts = {}) {
       // written reason and his PIN, and the box takes both; the same close then goes again. Leaving the box at any
       // point writes nothing, so the drawer stays as it is and the shift stays open.
       if (err.code === "deliveries_unsettled") {
+        if (!here()) { approvalLeftScreen(); return; }
         await closeWithDeliveryOverride(body, err.details, err.message, showClosed);
         return;
       }
@@ -13749,6 +13755,7 @@ async function viewShift(opts = {}) {
       // close goes again with both. Nothing was saved on the refused attempt (no status, no money), so the retry is
       // the first close, not a second one.
       if (err.code === "float_short_needs_ack" || err.code === "float_short_needs_reason") {
+        if (!here()) { toast(err.message, true); return; }
         const why = await askFloatReason(err.details, err.code === "float_short_needs_ack" ? body.note : "");
         if (!why) return;
         try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
@@ -13869,7 +13876,9 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
-      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (!dlg.open) toast(text, true); };
+      // the box is gone, by «إلغاء» or with its screen: nothing more is sent from it, and no other box opens (Codex P1 on #1021). Only who left the screen is told
+      const here = pressedHere(), left = () => !dlg.open || !form.isConnected;
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (left()) toast(text, true); };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       let why = form.why.value.trim();
       const who = form.who.value, pin = form.pin.value.trim();
@@ -13877,7 +13886,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
       let stopped = false;
       const floatAgain = async (e) => {
         if (e.code !== "float_short_needs_ack" && e.code !== "float_short_needs_reason") return false;
-        const short = await askFloatReason(e.details, why);
+        const short = left() ? "" : await askFloatReason(e.details, why);
         if (!short) { stopped = true; say(e.message); return true; }
         why = short;
         return true;
@@ -13893,6 +13902,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
         } catch (e1) {
           if (await floatAgain(e1)) { if (stopped) return; continue; }
           if (e1.code !== "deliveries_unsettled" || !e1.details?.challenge) { say(e1.message); return; }
+          if (left()) { if (!here()) approvalLeftScreen(); return; }
           challenge = e1.details.challenge;
         }
         const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
@@ -13903,6 +13913,7 @@ async function closeWithDeliveryOverride(body, details, refusal, showClosed) {
           say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
           form.pin.value = ""; form.pin.focus(); return;
         }
+        if (left()) { if (!here()) approvalLeftScreen(); return; }      // while the number was being checked
         APPROVAL = { id: who, action: "POST /api/cash/close", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
         try {
           const out = await api("/api/cash/close", { method: "POST", body: payload, _key: key });
@@ -13950,7 +13961,9 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = dlg.querySelector("[data-err]");
-      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (!dlg.open) toast(text, true); };
+      // the box is gone, by «إلغاء» or with its screen: nothing more is sent from it, and no other box opens (Codex P1 on #1021). Only who left the screen is told
+      const here = pressedHere(), left = () => !dlg.open || !form.isConnected;
+      const say = (text) => { err.hidden = false; err.textContent = `✕ ${text}`; if (left()) toast(text, true); };
       if (e.submitter?.value === "cancel") { dlg.close(); resolve(false); return; }
       const why = form.why.value.trim(), who = form.who.value, pin = form.pin.value.trim();
       if (why.length < 3) { say("اكتب سبب الفتح (٣ حروف على الأقل)"); form.why.focus(); return; }
@@ -13961,6 +13974,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
         dlg.close(); resolve(true); return;
       } catch (e1) {
         if (e1.code !== "deliveries_unchecked_open" || !e1.details?.challenge) { say(e1.message); return; }
+        if (left()) { if (!here()) approvalLeftScreen(); return; }
         challenge = e1.details.challenge;
       }
       const r = await fetch("/api/approvals/check", { method: "POST", credentials: "same-origin",
@@ -13971,6 +13985,7 @@ async function openWithDeliveryOverride(body, details, refusal, opened) {
         say(!r.ok ? (d?.error?.message || "الرقم السري غير صحيح") : "الشخص الذي اخترته لا يملك هذه الصلاحية");
         form.pin.value = ""; form.pin.focus(); return;
       }
+      if (left()) { if (!here()) approvalLeftScreen(); return; }
       APPROVAL = { id: who, action: "POST /api/cash/open", operation: key, token: d.token, until: Date.now() + Math.max(0, (d.expires_in || 90) - 5) * 1000 };
       try {
         const out = await api("/api/cash/open", { method: "POST", body: payload, _key: key });
