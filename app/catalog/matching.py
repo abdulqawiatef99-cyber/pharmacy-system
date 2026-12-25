@@ -2,7 +2,7 @@
 
 Order of evidence (strongest first):
   1. barcode            -> auto, unless the name on the paper denies the card (`_denied`): another strength, shape, size,
-                           count or «extra», other letters, or a name that is another card's own
+                           count or «extra», other letters, a number of its own, or a name that is another card's own
   2. supplier item code -> auto, same check. What a person has said of this very writing comes before a denied code
   3. learned alias      -> auto (a human confirmed this exact spelling before)
   4. fuzzy name         -> 'suggested' (needs a human click) unless near-certain
@@ -24,13 +24,14 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 from ..db import Database
-from .normalize import FORM_GROUP, ParsedName, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
+from .normalize import FORM_GROUP, ParsedName, _fmt_num, normalize_barcode, normalize_text, parse_name, point_unclear, skeleton
 
 AUTO_FUZZY_MIN = 0.97
 SUGGEST_MIN = 0.55
-NAME_CONFLICT_MAX = 0.45   # identifier hit but names this different -> ask the user
-# a supplier's code is learned together with his name for the item, so a name far from that one and from the card's is another box under an old code
-CODE_CONFLICT_MAX = 0.75
+NAME_CONFLICT_MAX = 0.45   # a learned writing whose card has been given another name since -> ask the user
+# One word written twice: a letter or two otherwise, or in the other script by its consonants. Measured on 195 pairs of one item, a pharmacy's name for it
+# and a supplier's, on the pairs of neighbours in that supplier's list, and on 168 trade names in both scripts (25/12/2026)
+WORD_MIN, OTHER_SCRIPT_MIN, GLUED_MIN = 0.8, 0.6, 0.95
 _DENIALS = frozenset(("strength_mismatch", "form_mismatch", "form_differs", "content_mismatch", "pack_mismatch", "modifier_mismatch"))
 
 
@@ -101,9 +102,15 @@ def _all_grams(it) -> set[str]:
     return set().union(*(g for pair in it.grams for g in pair))
 
 
+@lru_cache(maxsize=4096)
+def _amount(strength: str | None) -> str | None:
+    """«0.5mg» and «500mcg» are one amount. For comparing only: a card keeps its strength as it is written."""
+    return strength and re.sub(r"([\d.]+(?:/[\d.]+)*)mg", lambda m: "/".join(_fmt_num(float(x) * 1000) for x in m[1].split("/")) + "mcg", strength)
+
+
 def _attrs(it) -> tuple:
     """Strength, form group and pack count of an item or of a parsed query."""
-    return it.strength, FORM_GROUP.get(it.form or "", it.form), it.pack_count
+    return _amount(it.strength), FORM_GROUP.get(it.form or "", it.form), it.pack_count
 
 
 def _keys(it: _IndexedItem) -> set[str]:
@@ -438,7 +445,7 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
             score *= 0.94
             reasons.append(f"{code}_missing")
 
-    attr(q.strength, it.strength, "strength", 0.35)
+    attr(_amount(q.strength), _amount(it.strength), "strength", 0.35)
     qf, itf = FORM_GROUP.get(q.form or "", q.form), FORM_GROUP.get(it.form or "", it.form)
     attr(qf, itf, "form", 0.6)
     if _another_shape(q.form, it.form):
@@ -463,7 +470,7 @@ def score_item(q: ParsedName, it: _IndexedItem) -> Candidate:
 
 def _asked(q: ParsedName) -> tuple:
     """What `_factor` needs of a query, worked out once."""
-    return q.strength, FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form, q.price
+    return _amount(q.strength), FORM_GROUP.get(q.form or "", q.form), q.content, q.pack_count, q.modifiers, _numbers(q), q.form, q.price
 
 
 def _factor(asked: tuple, it: _IndexedItem) -> float:
@@ -471,7 +478,7 @@ def _factor(asked: tuple, it: _IndexedItem) -> float:
     content, pack count, modifier and name-number rules, without the name comparison (which is the cost)."""
     qs, qf, qc, qp, qm, qn, shape, price = asked
     f = (0.94 if _another_shape(shape, it.form) else 1.0) * (0.94 if price and it.price and price != it.price else 1.0)
-    for qv, iv, miss in ((qs, it.strength, 0.35), (qf, FORM_GROUP.get(it.form or "", it.form), 0.6),
+    for qv, iv, miss in ((qs, _amount(it.strength), 0.35), (qf, FORM_GROUP.get(it.form or "", it.form), 0.6),
                          (qc, it.content, 0.6), (qp, it.pack_count, 0.6)):
         if qv and iv:
             if qv != iv:
@@ -650,7 +657,8 @@ def fuzzy_candidates(db: Database, org_id: str, raw_name: str, limit: int = 5, *
         scored = [score_item(q, it) for it in short]
         if sure_from is not None and len(ids) > len(short):
             scored += _complete(idx, q, ids.difference(it.item_id for it in short), sure_from)
-        scored.sort(key=lambda c: c.score, reverse=True)
+        shape = lambda c: getattr(idx.items.get(c.item_id), "form", None)      # noqa: E731
+        scored.sort(key=lambda c: (-c.score, shape(c) != q.form))               # a tablet and a capsule of one brand are equally near: the shape he wrote is first
         hit = [c for c in scored if c.score >= SUGGEST_MIN * 0.6][:limit]
         if idx.changes == changes:                 # an item changed while this was worked out: not remembered
             if len(memo) >= MEMO_MAX:              # bounded: a long import of new names must not grow it forever
@@ -704,20 +712,54 @@ def paper_score(db: Database, org_id: str, item_id: str, raw_name: str) -> float
     return score_item(parse_name(raw_name), it).score if it and raw_name else 1.0
 
 
+def _like(t: str, u: str) -> bool:
+    if bool(_ARABIC_LETTER.search(t)) == bool(_ARABIC_LETTER.search(u)):
+        return _ratio(t, u) >= WORD_MIN
+    a, b = skeleton(t), skeleton(u)
+    return a == b or 0.95 * _ratio(a, b) >= OTHER_SCRIPT_MIN          # «E» and «اي» have no consonant at all
+
+
+def _one_name(q: ParsedName, p: ParsedName) -> bool:
+    """Every word of the shorter name stands in the other one, or the letters are the same and only their spaces are not («سولو فريش», «سولوفريش»).
+    The likeness of the whole names says less: strength, shape and size are out of them, and what is left of two short brands is near by chance."""
+    a, b = sorted((name_words(q), name_words(p)), key=len)
+    if not a:
+        return name_similarity(q, p) >= NAME_CONFLICT_MAX                      # a name of numbers alone
+    each = lambda x, y: all(any(_like(t, u) for u in y) for t in x)            # noqa: E731
+    return each(a, b) or len(a) == len(b) and each(b, a) or _ratio("".join(a), "".join(b)) >= GLUED_MIN
+
+
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_BARE_M = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?) م(?= |$)")
+_STRIPS = re.compile(r"(\d+) (?:شرا?يط|strips?)(?= |$)")
+_BY_ITS_SIZE = frozenset(("topical", "liquid", "drops", "spray"))              # a number beside such a shape is its size; beside a tablet it is the count, and «م» a milligram
+
+
+def _a_number_of_its_own(q: ParsedName, it: _IndexedItem) -> bool:
+    """The paper and the card each have a number that the other has not, and no word on the paper says what its number is: «كريم 15 ج» or «شراب 100 م»
+    under the barcode of 60, «ZANPIN 10» under the barcode of 5 mg. Read as a count or as milligrams, it denied nothing."""
+    loose = {t for t in q.core_tokens if _NUMBER.fullmatch(t)}
+    if FORM_GROUP.get(q.form or it.form or "") in _BY_ITS_SIZE:
+        loose.update(_BARE_M.findall(q.norm), [str(q.pack_count)] if q.pack_count else [])
+    loose.difference_update(_STRIPS.findall(q.norm))
+    card = set(_NUMBER.findall(" ".join([it.strength or "", *(p.norm for p in it.parsed)])))
+    return bool(loose - card) and bool(card.difference(_NUMBER.findall(q.norm)))
+
+
 def _denied(db: Database, org_id: str, raw_name: str, item_id: str, supplier_id: str | None) -> bool:
-    """A barcode or a code leads to this card, and the paper's own name says another box. A barcode typed wrong in a supplier's file linked «10 mg» to the
-    card of 5 mg with no question, and again after a person had corrected it: of 20,000 pairs of medicines taken at random 12% were near enough for that,
-    and nearly every pair of one brand (25/12/2026). `supplier_id`: the code was this supplier's own."""
+    """A barcode or a supplier's code leads to this card, and the paper's own name says another box. A barcode typed wrong in a supplier's file linked «10 mg»
+    to the card of 5 mg with no question, and again after a person had corrected it; and a box that is new to the pharmacy went to whatever card its barcode
+    named, 336 of the 445 neighbours in a real list that differ in nothing but their letters (25/12/2026). The writings a person has said of the card count as its names."""
     it = _index(db, org_id).items.get(item_id)
     if not raw_name or it is None:
         return False
     q = parse_name(raw_name)
-    near, card, numbers = max(name_similarity(q, p) for p in it.parsed), score_item(q, it), _numbers(q)
-    if supplier_id and near < CODE_CONFLICT_MAX:
-        near = max([near, *(name_similarity(q, parse_name(a["alias_raw"])) for a in db.all(
-            "SELECT alias_raw FROM item_aliases WHERE org_id=? AND item_id=? AND supplier_key=?", (org_id, item_id, supplier_id)))])
-    return (near < (CODE_CONFLICT_MAX if supplier_id else NAME_CONFLICT_MAX) or not _DENIALS.isdisjoint(card.reasons)
-            or bool(numbers) and any(it.numbers) and numbers not in it.numbers)                                   # B12 and B6
+    numbers = _numbers(q)
+    if (not _DENIALS.isdisjoint(score_item(q, it).reasons) or bool(numbers) and any(it.numbers) and numbers not in it.numbers      # B12 and B6
+            or _a_number_of_its_own(q, it)):
+        return True
+    return not any(_one_name(q, p) for p in it.parsed) and not any(_one_name(q, parse_name(a["alias_raw"])) for a in db.all(
+        "SELECT alias_raw FROM item_aliases WHERE org_id=? AND item_id=? AND supplier_key IN (?, '')", (org_id, item_id, supplier_id or "")))
 
 
 def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None = None,
@@ -746,8 +788,11 @@ def match_line(db: Database, org_id: str, *, raw_name: str, raw_code: str | None
 
     def by_code(item_id: str, method: str, score: float) -> MatchResult:
         paper = paper_score(db, org_id, item_id, raw_name)
-        named = cands[0] if cands and not cands[0].reasons and cands[0].score >= max(AUTO_FUZZY_MIN, paper + 0.02) else None     # another card is the very name
-        if said and said["item_id"] == item_id or not (named or _denied(db, org_id, raw_name, item_id, supplier_id if method == "supplier_code" else None)):
+        cards = _index(db, org_id).items
+        shape, own = parse_name(raw_name or "").form, getattr(cards.get(item_id), "form", None)
+        named = next((c for c in cands if c.item_id != item_id and not c.reasons and c.score >= max(AUTO_FUZZY_MIN, paper)          # another card is the very name
+                      and (c.score >= paper + 0.02 or own != shape == getattr(cards.get(c.item_id), "form", None))), None)          # or its twin, in the shape on the paper
+        if said and said["item_id"] == item_id or not (named or _denied(db, org_id, raw_name, item_id, supplier_id)):
             return result(item_id, method, score, "auto")
         warnings.append(f"{method}_name_conflict")
         if said:                                     # a person has said what this very writing is, and the code says a card that the writing denies
