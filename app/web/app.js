@@ -11652,9 +11652,9 @@ function drawPos(tabs) {
   // «↓» on the last of them, or a press on the line under them: the rest of the names that hold what he typed
   const allAnswers = async (at = -1) => {
     few = Math.min(few < ALL ? ALL : few + ALL, MOST);
-    const kept = pick;
-    await search(false, true).catch((er) => toast(er.message, true));
-    if (!q.isConnected || q.value.trim() !== shownFor) return;
+    const kept = pick, work = search(false, true), mine = liveSeq;
+    await work.catch((er) => toast(er.message, true));
+    if (!q.isConnected || mine !== liveSeq || q.value.trim() !== shownFor) return;      // he typed on meanwhile: the place he stood in is not a place in the new answers (Codex P2 on 1013)
     pick = $(`#posRes [data-add="${at}"]`) ? at : kept; walked = pick >= 0; markPick(true); q.focus();
   };
   const shortMark = (r, i) => (r.shortage_at ? `<span class="badge b-warn">⚠ في النواقص</span>`
@@ -12025,8 +12025,8 @@ for (const on of ["focusin", "pointerdown"]) {
 function revealCartRow(row) {
   if (!row) return;
   const pane = $("#posCart .invoice-lines"), header = row.closest("table").tHead;
-  const top = header.rows[0].cells[0].getBoundingClientRect().bottom;
-  const bottom = pane.getBoundingClientRect().top + pane.clientHeight;
+  const top = header.rows[0].cells[0].getBoundingClientRect().bottom, red = $("#posMissed")?.getBoundingClientRect();
+  const foot = pane.getBoundingClientRect().top + pane.clientHeight, bottom = red?.height && red.top > top ? Math.min(foot, red.top) : foot;      // a red line over the foot of it hides nothing he works on
   const bounds = row.getBoundingClientRect();
   if (bounds.top < top) pane.scrollTop += bounds.top - top;
   else if (bounds.bottom > bottom) pane.scrollTop += bounds.bottom - bottom;
@@ -12193,6 +12193,7 @@ function drawMissed() {
   if (!box) return;
   box.innerHTML = missedNow().map((m, i) => `<p class="badge b-err">✕ <span>لم يُضف إلى الفاتورة:</span> <b>${m.what}</b> — <span>${esc(m.why)}</span> <button type="button" class="btn small secondary" data-seen="${i}">تمام</button></p>`).join("");
   box.querySelectorAll("[data-seen]").forEach((b) => b.addEventListener("click", () => { missedNow().splice(+b.dataset.seen, 1); drawMissed(); $("#posQ")?.focus(); }));
+  box.parentElement.style.setProperty("--missed", `${box.offsetHeight}px`);      // on a phone it stands over the foot of the invoice: the last line is scrolled clear of all of it (app.css)
 }
 function scanMissed(code, rows, why, sid = SALE.id) {
   const list = (MISSED.get(sid) || []).filter((m) => m.code !== code);
@@ -12638,7 +12639,7 @@ function renderCart(findings = null) {
           ${l.problem ? `<span class="badge b-err refusal">✕ ${l.problem === "no_price" ? "بدون سعر" : l.problem === "lot" ? esc(lotProblem(l)) : "الكمية غير متاحة"}</span>` : ""}${l.last_month ? `<span class="badge b-warn refusal" role="note">آخر شهر في صلاحيته: عرّف العميل</span>` : ""}</div>
           <div class="line-more" data-of="${l.line_no} · ${esc(upperEn(l.item.name_en || l.item.name_ar || ""))}">${invoiceCardButton("data-pos-card", l.id, posKey("item_card"))}
           ${PREFS.names === "both" && l.item.name_en && l.item.name_ar ? `<bdi class="strip-only">${esc(l.item.name_ar)}</bdi>` : ""}
-          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> <span>بسعر</span> <bdi>${money(p.price)}</bdi>${l.item.pack_size > 1 ? " <span>للعلبة</span>" : ""}`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
+          ${l.other_prices ? `<span class="badge b-warn strip-only other-price" role="note">⚠ ${l.other_prices.map((p) => `${p.qty == null ? "" : `<bdi>${esc(fmtStock(p.qty, l.item))}</bdi> `}<span>بسعر</span> <bdi>${money(p.price)}</bdi>${l.item.pack_size > 1 ? " <span>للعلبة</span>" : ""}`).join(" · ")} <span>على الرف: راجع السعر المكتوب على العلبة</span></span>` : ""}
           ${l.item.sale_note ? `<span class="badge b-info strip-only">📝 ${esc(l.item.sale_note)}</span>` : ""}
           ${lineBalance(l)}
           <div class="line-notes">${l.item.batches?.length ? `<div class="muted small line-note"><span>التشغيلات:</span> ${l.item.batches.slice(0, 4).map((b) => `<span class="badge ${b.sells ? "b-ok" : ""}"${boxesTitle(b.boxes, l.item)}><bdi>${esc((b.expiry_date || "—").slice(5, 7) ? `${b.expiry_date.slice(5, 7)}/${b.expiry_date.slice(0, 4)}` : "—")}</bdi> × <bdi>${esc(fmtStock(b.qty, l.item))}</bdi>${boxesOff(b.boxes)}</span>`).join("")}${l.item.batches.length > 4 ? ` <bdi>+${l.item.batches.length - 4}</bdi>` : ""}</div>` : ""}</div>
