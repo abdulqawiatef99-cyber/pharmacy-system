@@ -156,9 +156,13 @@ def _clean_item(data: dict) -> dict:
 def find_duplicates(db: Database, ctx: Context, name: str, *, exclude_id: str | None = None,
                     limit: int = 3) -> list[dict]:
     cands = matching.fuzzy_candidates(db, ctx.org_id, name, limit + 1)
+
+    def near(c) -> bool:
+        if c.reasons == ["price_differs"]:                            # one name, with another price written in it
+            return c.score >= DUPLICATE_SCORE * 0.94 - 0.0001
+        return c.score >= DUPLICATE_SCORE and not c.reasons
     return [{"item_id": c.item_id, "label": c.label, "score": c.score, "reasons": c.reasons}
-            for c in cands if c.score >= DUPLICATE_SCORE and not c.reasons
-            and c.item_id != exclude_id][:limit]
+            for c in cands if c.item_id != exclude_id and near(c)][:limit]
 
 
 def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] | None = None,
