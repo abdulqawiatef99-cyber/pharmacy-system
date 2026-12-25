@@ -205,6 +205,20 @@ class TestTheWayBack(Two):
         self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 3, "stayed": 6})                                 # the other lot alone
         self.assertEqual((list(self.lots(self.kept).values()), list(self.lots(self.gone).values())), ([2], [3]))
 
+    def test_a_box_given_back_is_of_its_own_line(self):
+        """Ten of its own on one line of a sale and the six of the merge on another, at another discount: two of the first line come back."""
+        run = self.merge()["merge"]
+        s = Sales(self.db)
+        CashDrawer(self.db).open(self.ctx, 0)
+        sid = s.create(self.ctx)
+        s.add_line(self.ctx, sid, self.kept, units=10)
+        d = s.add_line(self.ctx, sid, self.kept, units=6, discount_bp=500)
+        self.assertEqual([l["qty_base"] for l in d["lines"]], [10, 6])
+        s.complete(self.ctx, sid, paid_cash=d["total"], safety_decisions={i: "ok" for i in range(len(s.safety_check(self.ctx, sid)))})
+        s.return_items(self.ctx, sid, {d["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 3, "stayed": 6})                                 # the other lot alone
+        self.assertEqual((list(self.lots(self.kept).values()), list(self.lots(self.gone).values())), ([2], [3]))
+
     def test_a_purchase_cancelled_since_takes_its_own_boxes(self):
         run = self.merge()["merge"]
         self.sell(self.kept, 13)
@@ -670,6 +684,19 @@ class TestWhatStopsIt(Two):
             self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (self.gone,))
         with self.assertRaises(NotFound):
             mg.look(self.db, replace(self.ctx, permissions=self.ctx.permissions - {"items.hidden"}), self.kept, self.gone)
+
+    def test_a_hidden_card_is_not_named_beside_the_other(self):
+        """He hides one of the two after the merge: who may not see it reads neither its name nor its code on the card of the other."""
+        self.merge()
+        other = replace(self.ctx, permissions=self.ctx.permissions - {"items.hidden"})
+        for hidden, opened, where in ((self.kept, self.gone, "merged_into"), (self.gone, self.kept, "merged_here")):
+            self.assertTrue(mg.of_card(self.db, other, opened)[where])
+            with self.db.transaction():
+                self.db.execute("UPDATE items SET hidden=1 WHERE id=?", (hidden,))
+            self.assertFalse(mg.of_card(self.db, other, opened)[where], where)
+            self.assertTrue(mg.of_card(self.db, self.ctx, opened)[where], where)                                     # he himself reads it
+            with self.db.transaction():
+                self.db.execute("UPDATE items SET hidden=0 WHERE id=?", (hidden,))
 
 
 SCREEN = r"""

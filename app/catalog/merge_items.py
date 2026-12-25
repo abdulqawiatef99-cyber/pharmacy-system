@@ -326,17 +326,17 @@ def _another_pack(kept, gone, moved: dict) -> str | None:
 
 def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str) -> int:
     """How many units of this merge stand on a lot of the card that stayed, told by its movements one after the other: the units of a lot leave it in the
-    order they came; a box that a customer gives back is one of the sale it was sold on; and what is cancelled, or found in a count and lost again, takes back its
+    order they came; a box that a customer gives back is one of the line it was sold on; and what is cancelled, or found in a count and lost again, takes back its
     own like. A pack corrected counts every unit anew."""
-    line, out = [], []                                      # [of this merge, what brought it, units]: what stands, the oldest first; and what was sold, with its sale
-    for m in db.all("SELECT qty_delta n, movement_type kind, ref_type, ref_id FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=?"
+    line, out = [], []                                      # [of this merge, what brought it, units]: what stands, the oldest first; and what was sold, with its sale and its line
+    for m in db.all("SELECT qty_delta n, movement_type kind, ref_type, ref_id, ref_line_id at FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=?"
                     " ORDER BY rowid", (org_id, branch, kept, lot)):
         n, kind, stood = m["n"], m["kind"].replace("_reversal", "").replace("_out", "_in"), sum(x[2] for x in line)
         if m["ref_type"] == "pack_fix":
             for x in (*line, *out) if stood else ():
                 x[2] *= Fraction(stood + n, stood)
         elif n > 0 and kind == "sale_return" and m["ref_type"] != "estock_sale_return":
-            for x in sorted(reversed(out), key=lambda x: x[3] != m["ref_id"]):         # its own sale before the last one
+            for x in sorted(reversed(out), key=lambda x: (x[3] != m["ref_id"], x[4] != m["at"])):      # one item may stand on two lines of a sale. Its own line, then its sale, then the last
                 k = min(n, x[2])
                 if k:
                     line.insert(0, [x[0], x[1], k])
@@ -347,7 +347,7 @@ def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str)
             for x in (*[x for x in reversed(line) if x[1] == kind and not x[0]], *line):
                 k = min(-n, x[2])
                 if k and m["kind"] == "sale":
-                    out.append([x[0], x[1], k, m["ref_id"]])
+                    out.append([x[0], x[1], k, m["ref_id"], m["at"]])
                 x[2], n = x[2] - k, n + k
             line = [x for x in line if x[2]]
     return int(sum(x[2] for x in line if x[0]))
@@ -417,13 +417,13 @@ def bring(db: Database, ctx: Context, run) -> dict:
 
 def of_card(db: Database, ctx: Context, item_id: str) -> dict:
     """What a card shows: the card it went into, or the cards that came into it (and units an old sale's return left there), and
-    whether another may."""
+    whether another may. A card that is hidden is not named to who may not see it."""
     if not _table(db):
         return {}
-    name = "coalesce(i.name_ar, i.name_en) name, i.code"
-    into = db.one(f"SELECT m.id, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.kept_id AND i.org_id=m.org_id WHERE m.org_id=? AND m.gone_id=? AND m.undone_at IS NULL", (ctx.org_id, item_id))
+    name, seen = "coalesce(i.name_ar, i.name_en) name, i.code", "" if ctx.can("items.hidden") else " AND i.hidden=0"
+    into = db.one(f"SELECT m.id, i.id item_id, {name} FROM item_merges m JOIN items i ON i.id=m.kept_id AND i.org_id=m.org_id WHERE m.org_id=? AND m.gone_id=? AND m.undone_at IS NULL{seen}", (ctx.org_id, item_id))
     may = all(ctx.can(r) for r in RIGHTS)
     here = db.all(f"SELECT m.id, m.created_at at, i.id item_id, {name}, (SELECT coalesce(sum(qty),0) FROM stock_balances b WHERE b.org_id=m.org_id AND b.item_id=m.gone_id) returned"
                   " FROM item_merges m JOIN items i ON i.id=m.gone_id AND i.org_id=m.org_id"
-                  " WHERE m.org_id=? AND m.kept_id=? AND m.undone_at IS NULL ORDER BY m.rowid DESC", (ctx.org_id, item_id)) if may else []
+                  f" WHERE m.org_id=? AND m.kept_id=? AND m.undone_at IS NULL{seen} ORDER BY m.rowid DESC", (ctx.org_id, item_id)) if may else []
     return {"merged_into": dict(into) if into else None, "merged_here": [dict(r) for r in here], "may_merge": may and on(db, ctx.org_id)}
