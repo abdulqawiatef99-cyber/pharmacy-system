@@ -11549,9 +11549,9 @@ function drawPos(tabs) {
   // «↓» on the last of them, or a press on the line under them: the rest of the names that hold what he typed
   const allAnswers = async (at = -1) => {
     few = Math.min(few < ALL ? ALL : few + ALL, MOST);
-    const kept = pick;
-    await search(false, true).catch((er) => toast(er.message, true));
-    if (!q.isConnected || q.value.trim() !== shownFor) return;
+    const kept = pick, work = search(false, true), mine = liveSeq;
+    await work.catch((er) => toast(er.message, true));
+    if (!q.isConnected || mine !== liveSeq || q.value.trim() !== shownFor) return;      // he typed on meanwhile: the place he stood in is not a place in the new answers (Codex P2 on 1013)
     pick = $(`#posRes [data-add="${at}"]`) ? at : kept; walked = pick >= 0; markPick(true); q.focus();
   };
   const shortMark = (r, i) => (r.shortage_at ? `<span class="badge b-warn">⚠ في النواقص</span>`
@@ -11922,8 +11922,8 @@ for (const on of ["focusin", "pointerdown"]) {
 function revealCartRow(row) {
   if (!row) return;
   const pane = $("#posCart .invoice-lines"), header = row.closest("table").tHead;
-  const top = header.rows[0].cells[0].getBoundingClientRect().bottom;
-  const bottom = pane.getBoundingClientRect().top + pane.clientHeight;
+  const top = header.rows[0].cells[0].getBoundingClientRect().bottom, red = $("#posMissed")?.getBoundingClientRect();
+  const foot = pane.getBoundingClientRect().top + pane.clientHeight, bottom = red?.height && red.top > top ? Math.min(foot, red.top) : foot;      // a red line over the foot of it hides nothing he works on
   const bounds = row.getBoundingClientRect();
   if (bounds.top < top) pane.scrollTop += bounds.top - top;
   else if (bounds.bottom > bottom) pane.scrollTop += bounds.bottom - bottom;
@@ -12090,6 +12090,7 @@ function drawMissed() {
   if (!box) return;
   box.innerHTML = missedNow().map((m, i) => `<p class="badge b-err">✕ <span>لم يُضف إلى الفاتورة:</span> <b>${m.what}</b> — <span>${esc(m.why)}</span> <button type="button" class="btn small secondary" data-seen="${i}">تمام</button></p>`).join("");
   box.querySelectorAll("[data-seen]").forEach((b) => b.addEventListener("click", () => { missedNow().splice(+b.dataset.seen, 1); drawMissed(); $("#posQ")?.focus(); }));
+  box.parentElement.style.setProperty("--missed", `${box.offsetHeight}px`);      // on a phone it stands over the foot of the invoice: the last line is scrolled clear of all of it (app.css)
 }
 function scanMissed(code, rows, why, sid = SALE.id) {
   const list = (MISSED.get(sid) || []).filter((m) => m.code !== code);
