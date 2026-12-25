@@ -972,7 +972,7 @@ async function askApproval(details, message, method, path, operation) {
   let list = [], ownerOnly = false;
   const here = pressedHere();
   try {
-    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`, { settleAfterNavigation: true });
+    const r = await api(`/api/approvers?permission=${encodeURIComponent(details?.permission || "")}&discount_bp=${details?.requested_bp || 0}`);
     list = r.approvers; ownerOnly = r.owner_only;
   } catch { /* offline */ }
   if (!here()) return false;                       // he has left meanwhile: no box on another screen, and what waits for this answer hears it (whileHere)

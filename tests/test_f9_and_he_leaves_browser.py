@@ -69,7 +69,7 @@ ALIVE = HEAD + r"""
   await way('sold', async () => { const h = hold('drafts'); await f9(); await h.came; return h; });
   await way('quantity', async () => { await p.fill('#posCart [data-qty]', '2'); const h = hold('open'); await f9(); await h.came; return h; });
   await way('refused', async () => { refuse = { code: 'stale_version', message: 'الفاتورة اتغيرت' }; const h = hold('open'); await f9(); await h.came; return h; });
-  await way('approval', async () => { refuse = { code: 'approval_required', message: 'يحتاج إلى موافقة', details: { permission: 'sales.discount', label: 'خصم', challenge: 'c' } }; const h = hold('approvers'); await f9(); await h.came; return h; });
+  await way('approval', async () => { refuse = { code: 'approval_required', message: 'يحتاج إلى موافقة', details: { permission: 'sales.totals', label: 'إجمالي', challenge: 'c' } }; const h = hold('approvers'); await f9(); await h.came; return h; });
 """ + TAIL
 
 
@@ -82,7 +82,7 @@ class TestF9AndHeLeaves(APICase):
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=60, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
-        people.set_pin(self.db, self.ctx, self.ctx.user_id, "9753")                    # somebody who may approve
+        people.add_user(self.db, self.ctx, username="boss", full_name="Boss", password="Boss-Pass-2026", role_code="manager", pin="9753")      # somebody who may approve
         CashDrawer(self.db).open(self.ctx, 0)
 
     def test_the_sale_screen_works_when_he_is_back(self):
