@@ -216,15 +216,15 @@ class TestTheFridge(Sitting):
         self.assertEqual(self.rows(), {drug: ["ثلاجة", "حقن"]})                                  # most of them, says the reference: he answers
 
     def test_what_he_filed_answers_for_the_same_medicine(self):
-        warm = [self.item("Zanfen 75 mg 3 amp"), self.item("Zother 75 mg 5 amp", active_ingredient="zanfenac")]
+        size, maker = self.item("Zanfen 75 mg 3 amp"), self.item("Zother 75 mg 5 amp", active_ingredient="zanfenac")
         self.item("Zanfen 25 mg 6 amp", section="حقن", active_ingredient="zanfenac")
         cold, unknown = self.item("Zancold 20 mg 2 amp"), self.item("Zanfenmax 5 amp")
         self.item("Zancold 80 mg 2 amp", section="ثلاجة")
-        self.assertEqual({k: set(v) for k, v in self.sure().items()}, {"حقن": set(warm)})
-        self.assertEqual(self.rows(), {cold: ["ثلاجة", "حقن"], unknown: ["حقن", "ثلاجة"]})
+        self.assertEqual(self.sure(), {"حقن": [size]})                                           # another maker's of the same ingredient may be kept cold: asked
+        self.assertEqual(self.rows(), {cold: ["ثلاجة", "حقن"], unknown: ["حقن", "ثلاجة"], maker: ["حقن", "ثلاجة"]})
         self.item("زان 75 مجم 5 امبول ثلاجة", active_ingredient="zanfenac")                       # one of the same says the fridge on its box
         self.assertEqual({k for k in self.sure()}, {"حقن", "ثلاجة"})
-        self.assertEqual(self.rows()[warm[1]], ["ثلاجة", "حقن"])
+        self.assertEqual(self.rows()[maker], ["ثلاجة", "حقن"])
 
     def test_his_answer_settles_the_fridge_and_not_how_it_is_taken(self):
         """What stands among the injections says of its likes that they are not kept cold. That an ampoule is drunk, or that the name says no form
