@@ -157,12 +157,22 @@ def parse_percent(v) -> Decimal | None:
     return d
 
 
-def normalize_percent_column(values: list[Decimal | None]) -> tuple[list[Decimal | None], bool]:
+class PercentCell(float):
+    """A number that its Excel cell shows as a per cent: 0.25 that the person reads as 25%."""
+
+
+# in a line's field_sources beside its fields' marks: the small discount as its file writes it («0.25»), when nothing in the
+# file says whether it is 25% or a quarter of one per cent. It is read as 25%, and the invoice waits for a person's word
+DISCOUNT_UNSAID = "discount_unsaid"
+
+
+def normalize_percent_column(values: list[Decimal | None], *, sure: bool = False) -> tuple[list[Decimal | None], bool]:
     """If every non-empty value in a discount column is <= 1, the sheet stores
     fractions (0.12) -> convert to percent. Returns (values, converted).
-    A column of nothing but ones is 1%, as written: read as fractions the whole invoice was free (#284)."""
+    A column of nothing but ones is 1%, as written: read as fractions the whole invoice was free (#284). Unless the sheet's
+    own sums say that it is (`sure`: 1 beside a total of nothing)."""
     present = [v for v in values if v is not None]
-    if all(v <= 1 for v in present) and any(0 < v < 1 for v in present):
+    if all(v <= 1 for v in present) and (sure or any(0 < v < 1 for v in present)):
         return [v * 100 if v is not None else None for v in values], True
     return values, False
 

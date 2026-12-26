@@ -107,6 +107,27 @@ class TestReconcile(Case):
             rc.record(self.db, self.m, "supplier", self.sup, 99000, program_balance=98500, adj_type="early_discount",
                       note="غلط")
 
+    def test_a_discount_is_never_more_than_what_is_owed(self):
+        """1,000.00 owed and the supplier's paper typed as -9,000.00: the difference was written as a discount of 10,000.00, all of it profit
+        (the whole of app/finance read by Codex, 26/12/2026). A payment's own discount refused it already; a customer's claim did not either."""
+        rows = lambda: [tuple(r) for t in ("supplier_ledger", "customer_ledger", "party_reconciliations", "audit_log")      # noqa: E731
+                        for r in self.db.all(f"SELECT '{t}', id FROM {t} ORDER BY rowid")]
+        before = rows()
+        for party, who, owed, kind in (("supplier", self.sup, 100000, "early_discount"), ("customer", self.cust, 50000, "claim_discount")):
+            for statement in (-900000, -1):
+                with self.subTest(party=party, statement=statement), self.assertRaises(Conflict) as e:
+                    rc.record(self.db, self.m, party, who, statement, program_balance=owed, adj_type=kind, note="خصم متفق عليه")
+                self.assertEqual((e.exception.code, e.exception.details), ("discount_above_balance", {"discount": owed - statement, "balance": owed}))
+                self.assertIn(f"({owed / 100:,.2f} ج)", e.exception.message)
+        self.assertEqual(rows(), before)                                            # no row of any kind: neither the account, nor the check, nor the log
+        for party, who, owed, kind in (("supplier", self.sup, 100000, "early_discount"), ("customer", self.cust, 50000, "claim_discount")):
+            self.assertEqual(rc.record(self.db, self.m, party, who, 0, program_balance=owed, adj_type=kind, note="خصم متفق عليه")["balance"], 0)      # all of it
+            with self.assertRaises(Conflict) as e:                                  # and nothing owed takes no discount
+                rc.record(self.db, self.m, party, who, -500, program_balance=0, adj_type=kind, note="خصم متفق عليه")
+            self.assertEqual(e.exception.code, "discount_above_balance")
+            self.assertEqual(rc.record(self.db, self.m, party, who, -500, program_balance=0, adj_type="correction", note="له عندنا")["balance"], -500)      # an account may stand below zero
+        self.assertEqual((rc.discounts_received(self.db, self.ctx.org_id, today(), today()), rc.claim_discounts(self.db, self.ctx.org_id, today(), today())), (100000, 50000))
+
     def test_claim_discount_for_customers_lowers_revenue(self):
         with self.assertRaises(ValidationFailed):
             rc.record(self.db, self.m, "supplier", self.sup, 90000, program_balance=100000, adj_type="claim_discount",
@@ -118,6 +139,14 @@ class TestReconcile(Case):
         with self.assertRaises(ValidationFailed):
             rc.record(self.db, self.m, "customer", self.cust, 46000, program_balance=47000, adj_type="early_discount",
                       note="غلط")
+
+    def test_the_refusal_names_the_sum_to_the_piaster(self):
+        """written from whole piasters: through a float this one was read .88 (Codex on 1056)"""
+        with self.assertRaises(Conflict) as e:
+            rc.record(self.db, self.m, "supplier", self.sup, 100000 - 9007199254740987, program_balance=100000, adj_type="early_discount", note="خصم تجربة")
+        self.assertEqual((e.exception.code, e.exception.details), ("discount_above_balance", {"discount": 9007199254740987, "balance": 100000}))
+        self.assertIn("(90,071,992,547,409.87 ج)", e.exception.message)
+        self.assertIn("(1,000.00 ج)", e.exception.message)
 
     def test_owner_or_manager_only(self):
         for fn in (lambda c: rc.check(self.db, c, "supplier", self.sup, 1),

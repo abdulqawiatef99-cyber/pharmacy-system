@@ -4,6 +4,7 @@ import unittest
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from app import config
 from app.catalog import matching, service as cat
@@ -344,6 +345,60 @@ class TestPurchaseFlow(PurchasingCase):
         raw = json.loads(self.db.one("SELECT raw_extraction FROM purchase_invoices WHERE id=?",
                                      (inv_id,))[0])
         self.assertEqual(raw["lines"][0]["batch_no"], "P1")
+
+
+class TestAFigureThatCouldNotBeRead(DBTestCase):
+    """A figure that stands on the supplier's paper and could not be read was covered by one worked out from the others, with full confidence, and the invoice was
+    approved with no word of it (the whole of app/purchasing read by Codex, 26/12/2026). It is still worked out and shown; a person says that it is the paper's."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = Purchasing(self.db)
+        self.sup = cat.create_supplier(self.db, self.ctx, name="مورد ملف")
+        cat.create_item(self.db, self.ctx, {"name_en": "Zanlate 10mg Tab", "public_price": 2000})
+
+    def read(self, disc, net, total, qty=10):
+        data = f"Item,Qty,Public Price,Discount,Net Price,Total,Batch,Expiry\nZanlate 10mg Tab,{qty},20.00,{disc},{net},{total},B1,{FUT}\n"
+        self.no = getattr(self, "no", 0) + 1
+        i = self.p.import_file(self.ctx, data.encode(), f"f{self.no}.csv", supplier_id=self.sup)
+        return self.p.get(self.ctx, i)
+
+    def asked(self, d):
+        return [(i["level"], i["code"], i["field"]) for i in d["issues"] if i["code"] in ("low_confidence", "unreadable", "discount_not_read")]
+
+    def edit(self, d, **changes):
+        return self.p.update_line(self.ctx, d["invoice"]["id"], d["lines"][0]["id"], changes, d["invoice"]["version"])
+
+    def test_a_net_price_and_a_total_are_asked_about(self):
+        for label, d, field, value in (("net", self.read("25", "1O.50", ""), "unit_net_price", 1500), ("total", self.read("25", "15.00", "l50"), "line_total", 15000)):
+            with self.subTest(label):
+                self.assertEqual((d["lines"][0][field], d["lines"][0]["field_sources"][field]), (value, "inferred"))      # offered
+                self.assertEqual((self.asked(d), d["can_approve"]), ([("error", "low_confidence", field)], False))
+                with self.assertRaises(Conflict) as e:
+                    self.p.approve(self.ctx, d["invoice"]["id"], d["invoice"]["version"])
+                self.assertEqual(e.exception.code, "has_blocking_issues")
+                d = self.edit(d, confirm_fields=[field])                             # «القيمة صحيحة»: one press
+                self.assertEqual((self.asked(d), d["can_approve"]), ([], True))
+                d = self.p.approve(self.ctx, d["invoice"]["id"], d["invoice"]["version"])
+                self.assertEqual(d["invoice"]["computed_total"], 15000)
+
+    def test_the_doubt_stays_while_other_figures_change_and_goes_when_it_is_typed(self):
+        d = self.edit(self.read("25", "1O.50", ""), qty=4)
+        self.assertEqual((d["lines"][0]["line_total"], self.asked(d)), (6000, [("error", "low_confidence", "unit_net_price")]))
+        d = self.edit(d, discount_bp=3000)                                          # worked out again, and still not read
+        self.assertEqual((d["lines"][0]["unit_net_price"], self.asked(d)), (1400, [("error", "low_confidence", "unit_net_price")]))
+        d = self.edit(d, unit_net_price=1050)
+        self.assertEqual((self.asked(d), d["can_approve"], d["invoice"]["computed_total"]), ([], True, 4200))
+
+    def test_a_discount_is_said_and_stops_nothing(self):
+        """The net price was read, so the cost and what is owed are the paper's: 150% on a box of 20.00 that costs 10.00 is said, and no money stands on it."""
+        for disc in ("150", "15+2"):
+            d = self.read(disc, "10.00", "100.00")
+            self.assertEqual((d["lines"][0]["discount_bp"], self.asked(d), d["can_approve"]), (5000, [("warning", "discount_not_read", "discount_bp")], True), disc)
+            self.assertEqual(self.asked(self.edit(d, confirm_fields=["discount_bp"])), [], disc)
+        self.assertEqual(self.asked(self.read("50", "10.00", "100.00")), [])
+        self.assertEqual(self.asked(self.read("", "10.00", "")), [])                 # nothing on the paper is nothing to ask about
+        self.assertIn('"' + validation.MESSAGES["discount_not_read"] + '":', (Path(validation.__file__).parents[1] / "web" / "i18n-en.js").read_text(encoding="utf-8"))
 
 
 class TestAIFlow(PurchasingCase):

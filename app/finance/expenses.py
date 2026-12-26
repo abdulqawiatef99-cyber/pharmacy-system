@@ -89,7 +89,10 @@ def record(db: Database, ctx: Context, *, category_id: str, amount: int, paid_fr
         if move_money else money.OUTSIDE
     col = "drawer" if src == money.DRAWER else "outside"
     account_id = None if src in (money.DRAWER, money.OUTSIDE) else src
-    day = read_day(spent_on) or local_today().isoformat()      # typed day-first, stored ISO (app/core/days.py)
+    today = local_today().isoformat()
+    day = read_day(spent_on) or today      # typed day-first, stored ISO (app/core/days.py)
+    if day > today:       # as a supplier's invoice (U2-0): the money left today, and no report of today or of this month showed it
+        raise ValidationFailed(msg("expenses.day_future"), code="day_future")
     cat = db.one("SELECT name FROM expense_categories WHERE id=? AND org_id=?", (category_id, ctx.org_id))
     if not cat:
         raise NotFound("البند غير موجود")
