@@ -2,6 +2,7 @@
 there on the same screen, two months of it; the same advance within seconds; an expense of tomorrow; an invoice whose discount takes all. Invented
 people and figures only."""
 from datetime import timedelta
+from unittest import mock
 
 from app.catalog import service as cat
 from app.core import people
@@ -41,11 +42,16 @@ const { chromium } = require('playwright');
   await open(month); out.suggested.push(await suggested()); await field('ded').fill('300'); await drawn(() => press('approve')); out.second = await paid();
 
   await open(next);
-  const give = async () => { await card.locator('summary').click(); await field('adv').fill('50'); await field('advfrom').selectOption('drawer'); await quiet(); await press('advance'); };
-  await drawn(give);
+  const give = async (egp = '50') => { await card.locator('summary').click(); await field('adv').fill(egp); await field('advfrom').selectOption('drawer'); await quiet(); await press('advance'); };
+  await drawn(() => give());
   await p.evaluate(() => { const now = Date.now; Date.now = () => now() + 5000; });          // past the four seconds in which the screen itself sends one press once
-  await give(); out.twice = await toast();
-  out.kept = await field('adv').inputValue();
+  await drawn(async () => { await give(); out.twice = await toast(); });
+  // and one that another device wrote a moment ago: the card is drawn again, so that the sum he is sent to look at holds it
+  await p.evaluate(async ([user_id, month]) => fetch('/api/staff', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm', 'Idempotency-Key': 'other-device' },
+    body: JSON.stringify({ action: 'advance', user_id, month, amount: 7000, paid_from: 'drawer' }) }), [await card.getAttribute('data-u'), next]);
+  const sum = async () => (await card.locator('.totals > div', { hasText: 'سلف الشهر' }).locator('b').innerText());
+  out.sums = [await sum()];
+  await drawn(() => give('70')); out.sums.push(await sum());
 
   await p.goto(base + '/#/expenses'); await p.locator('#exNew').waitFor();
   await p.fill('#exNew [name=a]', '20'); await p.fill('#exNew [name=d]', tomorrow); await p.locator('#exNew [name=n]').fill('تجربة'); await quiet();
@@ -82,7 +88,8 @@ class TestWhatCannotBeOnTheScreens(APICase):
         p.update_header(self.ctx, self.invoice, {"invoice_no": "77", "invoice_date": now.isoformat(), "extra_discount": 30000}, v)
 
     def test_each_is_said_and_the_way_that_the_words_name_is_there(self):
-        out = run_node(self, SCRIPT, "owner", OWNER_PW, self.last, self.month, self.next, self.tomorrow, self.invoice)
+        with mock.patch.object(pay, "AUTO_KEY_SECONDS", 600):                      # «within seconds», however slow the machine that runs this
+            out = run_node(self, SCRIPT, "owner", OWNER_PW, self.last, self.month, self.next, self.tomorrow, self.invoice)
         self.assertNotIn("error", out)
         self.assertEqual(out["suggested"], ["t-err", "t-ok"])                      # -300.00 is not suggested in green
         self.assertIn("أقل من صفر بمبلغ 300.00 ج", out["refused"])
@@ -91,9 +98,10 @@ class TestWhatCannotBeOnTheScreens(APICase):
         self.assertEqual((out["approved"], out["first"], out["second"]), ("✓ معتمد — لم يُصرف بعد: 0.00 ج", "✓ صُرف: 0.00 ج", "✓ صُرف: 700.00 ج"))
         self.assertEqual(sorted(e["amount"] for e in fin.listing(self.db, self.ctx)), [70000, 130000])       # two salaries of 1,000.00, and nothing of tomorrow's
         self.assertIn("سُجّلت لهذا الموظف سلفة بالمبلغ نفسه (50.00 ج) قبل ثوانٍ", out["twice"])
-        self.assertEqual((out["kept"], self.db.one("SELECT count(*) n FROM staff_advances WHERE month=?", (self.next,))["n"]), ("50", 1))
+        self.assertEqual(out["sums"], ["50.00", "120.00"])
+        self.assertEqual([r["amount"] for r in self.db.all("SELECT amount FROM staff_advances WHERE month=? ORDER BY amount", (self.next,))], [5000, 7000])
         self.assertIn("تاريخ المصروف بعد اليوم", out["tomorrow"])
         self.assertEqual(out["typed"], "20")                                       # what he typed waits for the right day
-        self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 500000 - 130000 - 70000 - 5000)
+        self.assertEqual(CashDrawer(self.db).summary(self.ctx)["expected_cash"], 500000 - 130000 - 70000 - 5000 - 7000)
         self.assertEqual((len(out["invoice"]), out["approve"]), (1, True))
         self.assertIn("الخصم الإضافي أخذ ثمن الأصناف كله", out["invoice"][0])

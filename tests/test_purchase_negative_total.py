@@ -3,6 +3,7 @@ total, a negative supplier balance and a negative average cost (R4 review). Nor 
 boxes entered stock at 0.000000 and pulled the average cost of the shelf from 50.00 to 25.00, with nothing asked when the
 item had never been bought through the program (review of 26/12/2026). Synthetic data only."""
 from decimal import Decimal
+from pathlib import Path
 from unittest import mock
 
 from app.catalog import service as cat
@@ -13,6 +14,8 @@ from app.purchasing import validation
 from app.purchasing.service import Purchasing
 from app.sales.service import local_today
 from tests.helpers import DBTestCase
+
+WEB = Path(__file__).resolve().parents[1] / "app" / "web"
 
 
 class _Draft(DBTestCase):
@@ -102,6 +105,7 @@ class TestADiscountThatLeavesNothing(_Draft):
             self.p.approve(self.ctx, self.inv, self.version)
         self.assertEqual((e.exception.code, e.exception.message), ("has_blocking_issues", validation.MESSAGES["discount_takes_all"]))
         self.assert_nothing_posted()
+        self.assertIn('"' + validation.MESSAGES["discount_takes_all"] + '":', (WEB / "i18n-en.js").read_text(encoding="utf-8"))
         with self.assertRaises(ValidationFailed):         # no reason lets it through, as no reason lets a line at no price through
             self.p.acknowledge(self.ctx, self.inv, "discount_takes_all", "بضاعة مجانية", None, self.version)
 
