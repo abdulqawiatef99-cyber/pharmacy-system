@@ -140,6 +140,14 @@ class TestReconcile(Case):
             rc.record(self.db, self.m, "customer", self.cust, 46000, program_balance=47000, adj_type="early_discount",
                       note="غلط")
 
+    def test_the_refusal_names_the_sum_to_the_piaster(self):
+        """written from whole piasters: through a float this one was read .88 (Codex on 1056)"""
+        with self.assertRaises(Conflict) as e:
+            rc.record(self.db, self.m, "supplier", self.sup, 100000 - 9007199254740987, program_balance=100000, adj_type="early_discount", note="خصم تجربة")
+        self.assertEqual((e.exception.code, e.exception.details), ("discount_above_balance", {"discount": 9007199254740987, "balance": 100000}))
+        self.assertIn("(90,071,992,547,409.87 ج)", e.exception.message)
+        self.assertIn("(1,000.00 ج)", e.exception.message)
+
     def test_owner_or_manager_only(self):
         for fn in (lambda c: rc.check(self.db, c, "supplier", self.sup, 1),
                    lambda c: rc.parties(self.db, c),
