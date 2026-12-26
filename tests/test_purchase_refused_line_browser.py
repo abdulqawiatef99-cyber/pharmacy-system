@@ -30,7 +30,11 @@ const { chromium } = require('playwright');
   await box('qaQty', '4'); await scan(second); out.other = await now(); await box('qaExp', '1228'); await scan(second); out.ready = await now();
   await p.focus('#qaExp'); await add(); out.fixed = await now();
   await scan(second); await box('qaExp', '1229'); await box('qaDisc', '120'); await add(); out.again = await now();
-  await p.click('#qaQ'); await scan(first); out.left = await now();                    // he leaves that line by his own press
+  await p.click('#qaQ'); await scan(first);                                            // he leaves that line by his own press
+  // the wrong box is not the one he stands in: the bonus, and then the price
+  await box('qaBonus', '10000000'); await box('qaDisc', '15'); await box('qaExp', '1129'); await add(); out.bonus = await now();
+  await box('qaBonus', '0'); await box('qaPrice', '99999999'); await p.focus('#qaExp'); await add(); out.price = await now();
+  await p.click('#qaQ'); await scan(first); out.left = await now();
   // changed on another device meanwhile: the line still waits in its boxes, and goes in with the next press
   await box('qaQty', '5'); await box('qaExp', '1129'); await box('qaDisc', '15');
   await p.evaluate(async (id) => { const v = (await (await fetch('/api/purchases/' + id)).json()).invoice.version;
@@ -64,6 +68,8 @@ class TestARefusedLineStays(APICase):
         a = out["again"]
         self.assertIn("ZANVIT", a["boxes"][0].upper())
         self.assertEqual((a["cursor"], a["red"], a["lines"]), ("qaDisc", ["qaDisc"], 1), a)
+        for step, wrong in (("bonus", "qaBonus"), ("price", "qaPrice")):
+            self.assertEqual((out[step]["cursor"], out[step]["red"], out[step]["lines"]), (wrong, [wrong], 1), out[step])
         self.assertIn("ZANOMEP", out["left"]["boxes"][0].upper())
         self.assertEqual((out["left"]["red"], out["left"]["said"], out["left"]["cursor"]), ([], "", "qaQty"))
         self.assertEqual((out["stale"]["boxes"][1:], out["stale"]["lines"]), (["5", "1129", "15"], 1), out["stale"])
@@ -77,11 +83,21 @@ class TestARefusalNamesItsBox(DBTestCase):
         invoice = service.create_manual(self.ctx)
         good = {"item_id": item, "qty": 2, "public_price": 5000, "discount_bp": 2000, "expiry_date": "12-2030"}
         for field, value in (("expiry_date", "13-28"), ("expiry_date", "06-2020"), ("expiry_date", "06-2068"), ("discount_bp", 12000), ("qty", 2.5), ("qty", 10 ** 9), ("bonus_qty", -1),
-                             ("public_price", 0), ("public_price", -5), ("tax_amount", 1.5)):
+                             ("bonus_qty", 10 ** 7), ("public_price", 0), ("public_price", -5), ("public_price", 10 ** 10), ("tax_amount", 1.5)):
             with self.subTest(field=field, value=value), self.assertRaises(ValidationFailed) as e:
                 service.add_line(self.ctx, invoice, {**good, field: value}, None, picked=True)
             self.assertEqual(e.exception.details.get("field"), field, e.exception.message)
         self.assertEqual(service.get(self.ctx, invoice)["lines"], [])                                    # refused whole, never half
+
+    def test_a_line_already_there_names_the_box_he_changed(self):
+        item, service = catalog.create_item(self.db, self.ctx, {"name_en": "Zanomep 20 mg 14 cap", "public_price": 5000}), Purchasing(self.db)
+        invoice = service.create_manual(self.ctx)
+        service.add_line(self.ctx, invoice, {"item_id": item, "qty": 99_990, "public_price": 5000, "discount_bp": 2000, "expiry_date": "12-2030"}, None, picked=True)
+        line = service.get(self.ctx, invoice)["lines"][0]["id"]
+        for changes, field in (({"bonus_qty": 50}, "bonus_qty"), ({"qty": 100_050}, "qty"), ({"qty": 100_050, "bonus_qty": 5}, "qty")):
+            with self.subTest(changes=changes), self.assertRaises(ValidationFailed) as e:
+                service.update_line(self.ctx, invoice, line, changes, service.get(self.ctx, invoice)["invoice"]["version"])
+            self.assertEqual((e.exception.code, e.exception.details.get("field")), ("qty_over_ceiling", field))
 
 
 if __name__ == "__main__":

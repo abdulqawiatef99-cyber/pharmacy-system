@@ -1103,10 +1103,12 @@ class Purchasing:
             amount = validation.effective_amount(merged, draft=True)
             if amount is not None and abs(amount) > MAX_SAFE:
                 raise ValidationFailed(msg("purchase.line_total_over_ceiling"))
+            # which of the two boxes is too large: the one he changed, or the larger of a new line's
+            many = "bonus_qty" if (merged["bonus_qty"] or 0) > (merged["qty"] or 0) or "bonus_qty" in changes and "qty" not in changes else "qty"
             if merged["item_id"] and merged["qty"]:
                 item = catalog.item_row(self.db, ctx, merged["item_id"])
                 if (merged["qty"] + merged["bonus_qty"]) * item["pack_size"] > MAX_SAFE:
-                    raise ValidationFailed(msg("purchase.qty_with_bonus_over_ceiling"), details={"field": "qty"})
+                    raise ValidationFailed(msg("purchase.qty_with_bonus_over_ceiling"), details={"field": many})
             if {"qty", "bonus_qty", "item_id"} & set(changes) and (merged["qty"] or 0) + (merged["bonus_qty"] or 0) > 0:
                 # the ceiling is the item's total on this invoice, not one line's: 3 x 90,000 is 270,000 boxes,
                 # and 2 boxes with a 500,000 bonus is 500,002. A line with no matched item is its own line only:
@@ -1117,7 +1119,7 @@ class Purchasing:
                     (inv_id, ctx.org_id, line_id, merged["item_id"]))["s"] if merged["item_id"] else 0
                 total_boxes = others + (merged["qty"] or 0) + (merged["bonus_qty"] or 0)
                 if total_boxes > validation.QTY_HARD_MAX:
-                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling", details={"field": "qty"})
+                    raise ValidationFailed(validation.qty_ceiling_message(total_boxes), code="qty_over_ceiling", details={"field": many})
             for k in ("unit_net_price", "discount_bp", "line_total"):
                 upd[k] = merged[k]
             upd["field_sources"] = json.dumps(merged["field_sources"])

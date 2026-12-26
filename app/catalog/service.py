@@ -116,9 +116,9 @@ def check_public_price(price) -> None:
     if price is None:
         return
     if price > PRICE_MAX:
-        raise ValidationFailed(PRICE_CEILING_MESSAGE, code="public_price_over_ceiling")
+        raise ValidationFailed(PRICE_CEILING_MESSAGE, code="public_price_over_ceiling", details={"field": "public_price"})
     if price < 0:
-        raise ValidationFailed(NEGATIVE_PRICE_REFUSED, code="public_price_negative")
+        raise ValidationFailed(NEGATIVE_PRICE_REFUSED, code="public_price_negative", details={"field": "public_price"})
 
 
 def _clean_item(data: dict) -> dict:
