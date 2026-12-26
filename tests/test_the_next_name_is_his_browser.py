@@ -22,7 +22,7 @@ PW = "Seller-Pass-2026"
 SHELF = (("Kolbarin 20 tab", "6220000000204", 60, {"active_ingredient": "kolbarin"}), ("Kolzeta 10mg 20 tab", "6220000000044", 60, {}), ("Zeta 5mg 20 tab", "6220000000501", 60, {}),
          ("Probemol 20 tab", "6220000000105", 60, {"active_ingredient": "kolbarin"}), ("Corvanol 5mg 30 tab", "6220000000068", 60, {}), ("Corvanol 10mg 30 tab", "6220000000075", 60, {}),
          ("Lastbox 20 tab", "6220000000112", 1, {}), ("Stripanol 30 tab", "6220000000129", 60, {"pack_size": 3, "base_unit_name": "شريط"}), ("Quickanol 20 tab", "6220000000136", 60, {"quick_pin": 1}),
-         ("Etaflam 5mg 20 tab", "6220000000150", 60, {}))
+         ("Etaflam 5mg 20 tab", "6220000000150", 60, {}), ("Oxamol 20 tab", "6220000000167", 60, {}))
 
 SAID = r"""
   await go('#/pos'); await quiet();
@@ -114,6 +114,8 @@ REST = HEAD + SAID + r"""
   out.asked = []; for (const [letters, list] of [[0, true], [2, true], [3, true], [0, false], [3, false]]) out.asked.push(await begun(letters, list));
   { // pressed again at once it is the same hand; when he has read it, it is his choice
     const o = out.again = await begun(3, true); await wait(150); await enter(); await quiet(); o.early = await bill(); await wait(1000); await enter(); await answered(2); await quiet(); o.late = await bill(); o.left = await box(); }
+  { // its box was refused, for another counter had sold the last one: the rest of its name is still not another medicine, and nothing is said to be on the invoice
+    await next(); await type('Lastb'); const i = hold('items'); await enter(); await i.came; await type('ox'); await shelf(-1); i.go(); await quiet(); const o = out.refused = { no: await said() }; await hush(); await listed(); await enter(); await quiet(); Object.assign(o, { said: await said(), bill: await bill() }); await shelf(1); }
   { // the next name is written over it, and is asked nothing
     const o = out.next = await begun(3, true); await type('Probemol'); await listed(); o.next = await box(); await enter(); await quiet(); o.then = await bill(); }
   { // chosen with the mouse, and after a scan: nothing is asked
@@ -225,10 +227,12 @@ class TestTheNextNameIsHis(APICase):
     def test_the_rest_of_a_name_is_not_another_medicine(self):
         """An Enter in the middle of a name puts its box on the invoice by itself when that beginning names one item alone; the end of the name put another one on it, with no word."""
         out = self.play(REST)
-        said = "«KOLZETA 10MG 20 TAB» أُضيف إلى الفاتورة قبل أن تكمل اسمه. لإضافة «ETAFLAM 5MG 20 TAB» اضغط Enter مرة أخرى"
+        said = "هذا باقي اسم «KOLZETA 10MG 20 TAB»، وقد اخترته قبل أن تكمله. لإضافة «ETAFLAM 5MG 20 TAB» اضغط Enter مرة أخرى"
         for n, got in enumerate(out["asked"]):
             with self.subTest(n):
                 self.assertEqual((got["said"], got["box"], got["bill"], self.lines(got["sale"])), (said, "eta", ["KOLZETA"], ["KOLZETA"]))
         self.assertEqual((out["again"]["early"], out["again"]["late"], out["again"]["left"]), (["KOLZETA"], ["ETAFLAM", "KOLZETA"], ""))
+        self.assertIn("LASTBOX", out["refused"]["no"].upper())
+        self.assertEqual((out["refused"]["said"], out["refused"]["bill"]), ("هذا باقي اسم «LASTBOX 20 TAB»، وقد اخترته قبل أن تكمله. لإضافة «OXAMOL 20 TAB» اضغط Enter مرة أخرى", []))
         self.assertEqual((out["next"]["next"], out["next"]["then"]), ("Probemol", ["KOLZETA", "PROBEMOL"]))
         self.assertEqual((out["mouse"], out["scan"]), (["ETAFLAM", "KOLZETA"], ["ETAFLAM", "KOLZETA"]))

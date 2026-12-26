@@ -311,7 +311,7 @@ const I18N_FULL_TEXT = [
   [/بعد زر المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
-  [/«(.+?)» أُضيف إلى الفاتورة قبل أن تكمل اسمه\. لإضافة «(.+?)» اضغط Enter مرة أخرى/g, "«$1» was added to the invoice before you had finished its name. To add «$2» press Enter again"],
+  [/هذا باقي اسم «(.+?)»، وقد اخترته قبل أن تكمله\. لإضافة «(.+?)» اضغط Enter مرة أخرى/g, "This is the rest of the name of «$1», which you chose before you had finished it. To add «$2» press Enter again"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
   [/لم يتم البيع — لم يُضف إلى الفاتورة: (.+)\. راجع الفاتورة واضغط تاني/g, "The sale was not completed — not added to the invoice: $1. Check the invoice and press again"],
   [/سعر الـ(\S+) \(ج\)/g, "Price of the $1 (EGP)"],
@@ -11926,7 +11926,7 @@ function drawPos(tabs) {
     const b = q.begun;
     if (!b || b.item.id === item.id || !isNamed(b.item, b.words + text) || Date.now() - (b.said || Infinity) > 900) { q.begun = null; return false; }
     b.said ||= Date.now();
-    toast(`«${itemText(b.item)}» أُضيف إلى الفاتورة قبل أن تكمل اسمه. لإضافة «${itemText(item)}» اضغط Enter مرة أخرى`, "warn");
+    toast(`هذا باقي اسم «${itemText(b.item)}»، وقد اخترته قبل أن تكمله. لإضافة «${itemText(item)}» اضغط Enter مرة أخرى`, "warn");
     if (q.value === text) q.setSelectionRange(0, text.length);
     return true;
   };
