@@ -11947,8 +11947,9 @@ function drawPos(tabs) {
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     // nor while the answer to an Enter is on its way and its words still stand before what he has written since: they may be used up by its box, and the whole of it was that box once more
-    // («Kolz», Enter, «eta», Enter: two of it on the invoice, with no word). What he wrote stays, with its list
-    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim() || (!p.over && q.value.startsWith(p.words))))) return;
+    // («Kolz», Enter, «eta», Enter: two of it on the invoice, with no word). What he wrote stays, with its list. A box that is scanned meanwhile waits for nothing
+    const name = code === all && !/^\d{3,}$/.test(all);
+    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim() || (name && !p.over && q.value.startsWith(p.words))))) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)

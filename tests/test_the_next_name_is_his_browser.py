@@ -117,6 +117,8 @@ REST = HEAD + SAID + r"""
   { // Enter after the rest too, before the first one's answer: one box, and the rest is asked about. Pressed again at once, with an answer that is late: it is still the same hand
     const sale = await next(); await type('Kolz'); const i = hold('items'); await enter(); await i.came; await type('eta'); await enter(); await wait(500); i.go(); await answered(); await quiet(); const o = out.both = { sale, box: await box(), bill: await bill() };
     if (o.box) { await listed(); await enter(); await quiet(); o.said = await said(); await type('eta'); const j = hold('items'); await enter(); await j.came; await wait(1000); j.go(); await quiet(); o.bill = await bill(); } }
+  { // a box scanned while an Enter is on its way is no part of a name, though its code begins as those words do
+    await next(); await type('6'); const i = hold('items'); await enter(); await i.came; await wait(100); await scan(PLAIN); await answered(); i.go(); await quiet(); out.meanwhile = await bill(); }
   { // its box was refused, for another counter had sold the last one: the rest of its name is still not another medicine, and nothing is said to be on the invoice
     await next(); await type('Lastb'); const i = hold('items'); await enter(); await i.came; await type('ox'); await shelf(-1); i.go(); await quiet(); const o = out.refused = { no: await said() }; await hush(); await listed(); await enter(); await quiet(); Object.assign(o, { said: await said(), bill: await bill() }); await shelf(1); }
   { // the next name is written over it, and is asked nothing
@@ -235,6 +237,7 @@ class TestTheNextNameIsHis(APICase):
             with self.subTest(n):
                 self.assertEqual((got["said"], got["box"], got["bill"], self.lines(got["sale"])), (said, "eta", ["KOLZETA"], ["KOLZETA"]))
         self.assertEqual((out["again"]["early"], out["again"]["late"], out["again"]["left"]), (["KOLZETA"], ["ETAFLAM", "KOLZETA"], ""))
+        self.assertEqual(out["meanwhile"], ["KOLZETA"])
         both = out["both"]
         self.assertEqual((both["box"], both.get("said"), both["bill"], self.db.all("SELECT qty_base FROM sale_lines WHERE sale_id=?", (both["sale"],))[0]["qty_base"]), ("eta", said, ["KOLZETA"], 1))
         self.assertIn("LASTBOX", out["refused"]["no"].upper())
