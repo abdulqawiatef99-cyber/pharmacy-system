@@ -21,7 +21,8 @@ PW = "Seller-Pass-2026"
 #        name, code, how many are left, more
 SHELF = (("Kolbarin 20 tab", "6220000000204", 60, {"active_ingredient": "kolbarin"}), ("Kolzeta 10mg 20 tab", "6220000000044", 60, {}), ("Zeta 5mg 20 tab", "6220000000501", 60, {}),
          ("Probemol 20 tab", "6220000000105", 60, {"active_ingredient": "kolbarin"}), ("Corvanol 5mg 30 tab", "6220000000068", 60, {}), ("Corvanol 10mg 30 tab", "6220000000075", 60, {}),
-         ("Lastbox 20 tab", "6220000000112", 1, {}), ("Stripanol 30 tab", "6220000000129", 60, {"pack_size": 3, "base_unit_name": "شريط"}), ("Quickanol 20 tab", "6220000000136", 60, {"quick_pin": 1}))
+         ("Lastbox 20 tab", "6220000000112", 1, {}), ("Stripanol 30 tab", "6220000000129", 60, {"pack_size": 3, "base_unit_name": "شريط"}), ("Quickanol 20 tab", "6220000000136", 60, {"quick_pin": 1}),
+         ("Etaflam 5mg 20 tab", "6220000000150", 60, {}))
 
 SAID = r"""
   await go('#/pos'); await quiet();
@@ -103,6 +104,21 @@ PRESSES = HEAD + SAID + r"""
     const sale = await next(); await list('Kolz'); await p.focus('#posCust'); await scan(OTHER.replace('0013', '0204')); await answered(); await quiet(); out.beside = { sale, box: await box(), rows: await rows() }; }
   { // an Enter that waits for its list, then a scan, then a name that begins with the words of that Enter
     const sale = await next(); await type('Kolbarin'); const i = hold('items'); await enter(); await i.came; await scan(PLAIN); await type('Kolbarin2'); i.go(); await answered(2); await quiet(); out.after = { sale, box: await box(), bill: await bill() }; }
+""" + TAIL
+
+# «Kolz» names Kolzeta alone, and what is left of that name is where another one begins
+REST = HEAD + SAID + r"""
+  const begun = async (letters, list) => { // Enter in the middle of a name before its list has come, the rest of it, and its Enter, on the list of it or before that
+    const sale = await next(); await type('Kolz'); const i = hold('items'); await enter(); await i.came; for (const [n, k] of [...'eta'].entries()) { if (n === letters) { i.go(); await answered(); } await type(k); }
+    if (letters > 2) { i.go(); await answered(); } if (list) await listed(); await enter(); await quiet(); return { sale, box: await box(), said: await said(), bill: await bill() }; };
+  out.asked = []; for (const [letters, list] of [[0, true], [2, true], [3, true], [0, false], [3, false]]) out.asked.push(await begun(letters, list));
+  { // pressed again at once it is the same hand; when he has read it, it is his choice
+    const o = out.again = await begun(3, true); await wait(150); await enter(); await quiet(); o.early = await bill(); await wait(1000); await enter(); await answered(2); await quiet(); o.late = await bill(); o.left = await box(); }
+  { // the next name is written over it, and is asked nothing
+    const o = out.next = await begun(3, true); await type('Probemol'); await listed(); o.next = await box(); await enter(); await quiet(); o.then = await bill(); }
+  { // chosen with the mouse, and after a scan: nothing is asked
+    const sale = await next(); await type('Kolz'); await enter(); await answered(); await quiet(); await list('eta'); await p.click('#posRes [data-add]'); await answered(2); await quiet(); out.mouse = await bill();
+    await next(); await type('Kolz'); await enter(); await answered(); await quiet(); await scan(PLAIN); await quiet(); await list('eta'); await enter(); await answered(2); await quiet(); out.scan = await bill(); }
 """ + TAIL
 
 
@@ -205,3 +221,14 @@ class TestTheNextNameIsHis(APICase):
             self.assertEqual((out["beside"]["box"], out["beside"]["rows"], self.lines(out["beside"]["sale"])), ("Kolz", 0, ["KOLBARIN"]))
         with self.subTest("an Enter, a scan, a name"):
             self.assertEqual((out["after"]["box"], out["after"]["bill"], self.lines(out["after"]["sale"])), ("Kolbarin2", ["KOLBARIN", "KOLZETA"], ["KOLBARIN", "KOLZETA"]))
+
+    def test_the_rest_of_a_name_is_not_another_medicine(self):
+        """An Enter in the middle of a name puts its box on the invoice by itself when that beginning names one item alone; the end of the name put another one on it, with no word."""
+        out = self.play(REST)
+        said = "«KOLZETA 10MG 20 TAB» أُضيف إلى الفاتورة قبل أن تكمل اسمه. لإضافة «ETAFLAM 5MG 20 TAB» اضغط Enter مرة أخرى"
+        for n, got in enumerate(out["asked"]):
+            with self.subTest(n):
+                self.assertEqual((got["said"], got["box"], got["bill"], self.lines(got["sale"])), (said, "eta", ["KOLZETA"], ["KOLZETA"]))
+        self.assertEqual((out["again"]["early"], out["again"]["late"], out["again"]["left"]), (["KOLZETA"], ["ETAFLAM", "KOLZETA"], ""))
+        self.assertEqual((out["next"]["next"], out["next"]["then"]), ("Probemol", ["KOLZETA", "PROBEMOL"]))
+        self.assertEqual((out["mouse"], out["scan"]), (["ETAFLAM", "KOLZETA"], ["ETAFLAM", "KOLZETA"]))
