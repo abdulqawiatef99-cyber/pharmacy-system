@@ -11851,7 +11851,7 @@ function drawPos(tabs) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       asked.delete(press);                                   // its words are used up now: the same name written again is another box
       if (press) {
-        if (restOfName(res[0], press.words)) return;
+        if (restOfName(res[0], press.words, press.at)) return;
         q.begun = press.over ? null : { item: res[0], words: press.words };
       }
       const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
@@ -11924,9 +11924,9 @@ function drawPos(tabs) {
   // q.begun: the box that an Enter put on the invoice by itself before the list had come, and its words. They may be the middle of a name («Kol», which one item alone is named by): he
   // goes on to its end, the rest («zeta») is another medicine's own name, and its Enter put that one on the bill too, with no word (26/12/2026). It may be the next name as well, so it
   // is said, and taken by an Enter once more, when he has had the time to read it. The next name is written over it
-  const restOfName = (item, text) => {
+  const restOfName = (item, text, at = Date.now()) => {      // at: when he pressed, however late its answer is
     const b = q.begun;
-    if (!b || b.item.id === item.id || !isNamed(b.item, b.words + text) || Date.now() - (b.said || Infinity) > 900) { q.begun = null; return false; }
+    if (!b || b.item.id === item.id || !isNamed(b.item, b.words + text) || at - (b.said || Infinity) > 900) { q.begun = null; return false; }
     b.said ||= Date.now();
     toast(`هذا باقي اسم «${itemText(b.item)}»، وقد اخترته قبل أن تكمله. لإضافة «${itemText(item)}» اضغط Enter مرة أخرى`, "warn");
     if (q.value === text) q.setSelectionRange(0, text.length);
@@ -11946,7 +11946,9 @@ function drawPos(tabs) {
     const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(own(all, e), burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
-    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim()))) return;
+    // nor while the answer to an Enter is on its way and its words still stand before what he has written since: they may be used up by its box, and the whole of it was that box once more
+    // («Kolz», Enter, «eta», Enter: two of it on the invoice, with no word). What he wrote stays, with its list
+    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim() || (!p.over && q.value.startsWith(p.words))))) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
@@ -11971,7 +11973,7 @@ function drawPos(tabs) {
     }
     if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
-    const press = { q, words: q.value, over: false };
+    const press = { q, words: q.value, over: false, at: Date.now() };
     asked.add(press);
     trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)).finally(() => asked.delete(press));
   });
