@@ -156,9 +156,13 @@ def _clean_item(data: dict) -> dict:
 def find_duplicates(db: Database, ctx: Context, name: str, *, exclude_id: str | None = None,
                     limit: int = 3) -> list[dict]:
     cands = matching.fuzzy_candidates(db, ctx.org_id, name, limit + 1)
+
+    def near(c) -> bool:
+        if c.reasons == ["price_differs"]:                            # one name, with another price written in it
+            return c.score >= DUPLICATE_SCORE * 0.94 - 0.0001
+        return c.score >= DUPLICATE_SCORE and not c.reasons
     return [{"item_id": c.item_id, "label": c.label, "score": c.score, "reasons": c.reasons}
-            for c in cands if c.score >= DUPLICATE_SCORE and not c.reasons
-            and c.item_id != exclude_id][:limit]
+            for c in cands if c.item_id != exclude_id and near(c)][:limit]
 
 
 def create_item(db: Database, ctx: Context, data: dict, *, barcodes: list[str] | None = None,
@@ -309,6 +313,10 @@ def update_item(db: Database, ctx: Context, item_id: str, changes: dict, stock_p
         return before
     if "hidden" in d and bool(d["hidden"]) != bool(before.get("hidden")):
         ctx.require("items.hidden")          # hiding or showing an item is the hidden-items right (#324 X12)
+    if d.get("status") == "active" and before["status"] != "active":
+        from .merge_items import pairs
+        if item_id in pairs(db, ctx.org_id):         # its code and its units are on the other card: only taking the merge back wakes it
+            raise Conflict(msg("catalog.merged_item"), code="merged_item")
     if d.get("is_service") and not before.get("is_service") and db.one(
             "SELECT 1 FROM stock_movements WHERE org_id=? AND item_id=? LIMIT 1", (ctx.org_id, item_id)):
         # a service sells with no batch, expiry, recall hold or stock movement, and its past sales would be

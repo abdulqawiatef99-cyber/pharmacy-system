@@ -71,13 +71,13 @@ function giveBack(snap, text) {
 function createScanDetector({ active = () => true, onScan, skip = () => false,
   gap = SCAN_GAP_MS, shortGap = SCAN_SHORT_GAP_MS, longLength = SCAN_LONG_LENGTH, minLength = SCAN_MIN_LENGTH, pause = SCAN_SURE_PAUSE_MS,
   setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let buf = "", last = -Infinity, worst = 0, quick = 0, apart = 0, stops = 0, snap = null, holding = false, watching = false, timer = null, scanEnd = -Infinity;
-  const reset = () => { buf = ""; worst = quick = apart = stops = 0; holding = watching = false; snap = null; if (timer) clearTimer(timer); timer = null; };
+  let buf = "", last = -Infinity, up = -Infinity, worst = 0, quick = 0, apart = 0, stops = 0, snap = null, head = null, holding = false, watching = false, timer = null, scanEnd = -Infinity;
+  const reset = () => { buf = ""; worst = quick = apart = stops = 0; holding = watching = false; snap = head = null; if (timer) clearTimer(timer); timer = null; };
   const flush = () => { if (holding) giveBack(snap, buf); reset(); };
   const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation?.(); };
   // a long code (product barcode, GS1) may come at the normal scanner pace; a short one (the shop's 3-5 digit
   // labels) only at a pace no hand reaches, so an amount rolled fast on the number pad stays an amount
-  const isScan = () => buf.length >= minLength && worst <= (buf.length >= longLength ? gap : shortGap);
+  const isScan = (code = buf, slowest = worst) => code.length >= minLength && slowest <= (code.length >= longLength ? gap : shortGap);
   // beyond doubt: three keys at a pace no hand keeps, or a long code at a scanner's. Zeros alone prove nothing: a keyboard's «000» key sends them at once, and
   // the amount it ends («5000») would be held back for as long as a scanner is waited for
   const sure = () => (quick >= 2 && apart && worst <= shortGap) || (buf.length >= longLength && worst <= gap);
@@ -102,6 +102,17 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     }
     return false;
   };
+  // A stop too long for a code that is not beyond doubt yet, in the box that reads its own scans: what came before it at a scanner's pace is kept in mind (head). When a box of the program
+  // opened in that stop, or in what came after it, the rest was read by itself: «044» of «70044», and that can be another item's own code. With its first part it is the whole code.
+  // Figures alone: letters before a code are a name that a hand was typing. And figures that a hand typed are no part of it: «7», then the label «0044», was read as «70044», another
+  // item's own code (26/12/2026). A hand holds its key down for longer than a scanner takes for a whole key, and has let it go before the code comes; a scanner that stops while its key
+  // is down goes on as soon as it lets it go. Where nobody heard the key let go: figures that stand one by one, with a stop before and after each, are a hand's
+  const byHand = (now) => (up >= last ? up - last > gap && now - up > gap : !quick && (buf.length > 1 || !!head?.alone));
+  const before = (now) => {
+    if (!watching || now - last > pause || !/^\d+$/.test(buf)) return null;
+    if (byHand(now)) return { buf: "", alone: !quick };
+    return { buf: (head?.buf || "") + buf, snap: head?.buf ? head.snap : snap, worst: Math.max(worst, head?.worst || 0), alone: !quick };
+  };
   const arm = () => { if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; flush(); }, sure() ? pause : gap * 3); };
 
   function keydown(e) {
@@ -119,10 +130,12 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     if (holding && rest) {
       if (e.key === "Enter") {
         took(since);
-        if (isScan()) {
-          const code = buf;
-          swallow(e); restore(snap); reset(); last = -Infinity; scanEnd = now;
-          onScan(code, el, now);
+        const all = head?.buf && isScan(head.buf + buf, Math.max(worst, head.worst)) ? head.buf + buf : buf;
+        if (all !== buf || isScan()) {
+          const end = buf, first = all !== buf ? head.snap : null;
+          swallow(e); restore(snap); if (first) { restore(first); first.el.dispatchEvent(new Event("input", { bubbles: true })); }
+          reset(); last = -Infinity; scanEnd = now;
+          onScan(all, el, now, end);         // end: what came after the stop. Figures of a hand and then a whole code are not one: the screen judges (scanOf)
           return;
         }
         flush(); last = -Infinity;          // not a scan after all: the characters go back, and Enter acts as usual
@@ -140,7 +153,7 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     if (el && skip(el)) {                    // it reads its own scans: what is typed there is watched, and nothing of it is held
       const beside = /^(Control|Alt|Shift|AltGraph)$/.test(e.key || "") || ((e.ctrlKey || e.altKey) && e.key?.length === 1), on = watching && rest && snap.el === el;
       if (e.key?.length !== 1 || beside || e.metaKey || e.repeat) { if (on && beside) last = now; else if (!beside) { flush(); last = -Infinity; } return; }
-      if (on) took(since, e.key); else { flush(); watching = true; snap = snapshot(el); }
+      if (on) took(since, e.key); else { const first = snap?.el === el ? before(now) : null; flush(); watching = true; snap = snapshot(el); head = first; }
       buf += e.key; last = now;
       return;
     }
@@ -161,19 +174,23 @@ function createScanDetector({ active = () => true, onScan, skip = () => false,
     } else if (buf && !holding && goesOn(since) && snap?.el === el && untouched()) {
       took(since, e.key); buf += e.key; last = now;               // the first key, a stop, and the second: both are in the field as usual, and leave it if the rest comes as a scanner's
     } else {
+      const first = before(now);
       flush();
-      buf = e.key; last = now; snap = snapshot(el);      // a list box chooses by its first letter as usual (Codex P2)
+      buf = e.key; last = now; snap = snapshot(el); head = first;      // a list box chooses by its first letter as usual (Codex P2)
     }
     arm();                                  // a burst that stops without Enter is someone typing fast: give it back
   }
-  // a click elsewhere, the focus leaving, or the screen about to save: held typing goes back now (Codex P1 on #462)
-  const release = () => { if (holding) { flush(); last = -Infinity; } };
-  return { keydown, reset, release, get pending() { return buf; } };
+  const keyup = (e) => { if (buf && e.key === buf.at(-1)) up = e.timeStamp ?? Date.now(); };
+  // a click elsewhere, the focus leaving, or the screen about to save: held typing goes back now (Codex P1 on #462), and what was watched in the search is at its end:
+  // the first key he typed in the box he had clicked went to the search
+  const release = () => { if (holding) { flush(); last = -Infinity; } else if (watching) reset(); };
+  return { keydown, keyup, reset, release, get pending() { return buf; } };
 }
 
 function installScanDetector(opts, target = window) {
   const d = createScanDetector(opts);
-  const h = (e) => d.keydown(e), r = () => d.release();
+  const h = (e) => d.keydown(e), u = (e) => d.keyup(e), r = () => d.release();
+  target.addEventListener("keyup", u, true);
   target.addEventListener("keydown", h, true);          // capture: before any field or screen key handler
   // pointerdown comes before the field's blur and change: the click saves the whole text
   // (no focusout: the screen itself moves the focus to the search box while a scan is coming in, Codex P2 on #462;
@@ -181,6 +198,7 @@ function installScanDetector(opts, target = window) {
   target.addEventListener("pointerdown", r, true);
   const stop = () => {
     target.removeEventListener("keydown", h, true);
+    target.removeEventListener("keyup", u, true);
     target.removeEventListener("pointerdown", r, true);
     d.reset();
   };
@@ -188,6 +206,26 @@ function installScanDetector(opts, target = window) {
   return stop;
 }
 
+// A box that reads its own scans (the search of the sale, of the exchange): the code that came behind what a hand had typed there. «7» left in the search and the label «0044» stood as
+// «70044», another item's own code, and that medicine went on the bill with no word (26/12/2026). A hand holds its key down for longer than a scanner takes for a whole key, and has let it
+// go before the code comes: what stands there then is his. A scanner's own stop inside a code is not that, and the code stays whole. `kept` outlives the box, which is drawn again
+function codeBehind(el, kept = {}) {
+  el.addEventListener("keydown", (e) => {
+    if (e.key?.length !== 1 || e.ctrlKey || e.altKey || e.metaKey) return;
+    const { at = -Infinity, up = -Infinity, his = "", worst = 0 } = kept, now = e.timeStamp, there = el.value.slice(0, el.selectionStart), byHand = up - at > SCAN_GAP_MS && now - up > SCAN_GAP_MS;
+    if (byHand || !there || !there.startsWith(his)) Object.assign(kept, { his: byHand && el.selectionEnd === el.value.length ? there : "", worst: 0 });
+    else if (now - at <= SCAN_GAP_MS) kept.worst = Math.max(worst, now - at);
+    Object.assign(kept, { at: now, key: e.key });
+  }, true);
+  el.addEventListener("keyup", (e) => { if (e.key === kept.key) kept.up = e.timeStamp; }, true);
+  // what stands in the box when Enter comes, without what is his, if the rest came at a scanner's pace, its Enter too (as isScan has it): a number that a hand ends quickly is his whole.
+  // Zeros alone prove nothing here either: «5» and a keyboard's «000» key are 5000
+  return (all, enter) => {
+    const his = (kept.his || "").trimStart(), code = his && all.startsWith(his) ? all.slice(his.length) : all, slowest = Math.max(kept.worst || 0, enter.timeStamp - kept.at);
+    return code.length >= SCAN_MIN_LENGTH && /[^0]/.test(code) && slowest <= (code.length >= SCAN_LONG_LENGTH ? SCAN_GAP_MS : SCAN_SHORT_GAP_MS) ? code : all;
+  };
+}
+
 // a classic script (the screen's CSP allows no inline import map): app.js reads it from here
-globalThis.PharmScan = { SCAN_GAP_MS, SCAN_SHORT_GAP_MS, SCAN_LONG_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, SCAN_SURE_PAUSE_MS, createScanDetector, installScanDetector };
+globalThis.PharmScan = { SCAN_GAP_MS, SCAN_SHORT_GAP_MS, SCAN_LONG_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, SCAN_SURE_PAUSE_MS, createScanDetector, installScanDetector, codeBehind };
 })();

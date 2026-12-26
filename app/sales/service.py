@@ -492,8 +492,9 @@ def day_return_cost(db: Database, org: str, branch: str, start: str, end: str) -
 def cancelled_later(db: Database, org: str, branch: str, start: str, end: str) -> list[dict]:
     """An order the courier brought back is the one invoice cancelled after its own day (owner 04/12). Its day was read and closed with it, in
     the shift and in the day's review, so it stays there, and leaves with every figure it holds on the day it was cancelled, as a return does.
-    One row for each of its two days that falls in the period: `at`, and `sign` 1 or -1 of every figure, the invoice itself with them, so the days
-    add up to their month. `cost` in EGP, and `unknown`: its lines with none."""
+    One row for each of its two days that falls in the period: `at`, and `sign` 1 or -1 of every figure, so the days add up to their month. The invoice
+    itself (`one`, and its `lines`) is taken off only where it was counted: the number of a day on which an order of the day before comes back is of the
+    invoices made in it, never one less than what stands and never below none. `cost` in EGP, and `unknown`: its lines with none."""
     of_a_day = ("SELECT s.id, s.subtotal, s.total, s.delivery_fee, s.discount_total, s.rounding, s.paid_cash, s.paid_card, s.paid_transfer, s.on_credit, s.created_by,"
                 " u.full_name by_name, s.completed_at, s.voided_at FROM sales s LEFT JOIN users u ON u.id=s.created_by"
                 " WHERE s.org_id=? AND s.branch_id=? AND s.status='voided' AND s.sale_no IS NOT NULL AND s.voided_at IS NOT NULL AND ")
@@ -504,7 +505,8 @@ def cancelled_later(db: Database, org: str, branch: str, start: str, end: str) -
         took = db.all("SELECT l.id line, a.unit_cost, a.qty_base FROM sale_lines l JOIN sale_allocations a ON a.sale_line_id=l.id WHERE l.org_id=? AND l.sale_id=?", (org, r["id"]))
         of = {**r, "lines": len({a["line"] for a in took}), "cost": sum((Decimal(a["unit_cost"]) * a["qty_base"] for a in took if a["unit_cost"] is not None), Decimal(0)),
               "unknown": sum(inventory.no_cost(a["unit_cost"]) for a in took), "one": 1}
-        out += [{**of, "at": at, "sign": sign} for at, sign in ((r["completed_at"], 1), (r["voided_at"], -1)) if start <= at < end]
+        uncounted = {"one": 0, "lines": 0} if r["completed_at"] < start else {}
+        out += [{**of, "at": at, "sign": sign, **more} for at, sign, more in ((r["completed_at"], 1, {}), (r["voided_at"], -1, uncounted)) if start <= at < end]
     return out
 
 
@@ -642,14 +644,24 @@ class Sales:
     COLLECTION_METHODS = {"cash": "نقدًا", "card": "بطاقة", "transfer": "محفظة إلكترونية"}
 
     def customer_payment(self, ctx: Context, customer_id: str, amount: int, note: str | None = None,
-                         method: str = "cash", channel_id: str | None = None) -> int:
+                         method: str = "cash", channel_id: str | None = None, place: str | None = None) -> int:
+        """What a customer pays of his account; returns what is left on it. `place`, where the cash is: 'drawer' (or nothing said) is the
+        open drawer, 'treasury' the main treasury (owner's request, 25/12/2026). Money that never was in the drawer asks for no
+        shift and moves none; it is taken by whoever may move the treasury's money and see it."""
+        from ..finance import money
         ctx.require("customers.manage")
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise ValidationFailed(msg("sale.amount_positive"))
-        if method not in self.COLLECTION_METHODS:
+        # a place is said of cash alone: a card's or a wallet's money goes to the account its channel is tied to
+        if method not in self.COLLECTION_METHODS or place not in ((None, "", money.DRAWER, "treasury") if method == "cash" else (None, "")):
             raise ValidationFailed(msg("sale.payment_method"))
+        into_treasury = place == "treasury"
+        if into_treasury:
+            ctx.require("cash.manage")
+            ctx.require("cash.see_expected")
         with self.db.transaction():
-            if not self.db.one("SELECT 1 FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id)):
+            who = self.db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (customer_id, ctx.org_id))
+            if not who:
                 raise NotFound(msg("sale.customer_not_found"))
             # under the write lock: two screens together cannot collect more than the customer owes
             owed = self.balance(ctx, customer_id)
@@ -664,21 +676,25 @@ class Sales:
                                  (channel_id, ctx.org_id, method))
                 if not ch:
                     raise ValidationFailed(msg("sale.payment_channel_missing"))
-            if method == "cash":
+            treasury = money.treasury_id(self.db, ctx) if into_treasury else None
+            if method == "cash" and not treasury:
                 cash.record(self.db, ctx, amount, "customer_payment", customer_id, note)
-            # how it was paid stays with the row (no column for it): a card collection has no drawer movement
+            # how it was paid stays with the row (no column for it): a card collection has no drawer movement. The treasury by the words of the
+            # list it was chosen from: whoever opens the customer's page reads them, and the name the owner gave his account is his
             said = (str(note).strip() if note else "")[:200]
-            how = self.COLLECTION_METHODS[method] + (f" ({ch['name']})" if ch else "") + (f" — {said}" if said else "")
+            how = (self.COLLECTION_METHODS[method] + (f" ({ch['name']})" if ch else "") + (f" في {money.TREASURY_NAME}" if treasury else "")
+                   + (f" — {said}" if said else ""))
             lid = new_id()
             self.db.execute("INSERT INTO customer_ledger (id, org_id, customer_id, amount, kind, note,"
                             " created_by) VALUES (?,?,?,?, 'payment', ?, ?)",
                             (lid, ctx.org_id, customer_id, -amount, how, ctx.user_id))
             if method != "cash":                      # card / wallet money lands in its own account (F105)
-                from ..finance import money
                 money.receive(self.db, ctx, method, ch["id"] if ch else None, amount, "customer_payment",
                               ref_type="customer_ledger", ref_id=lid, note=how)
+            elif treasury:                            # its statement says who paid
+                money.collect(self.db, ctx, treasury, amount, ref_id=lid, note=who["name"] + (f" — {said}" if said else ""))
             audit.record(self.db, ctx, "customer.payment", "customer", customer_id,
-                         after={"amount": amount, "method": method})
+                         after={"amount": amount, "method": method, **({"place": "treasury"} if treasury else {})})
         return self.balance(ctx, customer_id)
 
     # ------------------------------------------------------------ draft
