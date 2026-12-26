@@ -2,7 +2,7 @@
 import unittest
 from decimal import Decimal
 
-from app.inventory import hospital_store as hs, service as inv
+from app.inventory import hospital_store as hs, integrity, service as inv
 from tests.test_hospital_store import Base
 from tests.test_perf_queries import QueryRecorder
 
@@ -45,9 +45,12 @@ class TestALotByItsOwnIndex(Base):
         self.assertEqual([s for steps in self.plans(rec) for s in steps], ["SEARCH stock_movements USING INDEX ix_moves_lot (org_id=? AND batch_id=?)"])
 
     def test_a_question_about_the_whole_ledger_keeps_its_plan(self):
-        """Walked lot by lot the ledger is read out of its order, and the check of the balances after each backup took a third longer."""
+        """Walked lot by lot the ledger is read out of its order, and the check of the stock after each backup took a third longer. All of its questions, not the
+        balances' alone: the one about a lot of another item took three times as long (the reader of #1057)."""
         with QueryRecorder(self.db) as rec:
             self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+            self.assertTrue(integrity.check_all(self.db, "test")[self.ctx.org_id]["ok"])
+        self.assertTrue(any("JOIN batches" in s for s in rec.selects()))
         asked = [s for s in dict.fromkeys(rec.selects()) if "FROM stock_movements" in s]
         self.assertTrue(asked)
         for s in asked:

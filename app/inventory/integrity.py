@@ -54,9 +54,10 @@ def _negative(db: Database, org_id: str) -> list[dict]:
 
 
 def _foreign_batch(db: Database, org_id: str) -> list[dict]:
+    # the whole ledger is walked: by its lots (0092) the rows are read out of the order they lie in, and it took three times as long
     return [dict(r) for r in db.all(
         "SELECT m.id movement_id, m.item_id, m.batch_id,"
-        " CASE WHEN b.org_id = m.org_id THEN b.item_id END batch_item_id FROM stock_movements m"   # never another org's id
+        " CASE WHEN b.org_id = m.org_id THEN b.item_id END batch_item_id FROM stock_movements m INDEXED BY ix_moves_type_time"   # never another org's id
         " JOIN batches b ON b.id = m.batch_id WHERE m.org_id=? AND (b.item_id <> m.item_id OR b.org_id <> m.org_id)",
         (org_id,))]
 

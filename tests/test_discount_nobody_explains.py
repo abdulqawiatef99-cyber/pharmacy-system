@@ -64,7 +64,10 @@ class TestWhatTheFileSays(unittest.TestCase):
         self.assertEqual(sheet((0.25, "0%"), (0.005, "0.0%")), [(25, None), (Decimal("0.5"), None)])
         self.assertEqual(sheet((0.25, "0%"), (30, None)), [(25, None), (30, None)])                    # and beside a plain 30 it is still 25
         self.assertEqual(sheet((0.25, "0%"), (0.3, None)), [(25, None), (30, "0.3")])                  # only the cell that says nothing is asked about
-        self.assertEqual(sheet((1, "0%"), (1, None)), [(100, None), (1, None)])
+        self.assertEqual(sheet((1, "0%"), (1, None)), [(100, None), (100, "1")])                       # a plain 1 beside it too: all of it, or one per cent
+        self.assertEqual(sheet((0.25, "0%"), (0, None), (None, None)), [(25, None), (0, None), (None, None)])
+        plain = files.extract_structured("excel", workbook([HEAD, ["Zantab 20 tab", 10, 100, 0.25], ["Zancap 20 cap", 5, 60, 0]], [("D2", "0%")]))
+        self.assertNotIn("discount_fraction_converted", plain.warnings)                                # nothing in it was turned from a fraction by a reading of ours
         self.assertEqual(sheet((0.5, '0.0"%"'), (0.25, '0.00\\%')), [(50, "0.5"), (25, "0.25")])       # a sign that is only written beside it scales nothing
         self.assertEqual(sheet((20, "0%"), (0.5, "0.00")), [(20, None), (Decimal("0.5"), None)])
 
@@ -216,11 +219,19 @@ class TestTheInvoiceAsks(Case):
         self.answer("percent")
         self.assertEqual(self.figures(), [(25, 7600, 76000), (50, 5970, 29850)])
 
+    def test_a_net_that_stands_on_the_paper_is_not_worked_out_again(self):
+        """91.00 fits neither reading, and it is what the supplier asks for: his answer moves the per cent that is shown, and nothing that is paid."""
+        self.head, self.rows = [*HEAD, "صافي السعر", "الصلاحية"], [["Zantab 20 tab", 10, 100, 0.25, 91]]
+        self.inv = self.imported()
+        for reading, bp in (("percent", 25), ("fraction", 2500), ("percent", 25)):
+            self.assertEqual((self.answer(reading)["invoice"]["computed_total"], self.figures()), (91000, [(bp, 9100, 91000)]), reading)
+
     def test_a_figure_that_nobody_could_read_is_asked_about_after_the_answer_too(self):
         """The other reading works the net price out again, and what stands on the paper in its place was read by nobody still (Codex, 26/12/2026)."""
         for name, field, typed in (("صافي السعر", "unit_net_price", 9975), ("الاجمالي", "line_total", 99750)):
             self.head, self.rows = [*HEAD, name, "الصلاحية"], [["Zantab 20 tab", 10, 100, 0.25, "1O.50"]]
             self.inv = self.imported()
+            self.assertEqual([(i["code"], i["field"]) for i in self.get()["issues"] if i["level"] == "error"], [("discount_reading", "discount_bp"), ("low_confidence", field)], name)      # and before it: the question hides no other doubt of its line
             for reading in ("percent", "fraction", "percent"):
                 d = self.answer(reading)
                 self.assertEqual([(i["code"], i["field"]) for i in d["issues"] if i["level"] == "error"], [("low_confidence", field)], (name, reading))
