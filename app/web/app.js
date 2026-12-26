@@ -14613,17 +14613,25 @@ async function viewMoney() {
   }));
   document.querySelectorAll("[data-count]").forEach((b) => b.addEventListener("click", () => {
     $("#mCount").innerHTML = `<form class="panel mt" id="mCountF"><h2>جرد: ${esc(b.dataset.name)}</h2>
-      <p class="muted">اكتب المبلغ الحقيقي (المعدود في الخزينة الرئيسية، أو رصيد البنك أو المحفظة). — رصيد البرنامج: ${money(+b.dataset.bal)} ج</p>
+      <p class="muted">اكتب المبلغ الحقيقي (المعدود في الخزينة الرئيسية، أو رصيد البنك أو المحفظة). — رصيد البرنامج: <span data-now>${money(+b.dataset.bal)}</span> ج</p>
       <div class="row"><label class="f">المبلغ الحقيقي (ج) <input name="c" type="number" step="0.01" required></label>
       <label class="f grow">سبب الفرق (لازم لو فيه فرق) <input name="r"></label><button class="btn">سجّل الجرد</button></div></form>`;
     $("#mCountF").addEventListener("submit", async (e) => {
       e.preventDefault();
       await withBusy(e.target.querySelector("button"), async () => {
         try {
-          const r = await api(`/api/money/accounts/${b.dataset.count}/count`, { method: "POST", body: { counted: toPiasters(e.target.c.value), reason: e.target.r.value || null } });
+          const r = await api(`/api/money/accounts/${b.dataset.count}/count`, { method: "POST", body: { counted: toPiasters(e.target.c.value), reason: e.target.r.value || null, seen: +b.dataset.bal } });
           toast(!r.difference ? "✓ الحساب مطابق" : r.against_old_program ? `✓ فرق عن البرنامج القديم: ${money(r.difference)} ج` : `✓ تم تسجيل الفرق: ${money(r.difference)} ج`);
           viewMoney();
-        } catch (err) { toast(err.message, true); if (err.code === "reason_required") e.target.r.focus(); }
+        } catch (err) {
+          const moved = err.code === "balance_changed";      // money came in or went out while he counted: the figure beside his is the new one, and what he typed stays
+          toast(err.message, true, moved ? 20000 : 0);
+          if (moved) {
+            b.dataset.bal = err.details.balance;
+            for (const x of [e.target.querySelector("[data-now]"), b.closest("tr")?.querySelector(".num b")]) if (x) x.textContent = money(err.details.balance);
+          }
+          if (err.code === "reason_required") e.target.r.focus();
+        }
       });
     });
   }));
@@ -14695,8 +14703,9 @@ async function viewMoneyAccount(id) {
     $("#maAdj")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!confirmInline(e.target.querySelector("button"))) return;
-      try { const r = await api(`/api/money/accounts/${id}/adjust`, { method: "POST", body: { correct_balance: toPiasters(e.target.v.value), reason: e.target.r.value } });
-        toast(`✓ الفرق: ${money(r.difference)} ج`); viewMoneyAccount(id); } catch (err) { toast(err.message, true); }
+      try { const r = await api(`/api/money/accounts/${id}/adjust`, { method: "POST", body: { correct_balance: toPiasters(e.target.v.value), reason: e.target.r.value, seen: a.balance } });
+        toast(`✓ الفرق: ${money(r.difference)} ج`); viewMoneyAccount(id); }
+      catch (err) { const moved = err.code === "balance_changed"; toast(err.message, true, moved ? 20000 : 0); if (moved) a.balance = err.details.balance; }
     });
   };
   wireRange("maRange", async (f, t) => {

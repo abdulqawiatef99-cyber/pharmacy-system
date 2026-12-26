@@ -897,6 +897,10 @@ MESSAGES.update({
         "ar": "الرصيد الافتتاحي لهذا الحساب مسجل من قبل: أي فرق بعده يُسجل بالجرد",
         "en": "This account's opening balance is already recorded: any later difference is recorded by a stock count",
     },
+    "money.balance_moved": {
+        "ar": "رصيد «{name}» في البرنامج تغيّر منذ فتحت الصفحة: كان {was} ج وهو الآن {now} ج. راجع المبلغ الذي كتبته، ثم سجّله",
+        "en": "The program's balance of {name} changed since you opened the page: it was {was} EGP and is now {now} EGP. Check the amount you typed, then record it",
+    },
     "money.balance_negative": {
         "ar": "الرصيد الصحيح لا يكون بالسالب في هذا الحساب: اكتب صفرًا أو أكثر",
         "en": "A corrected balance cannot be negative on this account: enter zero or more",

@@ -502,10 +502,18 @@ def post_opening(db: Database, ctx: Context, account: str, amount: int, *, sourc
     return {**get_account(db, ctx, account_id), "movement_id": mid, "replayed": False}
 
 
-def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: int, reason: str) -> dict:
+def _as_he_saw(name: str, now: int, seen: int | None) -> None:
+    """A balance written by hand is measured from the one its page showed (`seen`; an older screen sends none). When money moved in between, the
+    difference would be that money: a shift closed at the counter while he counted the treasury stood as his shortage. Nothing is written, as in
+    `reconcile.record`, and the words give both figures. Asked under the write lock."""
+    if seen is not None and (seen := _amount(seen, allow_zero=True, signed=True)) != now:
+        raise Conflict(msg("money.balance_moved", name=name, was=f"{seen / 100:,.2f}", now=f"{now / 100:,.2f}"), code="balance_changed", details={"balance": now})
+
+
+def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: int, reason: str, *, seen: int | None = None) -> dict:
     """The owner corrects an account's balance without counting it (e.g. the old program's figure was
     wrong): the difference is an opening adjustment, apart from count differences, with a required reason.
-    Owner only; audited. Kept out of the month's money in / out."""
+    Owner only; audited. Kept out of the month's money in / out. `seen`: the balance his page showed (`_as_he_saw`)."""
     if not is_owner(ctx):
         raise Forbidden(msg("money.opening_adjust_owner_only"), code="approval_required",
                         details={"permission": OWNER_DECISION, "label": "تسوية الرصيد الافتتاحي"})
@@ -519,6 +527,8 @@ def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: in
             raise ValidationFailed(msg("money.balance_negative"), code="account_negative")
         before = balance(db, ctx.org_id, account_id)
         diff = target - before
+        if diff:
+            _as_he_saw(a["name"], before, seen)
         mid = _post(db, ctx, account_id, diff, "opening_adjustment", ref_type="opening_adjustment", note=why,
                     check=False) if diff else None
         audit.record(db, ctx, "money.opening_adjustment", "money_account", account_id,
@@ -544,9 +554,9 @@ def check_openings(db: Database, ctx: Context, figures: dict[str, int]) -> dict:
     return {"rows": rows, "ok": all(r["ok"] for r in rows)}
 
 
-def count(db: Database, ctx: Context, account_id: str, counted: int, reason: str | None = None) -> dict:
+def count(db: Database, ctx: Context, account_id: str, counted: int, reason: str | None = None, *, seen: int | None = None) -> dict:
     """Count an account (cash in the treasury, the bank statement, the wallet's balance). A difference is
-    recorded with a required reason, like the shift difference."""
+    recorded with a required reason, like the shift difference. `seen`: the balance his page showed (`_as_he_saw`)."""
     ctx.require("cash.manage")
     ctx.require("cash.see_expected")
     counted = _amount(counted, allow_zero=True, signed=True)
@@ -557,6 +567,8 @@ def count(db: Database, ctx: Context, account_id: str, counted: int, reason: str
             raise ValidationFailed(msg("money.count_invalid"))
         expected = balance(db, ctx.org_id, account_id)
         diff = counted - expected
+        if diff:
+            _as_he_saw(a["name"], expected, seen)
         why = _note(reason, required=bool(diff), what="يوجد فرق في الحساب؛ اكتب سببه")
         # the first count after an opening taken from E-Stock measures the old program, not this month
         opening = _opening_of(db, ctx, account_id)
@@ -1128,7 +1140,7 @@ def statement(db: Database, ctx: Context, account: str, date_from: str | None = 
         d.update(day=_local_date(d["created_at"]).isoformat(), kind_label=label, balance=run,
                  meta=meta, external_amount=external)
         lines.append(d)
-    return {"account": {k: a[k] for k in ("id", "name", "kind", "is_active", "allow_negative")},
+    return {"account": {**{k: a[k] for k in ("id", "name", "kind", "is_active", "allow_negative")}, "balance": balance(db, ctx.org_id, aid)},
             "from": d1.isoformat(), "to": d2.isoformat(), "opening": opening, "closing": run, "lines": lines,
             "total_in": sum(max(0, x["external_amount"]) for x in lines),
             "total_out": sum(max(0, -x["external_amount"]) for x in lines)}

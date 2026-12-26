@@ -5032,13 +5032,13 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     async def money_count_view(req):
         b = await body(req)
         return J(money.count(db, ctx_of(req), req.path_params["id"], _int(b.get("counted"), "counted"),
-                             b.get("reason")), status_code=201)
+                             b.get("reason"), seen=None if b.get("seen") is None else _int(b["seen"], "seen")), status_code=201)
 
     @handler
     async def money_adjust_view(req):
         b = await body(req)
         return J(money.adjust_opening(db, ctx_of(req), req.path_params["id"], _int(b.get("correct_balance"), "amount"),
-                                      str(b.get("reason") or "")), status_code=201)
+                                      str(b.get("reason") or ""), seen=None if b.get("seen") is None else _int(b["seen"], "seen")), status_code=201)
 
     @handler
     async def money_routes_view(req):
