@@ -15,7 +15,7 @@ from app.catalog import service as cat
 from app.core.clock import local_today
 from app.procurement import suppliers
 from app.purchasing import entry_settings
-from app.purchasing.model import ExtractedLine, paper_total
+from app.purchasing.model import ExtractedLine
 from app.purchasing.service import Purchasing
 from tests.helpers import DBTestCase
 
@@ -24,7 +24,7 @@ FAR = (local_today() + timedelta(days=900)).strftime("%m/%Y")
 
 class TestPaperTotal(unittest.TestCase):
     def total(self, **k):
-        return paper_total(ExtractedLine(raw_name="Zan", **{n: Decimal(v) if isinstance(v, str) else v for n, v in k.items()}))
+        return ExtractedLine(raw_name="Zan", **{n: Decimal(v) if isinstance(v, str) else v for n, v in k.items()}).paper_total()
 
     def test_only_where_a_figure_is_not_kept_whole(self):
         self.assertEqual(self.total(qty=10000, unit_net_price="10.005"), 10_005_000)

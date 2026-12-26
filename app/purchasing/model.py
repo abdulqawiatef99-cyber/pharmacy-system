@@ -42,6 +42,18 @@ class ExtractedLine:
     sources: dict = field(default_factory=dict)
     confidence: dict = field(default_factory=dict)
 
+    def paper_total(self) -> int | None:
+        """What a line with no total of its own comes to by its figures as they are written, in piasters, rounded once. None where the program keeps
+        those figures whole, and works it out itself. A box is kept to the piaster and a discount to the hundredth of one per cent: 10.005 a box, kept
+        as 10.01, made ten thousand boxes fifty pounds dearer."""
+        if self.line_total is not None or not self.qty or self.qty <= 0:
+            return None
+        if self.unit_net_price is not None:
+            return None if (self.unit_net_price * 100) % 1 == 0 else to_piasters(self.unit_net_price * self.qty)
+        if self.public_price is None or self.discount_pct is None or (self.public_price * 100) % 1 == 0 and (self.discount_pct * 100) % 1 == 0:
+            return None
+        return to_piasters(self.public_price * self.qty * (100 - self.discount_pct) / 100)
+
 
 @dataclass
 class ExtractedInvoice:
@@ -165,19 +177,6 @@ def pct_to_bp(d: Decimal | None) -> int | None:
     if d is None:
         return None
     return int((d * 100).quantize(Decimal("1"), ROUND_HALF_UP))
-
-
-def paper_total(l: ExtractedLine) -> int | None:
-    """What a line with no total of its own comes to by its figures as they are written, in piasters, rounded once. None where the program keeps
-    those figures whole, and works it out itself. A box is kept to the piaster and a discount to the hundredth of one per cent: 10.005 a box, kept as
-    10.01, made ten thousand boxes fifty pounds dearer."""
-    if l.line_total is not None or not l.qty or l.qty <= 0:
-        return None
-    if l.unit_net_price is not None:
-        return None if (l.unit_net_price * 100) % 1 == 0 else to_piasters(l.unit_net_price * l.qty)
-    if l.public_price is None or l.discount_pct is None or (l.public_price * 100) % 1 == 0 and (l.discount_pct * 100) % 1 == 0:
-        return None
-    return to_piasters(l.public_price * l.qty * (100 - l.discount_pct) / 100)
 
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
