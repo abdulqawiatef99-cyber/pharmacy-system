@@ -1361,6 +1361,10 @@ MESSAGES.update({
         "ar": "خصم تحت التكلفة على {name}",
         "en": "Discount below cost on {name}",
     },
+    "money.discount_above_owed": {
+        "ar": "الخصم ({discount} ج) أكبر من المستحق على الحساب ({owed} ج): راجع الرصيد المكتوب وإشارته. وما زاد على المستحق يُسجَّل مع الفاتورة التالية",
+        "en": "The discount ({discount} EGP) is larger than what is owed on the account ({owed} EGP): check the balance typed and its sign. What is above it is recorded with the next invoice",
+    },
     "money.drawer_empty": {
         "ar": "النقدية في الخزينة لا تكفي للصرف: سجّل إيداعًا في الخزينة من «الشيفت» قبل الصرف",
         "en": "The drawer does not hold enough cash for this payout: record a deposit into the drawer from the Shift screen first",
