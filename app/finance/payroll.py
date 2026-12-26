@@ -17,7 +17,7 @@ from ..core.idempotency import AUTO_KEY_SECONDS
 from ..core.messages import month_read, msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
-from ..sales.service import local_today
+from ..sales.service import egp, local_today
 from ..core.clock import months_ahead, pharmacy_tz
 
 
@@ -125,7 +125,7 @@ def _payable(net: int) -> None:
     """No month is paid less than nothing. It was: «صُرف» closed the month, and what he still owed was written nowhere and taken off no
     other month. The words say the way there is: what is short goes on this month's bonus, and off the next month as a deduction."""
     if net < 0:
-        raise Conflict(msg("payroll.net_below_zero", short=f"{-net / 100:,.2f}"), code="net_below_zero", details={"net": net})
+        raise Conflict(msg("payroll.net_below_zero", short=egp(-net)), code="net_below_zero", details={"net": net})
 
 
 def set_pay(db: Database, ctx: Context, uid: str, monthly_salary: int, work_days: int) -> None:
@@ -162,7 +162,7 @@ def add_advance(db: Database, ctx: Context, uid: str, amount: int, month: str, n
         # the same press that came twice, whatever key each brought and whichever place he chose: an advance has no way back
         if db.one("SELECT 1 FROM staff_advances WHERE org_id=? AND user_id=? AND month=? AND amount=?"
                   " AND created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now',?)", (ctx.org_id, uid, month, amount, f"-{AUTO_KEY_SECONDS} seconds")):
-            raise Conflict(msg("payroll.advance_twice", amount=f"{amount / 100:,.2f}"), code="advance_twice")
+            raise Conflict(msg("payroll.advance_twice", amount=egp(amount)), code="advance_twice")
         aid = new_id()
         acc = None if src in (money.DRAWER, money.OUTSIDE) else src
         db.execute("INSERT INTO staff_advances (id, org_id, user_id, amount, month, note, created_by, account_id)"
