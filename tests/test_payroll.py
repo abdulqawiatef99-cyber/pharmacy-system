@@ -1,11 +1,14 @@
 """Attendance and payroll."""
 import threading
 import time
+import uuid
+from datetime import timedelta
 from unittest import mock
 
 from app.core import people
 from app.core.errors import Conflict, Forbidden, ValidationFailed
 from app.finance import expenses as fin, payroll as pay
+from app.sales.cash import CashDrawer
 from app.sales.service import local_today
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base
@@ -183,8 +186,14 @@ class TestAdvancesBooked(Base):
         self.assertEqual(self.booked(), [50000])
 
     def test_an_advance_larger_than_what_was_left_is_booked_in_full(self):
-        self.pay_with(advance=50000, bonus=10000)                 # net = -400.00: he owes the difference
-        self.assertLess(self.db.one("SELECT net FROM payroll WHERE user_id=?", (self.uid,))["net"], 0)
+        """He owes the difference, so the month is not closed on it (26/12/2026); with what is short on the bonus it is, and the whole
+        advance is booked."""
+        with self.assertRaises(Conflict) as e:
+            self.pay_with(advance=50000, bonus=10000)             # net = -400.00
+        self.assertEqual((e.exception.code, self.booked()), ("net_below_zero", []))
+        pay.approve(self.db, self.ctx, self.uid, self.month, bonus=10000 + 40000)
+        pay.pay(self.db, self.ctx, self.uid, self.month, "outside")
+        self.assertEqual(self.db.one("SELECT net FROM payroll WHERE user_id=?", (self.uid,))["net"], 0)
         self.assertEqual(self.booked(), [50000])
 
 
@@ -229,3 +238,134 @@ class TestAdvanceAfterApproval(Base):
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValidationFailed):
             pay.add_advance(self.db, self.ctx, self.uid, 20000, self.month, "سلفة", "bank")
+
+
+class TestNetBelowZero(APICase):
+    """A salary of 10.00 with 100.00 of advances was approved, and marked «صُرف» at -90.00: what he still owed was written nowhere, and the
+    next month opened with nothing on him (review of 26/12/2026). A day of work makes the whole salary here."""
+
+    def setUp(self):
+        super().setUp()
+        fin.ensure_defaults(self.db)
+        self.uid = people.add_user(self.db, self.ctx, username="asst", full_name="أحمد", password=PW, role_code="assistant")
+        now = local_today()
+        self.month, self.last = now.isoformat()[:7], (now.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+        pay.set_pay(self.db, self.ctx, self.uid, 100000, 1)                         # 1,000.00
+        for m in (self.last, self.month):
+            pay.fix_attendance(self.db, self.ctx, self.uid, f"{m}-01", "10:00", "18:00", "بيانات تجربة")
+        CashDrawer(self.db).open(self.ctx, 500000)
+        pay.add_advance(self.db, self.ctx, self.uid, 130000, self.last, "سلفة", "drawer")      # 1,300.00
+        self.http_login()
+
+    def post(self, **body):
+        return self.c.post("/api/staff", headers={**H, "Idempotency-Key": uuid.uuid4().hex, **body.pop("headers", {})}, json={"user_id": self.uid, **body})
+
+    def rows(self):
+        return [tuple(r) for r in self.db.all("SELECT month, net, status FROM payroll WHERE user_id=? ORDER BY month", (self.uid,))]
+
+    def booked(self):
+        return sorted(e["amount"] for e in fin.listing(self.db, self.ctx) if e["category"].startswith("رواتب"))
+
+    def drawer(self):
+        return CashDrawer(self.db).summary(self.ctx)["expected_cash"]
+
+    def test_the_approval_refuses_it_and_says_what_to_do(self):
+        r = self.post(action="approve", month=self.last)
+        self.assertEqual((r.status_code, r.json()["error"]["code"], r.json()["error"]["details"]), (409, "net_below_zero", {"net": -30000}))
+        for words in ("أقل من صفر بمبلغ 300.00 ج", "أيام الحضور والخصم", "زِد «مكافأة» هذا الشهر بهذا المبلغ", "وزِد «خصم» الشهر التالي بمثله"):
+            self.assertIn(words, r.json()["error"]["message"])
+        r = self.post(action="approve", month=self.last, headers={"X-UI-Lang": "en"})
+        self.assertRegex(r.json()["error"]["message"], r"300\.00 EGP below zero.* raise this month's bonus by this amount")
+        self.assertEqual((self.rows(), self.booked(), self.drawer()), ([], [], 370000))
+        self.assertEqual(self.db.one("SELECT count(*) n FROM audit_log WHERE action='payroll.approve'")["n"], 0)
+
+    def test_a_deduction_larger_than_the_salary_is_refused_too(self):
+        r = self.post(action="approve", month=self.month, deduction=100001)
+        self.assertEqual(r.json()["error"]["code"], "net_below_zero")
+        self.assertEqual(self.post(action="approve", month=self.month, deduction=100000).status_code, 200)     # nothing left is not less than nothing
+        r = self.post(action="approve", month=self.month, deduction=100100)                                     # and an approval that stands is not touched
+        self.assertEqual((r.status_code, self.rows()), (409, [(self.month, 0, "approved")]))
+
+    def test_one_approved_so_by_an_older_version_is_not_paid(self):
+        with mock.patch.object(pay, "_payable"):
+            pay.approve(self.db, self.ctx, self.uid, self.last)
+        self.assertEqual(self.rows(), [(self.last, -30000, "approved")])
+        r = self.post(action="pay", month=self.last, paid_from="drawer", expected_net=-30000)
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "net_below_zero"), r.text)
+        self.assertEqual((self.rows(), self.booked(), self.drawer()), ([(self.last, -30000, "approved")], [], 370000))
+
+    def test_the_way_the_words_say_is_right_to_the_piaster(self):
+        """1,300.00 in advances on a salary of 1,000.00, then the month after it: he is given two salaries in all, and the pharmacy books
+        what it gave."""
+        self.assertEqual(self.post(action="approve", month=self.last, bonus=30000).status_code, 200)
+        self.assertEqual(self.post(action="pay", month=self.last, paid_from="drawer").status_code, 200)
+        self.assertEqual(self.post(action="approve", month=self.month, deduction=30000).status_code, 200)
+        self.assertEqual(self.post(action="pay", month=self.month, paid_from="drawer").status_code, 200)
+        self.assertEqual(self.rows(), [(self.last, 0, "paid"), (self.month, 70000, "paid")])
+        self.assertEqual(self.booked(), [70000, 130000])                            # 2,000.00 in all: two salaries of 1,000.00
+        self.assertEqual(self.drawer(), 500000 - 200000)
+
+    def test_a_bonus_already_typed_is_raised_by_what_is_short(self):
+        r = self.post(action="approve", month=self.last, bonus=5000)
+        self.assertIn("أقل من صفر بمبلغ 250.00 ج", r.json()["error"]["message"])
+        self.assertEqual(self.post(action="approve", month=self.last, bonus=5000 + 25000).status_code, 200)
+        self.assertEqual(self.rows(), [(self.last, 0, "approved")])
+
+
+class TestAdvanceTwice(APICase):
+    """An advance leaves the drawer and has no way back; the same one twice within seconds was two of them."""
+
+    def setUp(self):
+        super().setUp()
+        fin.ensure_defaults(self.db)
+        self.uid, self.other = (people.add_user(self.db, self.ctx, username=u, full_name=u, password=PW, role_code="assistant") for u in ("asst", "asst2"))
+        now = local_today()
+        self.month, self.next = now.isoformat()[:7], (now.replace(day=1) + timedelta(days=32)).isoformat()[:7]
+        CashDrawer(self.db).open(self.ctx, 500000)
+        self.http_login()
+
+    def advance(self, key=True, **changes):
+        body = {"action": "advance", "user_id": self.uid, "amount": 20000, "month": self.month, "paid_from": "drawer", **changes}
+        return self.c.post("/api/staff", headers={**H, **({"Idempotency-Key": uuid.uuid4().hex} if key else {})}, json=body)
+
+    def state(self):
+        return (self.db.one("SELECT count(*) n FROM staff_advances")["n"], CashDrawer(self.db).summary(self.ctx)["expected_cash"])
+
+    def test_a_second_one_within_seconds_is_told_and_not_written(self):
+        self.assertEqual(self.advance().status_code, 200)
+        for label, again in (("another key", {}), ("no key at all", {"key": False}), ("another place", {"paid_from": "treasury"})):
+            with self.subTest(label):
+                r = self.advance(**again)
+                self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "advance_twice"), r.text)
+                self.assertIn("200.00 ج", r.json()["error"]["message"])
+                self.assertEqual(self.state(), (1, 480000))
+
+    def test_no_key_and_no_key(self):
+        self.assertEqual([self.advance(key=False).status_code for _ in range(2)], [200, 409])
+        self.assertEqual(self.state(), (1, 480000))
+
+    def test_another_one_is_another_one(self):
+        for changes in ({}, {"amount": 20001}, {"month": self.next}, {"user_id": self.other}):
+            self.assertEqual(self.advance(**changes).status_code, 200, changes)
+        self.assertEqual(self.state()[0], 4)
+        with self.db.transaction():
+            self.db.execute("UPDATE staff_advances SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-11 seconds')")
+        self.assertEqual(self.advance().status_code, 200)                           # the seconds are over: he is given another
+        self.assertEqual(self.state(), (5, 500000 - 5 * 20000 - 1))
+
+    def test_two_at_the_same_moment_write_one(self):
+        together, said = threading.Barrier(2), []
+
+        def give():
+            together.wait(5)
+            try:
+                pay.add_advance(self.db, self.ctx, self.uid, 20000, self.month, "سلفة", "drawer")
+                said.append("written")
+            except Conflict as e:
+                said.append(e.code)
+        both = [threading.Thread(target=give) for _ in range(2)]
+        for x in both:
+            x.start()
+        for x in both:
+            x.join(10)
+        self.assertEqual((sorted(said), self.state()), (["advance_twice", "written"], (1, 480000)))
