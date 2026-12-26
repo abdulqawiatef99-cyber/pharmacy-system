@@ -556,7 +556,8 @@ class Purchasing:
                 stale = [k for k in ("unit_net_price", "line_total") if src.get(k) in ("inferred", "allocated")] if bp != l["discount_bp"] else []
                 for k in stale:
                     src.pop(k)
-                    conf.pop(k, None)
+                    if conf.get(k, 1.0) >= validation.LOW_CONFIDENCE:        # what the paper holds there was not read: still a question, whatever the discount is
+                        conf.pop(k, None)
                 conf["discount_bp"] = 1.0
                 now = validation.derive_line({**l, **dict.fromkeys(stale), "discount_bp": bp, "field_sources": src, "field_confidence": conf})
                 self.db.execute("UPDATE purchase_invoice_lines SET discount_bp=?, unit_net_price=?, line_total=?, field_sources=?,"

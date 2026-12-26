@@ -216,6 +216,18 @@ class TestTheInvoiceAsks(Case):
         self.answer("percent")
         self.assertEqual(self.figures(), [(25, 7600, 76000), (50, 5970, 29850)])
 
+    def test_a_figure_that_nobody_could_read_is_asked_about_after_the_answer_too(self):
+        """The other reading works the net price out again, and what stands on the paper in its place was read by nobody still (Codex, 26/12/2026)."""
+        for name, field, typed in (("صافي السعر", "unit_net_price", 9975), ("الاجمالي", "line_total", 99750)):
+            self.head, self.rows = [*HEAD, name, "الصلاحية"], [["Zantab 20 tab", 10, 100, 0.25, "1O.50"]]
+            self.inv = self.imported()
+            for reading in ("percent", "fraction", "percent"):
+                d = self.answer(reading)
+                self.assertEqual([(i["code"], i["field"]) for i in d["issues"] if i["level"] == "error"], [("low_confidence", field)], (name, reading))
+            d = self.p.update_line(self.ctx, self.inv, d["lines"][0]["id"], {field: typed}, None)                    # he looks at the paper and types it
+            self.assertEqual(([i["code"] for i in d["issues"] if i["level"] == "error"], d["can_approve"]), ([], True))
+            self.assertEqual(self.answer("fraction")["lines"][0][field], typed)                                    # and it is his: no answer moves it
+
     def test_after_the_tax_of_the_items(self):
         """The button wrote its tax on the guess: the other reading keeps that tax as an edit of the discount does, and «undo» takes it away whole."""
         entry_settings.save_vat_button(self.db, self.ctx, {"vat_button": True})
