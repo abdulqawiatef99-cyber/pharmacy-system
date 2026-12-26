@@ -459,6 +459,7 @@ class CashDrawer:
         if not s:
             raise NotFound(msg("cash.shift_not_found"))
         _report_access(self.db, ctx, s)
+        moves = self._moves(shift_id)            # before the figures: what comes in between is then asked about at the close, never missed
         by_kind, split = shift_cash_lines(self.db, s)
         where, args = _sales_of(s)
         card = self.db.one("SELECT coalesce(sum(paid_card),0) c, coalesce(sum(paid_transfer),0) t, coalesce(sum(rounding),0) rd,"
@@ -470,7 +471,7 @@ class CashDrawer:
         # function the close refuses on: the number shown is the number that blocks (owner 10/12).
         courier_count, with_courier = courier_cash(self.db, ctx.org_id, s["branch_id"])
         expected = s["opening_cash"] + sum(by_kind.values())
-        out = {**dict(s), "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
+        out = {**dict(s), "moves": moves, "cash_by_kind": by_kind, "expected_cash": expected if s["status"] == "open"
                else s["expected_cash"], "card_total": card["c"], "transfer_total": card["t"], "credit_total": card["cr"],
                # U2-14: the shift's cash rounding, less what its returns gave back (review P2)
                "rounding_total": card["rd"] - sum(r.pop("rounding") for r in rets.values()) - _voided_elsewhere(self.db, s),
@@ -481,6 +482,10 @@ class CashDrawer:
                "card_refunds": rets["card"]["total"], "credit_refunds": rets["credit"]["total"],
                "transfer_refunds": rets["transfer"]["total"], "refund_payments": refund_payments}
         return redact_summary(ctx, out)
+
+    def _moves(self, shift_id: str) -> int:
+        """How many times money moved in this shift's drawer: it only grows, and it says no amount."""
+        return self.db.one("SELECT count(*) n FROM cash_movements WHERE shift_id=?", (shift_id,))["n"]
 
     def _expected(self, shift_id: str) -> int:
         s = self.db.one("SELECT opening_cash FROM cash_shifts WHERE id=?", (shift_id,))
@@ -524,13 +529,14 @@ class CashDrawer:
     def close(self, ctx: Context, counted_cash: int | None = None, note: str | None = None,
               denominations: dict | None = None, shift_id: str | None = None, *, float_left: int | None = None,
               to_account: str | None = None, handover: bool | None = None,
-              float_ack: bool | None = None) -> dict:
+              float_ack: bool | None = None, moves_seen: int | None = None) -> dict:
         """Close the open shift. Like E-Stock's «تقفيل درج الكاشير»: the counted cash minus the float left for
         the next shift (default: this shift's opening cash) moves to a money account (default the main
         treasury) in the same transaction (F105). When the money is handed to another person, he confirms
         with his own PIN (the approval on this request); the closer keeps it only if he may manage cash.
         shift_id: the shift the count screen showed. A count made for a shift another till has closed since
-        never closes the next one (#324 M2-06)."""
+        never closes the next one (#324 M2-06). moves_seen: `moves` of the summary that screen showed (an older
+        screen sends none): a sale from another device while he counted went into his difference, on his name."""
         ctx.require("cash.close")
         detail = None
         if denominations is not None:
@@ -544,6 +550,9 @@ class CashDrawer:
         with self.db.transaction():
             shift = self._for_close(ctx, shift_id)
             sid = shift["id"]
+            if moves_seen is not None and moves_seen != self._moves(sid):
+                # asked whether there is a difference or not: a cashier who may not see one learns nothing from it
+                raise Conflict(msg("cash.moved_while_counting"), code="shift_moved")
             # Owner 10/12: no close before the courier's cash is taken. The same count the shift screen shows, so
             # the number read on it is the number that blocks. Refused here, before any write (no status, no
             # movement, no audit, no transfer), and the retry key is released like any refusal, so the same close
@@ -702,7 +711,7 @@ class CashDrawer:
         own_closed = s["status"] == "closed" and s["closed_by"] == ctx.user_id
         if not (ctx.can("cash.see_expected") or own_closed):
             raise Forbidden(msg("cash.shift_report_owner"), code="forbidden")
-        full = {**dict(s)}
+        full = {**dict(s), "moves": self._moves(shift_id)}
         k, split = shift_cash_lines(self.db, s)
         where, args = _sales_of(s)
         sales = self.db.one("SELECT count(*) n, coalesce(sum(total),0) total, coalesce(sum(paid_card),0) card,"
