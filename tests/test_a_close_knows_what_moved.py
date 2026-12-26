@@ -75,8 +75,9 @@ const { chromium } = require('playwright');
   await form.locator('[name=note]').fill('ناقص خمسة'); await form.locator('[name=fl]').fill('100');
   out.other = await elsewhere(10000, 'one');
   await p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  await form.locator('button.big').scrollIntoViewIfNeeded(); const at = await p.evaluate(() => scrollY);
   const old = await form.elementHandle(); await form.locator('button.big').click(); out.refused = await toast();
-  await p.waitForFunction((el) => !el.isConnected, old); await form.waitFor(); await p.waitForTimeout(400);
+  await p.waitForFunction((el) => !el.isConnected, old); await form.waitFor(); await p.waitForFunction((y) => scrollY === y, at);     // he stays at his button
   out.expected.push(await expected());
   out.kept = [await box(20000).inputValue(), await box(5000).inputValue(), await box(2000).inputValue(), await box(500).inputValue(), await p.locator('#dTotal').innerText(),
     await form.locator('[name=note]').inputValue(), await form.locator('[name=fl]').inputValue()];
