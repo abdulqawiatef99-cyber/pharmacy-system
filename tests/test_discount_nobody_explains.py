@@ -87,8 +87,9 @@ class TestWhatTheFileSays(unittest.TestCase):
 
     def test_a_total_before_the_discount_says_nothing(self):
         """It is as near to a quarter of one per cent as to no discount at all: 0.25 was read so, silently, and the boxes entered at their full price."""
-        for name, gross in (("الاجمالي", 1000), ("صافي السعر", 100)):
-            self.assertEqual(read(HEAD + [name], ["Zantab 20 tab", 10, 100, 0.25, gross]), [(25, "0.25")], name)
+        for name, price, gross in (("الاجمالي", 100, 1000), ("صافي السعر", 100, 100), ("الاجمالي", 4, 40)):         # of a cheap box the quarter is one piaster
+            self.assertEqual(read(HEAD + [name], ["Zantab 20 tab", 10, price, 0.25, gross]), [(25, "0.25")], (name, price))
+        self.assertEqual(read(HEAD + ["صافي السعر"], ["Zantab 20 tab", 10, 100, 0.25, 72]), [(25, "0.25")])          # nor does a net with something else taken off it
 
     def test_a_net_with_the_tax_in_it_says_nothing(self):
         """12.4% off and 14% on top come back to the price less an eighth of one per cent, by chance: 0.124 was read as that, silently."""
@@ -96,6 +97,8 @@ class TestWhatTheFileSays(unittest.TestCase):
         self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.124, 99.86]), [(Decimal("12.400"), "0.124")])
         self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.1235, 99.92], ["Zancap 20 cap", 5, 60, 0.2, 54.72], ["Zansyr 60 ml", 1, 40, 0.3, 31.92]),
                          [(Decimal("12.3500"), "0.1235"), (20, "0.2"), (30, "0.3")])
+        # one that fits to the piaster by chance, beside one that fits nothing: the figures of this sheet hold something else
+        self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.1239, 99.88], ["Zancap 20 cap", 5, 60, 0.2, 54.72]), [(Decimal("12.3900"), "0.1239"), (20, "0.2")])
         # taxed lines beside the others of a sheet of half per cents: more of its lines fit than fit nothing
         self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.5, 99.5], ["Zancap 20 cap", 5, 60, 0.5, 59.7], ["Zansyr 60 ml", 1, 40, 0.5, 45.37]),
                          [(Decimal("0.5"), None)] * 3)
@@ -106,6 +109,8 @@ class TestWhatTheFileSays(unittest.TestCase):
         for foot in (1300, 1296.6, 1100, 480):      # before the discounts; as per cents; with something else in it; of another paper
             self.assertEqual(read(HEAD, *rows, ["الإجمالي", "", foot, ""]), [(25, "0.25"), (30, "0.3")], foot)
         self.assertEqual(read(HEAD, ["Zantab 20 tab", 10, "", 0.25], ["الإجمالي", "", 750, ""]), [(25, "0.25")])       # no price: nothing to add up
+        for foot, said in ((996, None), (1000, "0.004")):                                                              # 0.4% off is near to nothing off
+            self.assertEqual(read(HEAD, ["Zantab 20 tab", 10, 100, 0.004], ["الإجمالي", "", foot, ""]), [(Decimal("0.4"), said)], foot)
 
 
 class Case(DBTestCase):
