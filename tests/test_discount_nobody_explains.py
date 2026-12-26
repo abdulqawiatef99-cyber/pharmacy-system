@@ -108,6 +108,13 @@ class TestWhatTheFileSays(unittest.TestCase):
         self.assertEqual(read(HEAD, *rows, ["الإجمالي", "", 960, ""]), [(25, None), (30, None)])                     # 750 + 210: it is what they pay
         for foot in (1300, 1296.6, 1100, 480):      # before the discounts; as per cents; with something else in it; of another paper
             self.assertEqual(read(HEAD, *rows, ["الإجمالي", "", foot, ""]), [(25, "0.25"), (30, "0.3")], foot)
+
+    def test_a_line_with_no_discount_is_in_that_total_too(self):
+        """Its nought was divided into a number that cannot be added to money, and the whole file was refused with no reason (the reader of #1057)."""
+        for none, reads in ((0, 0), (0.0, 0), ("0", 0), (None, None), ("", None), ("-", None)):
+            rows = [["Zantab 20 tab", 10, 100, 0.25], ["Zancap 20 cap", 5, 60, none]]
+            self.assertEqual(read(HEAD, *rows, ["الإجمالي", "", 1050, ""]), [(25, None), (reads, None)], none)          # 750 + 300
+            self.assertEqual(read(HEAD, *rows, ["الإجمالي", "", 1300, ""]), [(25, "0.25"), (reads, None)], none)
         self.assertEqual(read(HEAD, ["Zantab 20 tab", 10, "", 0.25], ["الإجمالي", "", 750, ""]), [(25, "0.25")])       # no price: nothing to add up
         for foot, said in ((996, None), (1000, "0.004")):                                                              # 0.4% off is near to nothing off
             self.assertEqual(read(HEAD, ["Zantab 20 tab", 10, 100, 0.004], ["الإجمالي", "", foot, ""]), [(Decimal("0.4"), said)], foot)
