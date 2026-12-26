@@ -507,7 +507,8 @@ def _as_he_saw(name: str, now: int, seen: int | None) -> None:
     difference would be that money: a shift closed at the counter while he counted the treasury stood as his shortage. Nothing is written, as in
     `reconcile.record`, and the words give both figures. Asked under the write lock."""
     if seen is not None and (seen := _amount(seen, allow_zero=True, signed=True)) != now:
-        raise Conflict(msg("money.balance_moved", name=name, was=f"{seen / 100:,.2f}", now=f"{now / 100:,.2f}"), code="balance_changed", details={"balance": now})
+        from ..sales.service import egp
+        raise Conflict(msg("money.balance_moved", name=name, was=egp(seen), now=egp(now)), code="balance_changed", details={"balance": now})
 
 
 def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: int, reason: str, *, seen: int | None = None) -> dict:

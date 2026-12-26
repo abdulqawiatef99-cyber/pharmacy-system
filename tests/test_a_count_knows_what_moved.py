@@ -59,6 +59,14 @@ class TestACountKnowsWhatMoved(DBTestCase):
             money.count(self.db, self.ctx, wallet, 0, seen=0)
         self.assertEqual(e.exception.details, {"balance": 20_000})
 
+    def test_an_account_below_zero_is_said_as_it_is(self):
+        """a bank account that may stand below nothing"""
+        bank = money.create_account(self.db, self.ctx, "بنك تجربة", "bank", allow_negative=True)["id"]
+        money.transfer(self.db, self.ctx, bank, self.t, 105)
+        with self.assertRaises(Conflict) as e:
+            money.count(self.db, self.ctx, bank, 0, seen=-5)
+        self.assertIn("كان -0.05 ج وهو الآن -1.05 ج", e.exception.message)
+
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
