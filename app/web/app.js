@@ -11853,6 +11853,8 @@ function drawPos(tabs) {
     if (given != null) scanMissed(v, res, res.length > 1 ? "الكود على أكثر من صنف: اختر الصنف من النتائج"
       : !res.length ? "الكود غير مسجل على أي صنف" : res[0].expired_qty > 0 ? "منتهية الصلاحية لا تُباع" : "رصيده في البرنامج صفر", saleId);
     if (left) return notAdded();
+    // the one he named has run out, and he is at the next name already: its words leave the search and he is told. Its line on the screen would be wiped by the next one's
+    if (press && found.gone && q.value !== press.words) { asked.delete(press); wordsUsed(press); return void toast(`«${itemText(found.gone)}»: الصنف الذي كتبته ليس منه ما يُباع الآن.`, true); }
     shown = res;                                            // what Enter takes is on the screen: a refused scan has answers too, and draws none
     // a code that is on no item says so, and offers the name search: it never quietly becomes the nearest item
     $("#posRes").innerHTML = (found.hint && !res.length
@@ -11896,6 +11898,7 @@ function drawPos(tabs) {
     $("#posRes").style.setProperty("--res-top", `${Math.round($("#posRes").getBoundingClientRect().top)}px`);      // down to the edge of the screen from where it stands (app.css)
     pick = onEnter; walked = false; shownFor = v; markPick();
     if (live) q.dataset.searched = v;                                   // Enter now adds the first result shown
+    if (press && found.gone) overwritten(q);
     if (!live && (isScan || scanned)) return false;       // an unresolved scan needs the cashier's attention
   };
   q.addEventListener("input", () => {
@@ -12425,6 +12428,9 @@ function addItem(item, packs, units, scanned = false, note = "", box = null, sid
   return trackPosAdd(Object.assign(work, { sid: on }));
 }
 
+// Words that brought no box stand in the search, for he has to look; the next name is typed over them, and is not joined to them («BexilanRobexin»)
+const overwritten = (q) => { if (document.activeElement === q) q.select(); };
+
 // The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
 // that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
 // press: an Enter whose search was on its way until now. Its words stand in the box still, and what he has typed behind them, or over them, is the next name.
@@ -12442,6 +12448,7 @@ function wordsUsed(press) {
     end();
     if (since || q.value) return false;
     q.value = words; if (searched) q.dataset.searched = searched;
+    overwritten(q);
     return true;
   } };
 }

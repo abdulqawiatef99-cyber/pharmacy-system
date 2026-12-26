@@ -21,7 +21,8 @@ PW = "Seller-Pass-2026"
 #        name, code, how many are left, more
 SHELF = (("Kolbarin 20 tab", "6220000000204", 60, {"active_ingredient": "kolbarin"}), ("Kolzeta 10mg 20 tab", "6220000000044", 60, {}), ("Zeta 5mg 20 tab", "6220000000501", 60, {}),
          ("Probemol 20 tab", "6220000000105", 60, {"active_ingredient": "kolbarin"}), ("Corvanol 5mg 30 tab", "6220000000068", 60, {}), ("Corvanol 10mg 30 tab", "6220000000075", 60, {}),
-         ("Lastbox 20 tab", "6220000000112", 1, {}), ("Stripanol 30 tab", "6220000000129", 60, {"pack_size": 3, "base_unit_name": "شريط"}), ("Quickanol 20 tab", "6220000000136", 60, {"quick_pin": 1}))
+         ("Lastbox 20 tab", "6220000000112", 1, {}), ("Stripanol 30 tab", "6220000000129", 60, {"pack_size": 3, "base_unit_name": "شريط"}), ("Quickanol 20 tab", "6220000000136", 60, {"quick_pin": 1}),
+         ("Nonemol 20 tab", "6220000000143", 0, {}))
 
 SAID = r"""
   await go('#/pos'); await quiet();
@@ -91,6 +92,10 @@ PRESSES = HEAD + SAID + r"""
     await next(); await type('Lastbox'); const i = hold('items'); await enter(); await i.came; await shelf(-1); i.go(); await quiet(); const o = out.early = { box: await box(), said: await said() };
     // and with the next box scanned over its words before that answer
     await hush(); await shelf(1); const j = hold('items'); await enter(); await j.came; await shelf(-1); await scan(PLAIN); await answered(); j.go(); await quiet(); Object.assign(o, { left: await box(), named: await said() }); await shelf(1); }
+  { // words that brought no box are written over by the next name, and never joined to it: refused by the server; run out, and he had typed nothing; run out, and he was at the next name
+    const sale = await next(); await list('Lastb'); await shelf(-1); await enter(); await quiet(); const o = out.over = { sale, refused: await box() }; await type('Kolzeta'); await listed(); o.after = await box(); await shelf(1); await all(); await hush();
+    await type('Nonemol'); await enter(); await quiet(); Object.assign(o, { none: await box(), says: await p.innerText('#posRes') }); await type('Kolz'); await listed(); o.next = await box(); await all(); await hush();
+    await type('Nonemol'); const i = hold('items'); await enter(); await i.came; await type('Kolz'); i.go(); await quiet(); await type('eta'); await listed(); Object.assign(o, { whole: await box(), told: await said() }); await enter(); await quiet(); o.bill = await bill(); }
   { // the next box is scanned, and the answer comes in the middle of its code
     const sale = await next(); await list('Probem'); const h = hold('line'); await enter(); await h.came; await keys(PLAIN.slice(0, 9)); h.go(); await answered(); await quiet(); await keys(PLAIN.slice(9) + '\n', 0); await quiet(); out.code = { sale, bill: await bill(), box: await box() }; }
   { // the same, when the first was an Enter before its list, and its words stood in the box
@@ -113,6 +118,8 @@ class TestTheNextNameIsHis(APICase):
         self.label = None                                          # what the shop's own label carries: letters and figures
         for name, code, qty, more in SHELF:
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 6000, **more}, barcodes=[code], force=True)
+            if not qty:
+                continue
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
                 inv.post_movement(self.db, self.ctx, item_id=item, qty_delta=qty, batch_id=lot, movement_type="purchase", unit_cost=Decimal("5"))
@@ -194,6 +201,11 @@ class TestTheNextNameIsHis(APICase):
             self.assertEqual((got["next"], got["named"]), ("Kolzeta", f"«LASTBOX 20 TAB»: {got['said']}"))
             self.assertEqual((got["bill"], self.lines(got["sale"])), (["KOLZETA"], ["KOLZETA"]))
             self.assertEqual((out["early"]["box"], out["early"]["said"], out["early"]["left"], out["early"]["named"]), ("Lastbox", got["said"], "", got["named"]))
+        with self.subTest("words that brought no box"):
+            got = out["over"]
+            self.assertEqual((got["refused"], got["after"], got["none"], got["next"], got["whole"], got["bill"], self.lines(got["sale"])), ("Lastb", "Kolzeta", "Nonemol", "Kolz", "Kolzeta", ["KOLZETA"], ["KOLZETA"]))
+            self.assertIn("ليس منه ما يُباع الآن", got["says"])
+            self.assertEqual(got["told"], "«NONEMOL 20 TAB»: الصنف الذي كتبته ليس منه ما يُباع الآن.")
         for name, second in (("code", "KOLZETA"), ("codeEarly", "KOLZETA"), ("label", self.label[1])):
             with self.subTest(name):
                 want = sorted([second, "PROBEMOL"])
