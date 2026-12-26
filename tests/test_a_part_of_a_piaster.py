@@ -32,7 +32,7 @@ class TestPaperTotal(unittest.TestCase):
         self.assertEqual(self.total(qty=10000, public_price="20", discount_pct="17.857142857"), 16_428_571)
         self.assertEqual(self.total(qty=100, public_price="20.005", discount_pct="10"), 180_045)
         for whole in ({"qty": 5, "unit_net_price": "10.05"}, {"qty": 5, "public_price": "20", "discount_pct": "17.85"}, {"qty": 5, "unit_net_price": "10.005", "line_total": "50.03"},
-                      {"unit_net_price": "10.005"}, {"qty": 0, "unit_net_price": "10.005"}, {"qty": -5, "unit_net_price": "10.005"}, {"qty": 5, "public_price": "20.005"}):
+                      {"unit_net_price": "10.005"}, {"qty": 0, "unit_net_price": "10.005"}, {"qty": -5, "unit_net_price": "10.005"}, {"qty": 5, "unit_net_price": "10.005", "confidence": {"line_total": 0.0}}, {"qty": 5, "public_price": "20.005"}):
             self.assertIsNone(self.total(**whole), whole)
 
 
