@@ -60,6 +60,18 @@ class TestTheOrder(APICase):
                  ("فيكسوميل بلس 30 كبسولة", "فيكسوميل بلسم 200 مل", "فيكسوميل بلس", "بلس فيكسوميل"), ("Vexomil K cap", "Vexomil kids", "vexomil k", "k vexomil"), ("Vexomil D 1000 iu cap", "Vexomil duo cap", "vexomil d", "cap vexomil d"),
                  ("فيكسوميل سي 20 كبسولة", "فيكسوميل سيرين كبسول", "فيكسوميل سي", "كبسول فيكسوميل سي"), ("دو فيكسا نقط 10 مل", "دوكساميل نقط", "دو نقط", "نقط دو"),
                  ("Vexor plus", "Vexor plusidol", "vexor plus", "رثءخق حمعس"))                                                    # and with the keyboard left on Arabic
+        self.his_own_first_and_said_when_finished(pairs)
+
+    def test_a_letter_that_its_card_writes_before_a_number(self):
+        """The program keeps «M 2/500» as «m2/500» (b12 is not b6), and he types «vexaryl m»: his letter stood whole in no name, and the shorter name of the two went on
+        the bill, Vexaryl max (26/12/2026). In each pair the other card has the shorter name."""
+        self.his_own_first_and_said_when_finished((
+            ("Vexaryl M 2/500 mg 30 tab", "Vexaryl max 500 mg tab", "vexaryl m", "m vexaryl", "vexaryl m tab", "tab vexaryl m", "رثءشقغم ة"),
+            ("Razol K 80/12.5 mg cream", "Razol kids cream", "razol k", "cream razol k", "k razol cream"), ("Syrup kobarel D 5 mg 120 ml", "Syrup kobarel duo", "kobarel d", "syrup kobarel d"),
+            ("Vexomil K-10 capsules 30 pieces", "Vexomil kids cap", "vexomil k", "vexomil k cap"), ("Vexorin B 12 ampoules 5 pieces", "Vexorin baby amp", "vexorin b", "vexorin b amp"),
+            ("فيكسوران K 10 اقراص 30 قرص", "فيكسوران kids قرص", "فيكسوران k", "k فيكسوران")))
+
+    def his_own_first_and_said_when_finished(self, pairs):
         self.shelve(*(name for own, longer, *_ in pairs for name in (longer, own)))
         for finished in (False, True):
             if finished:
@@ -94,6 +106,12 @@ class TestTheOrder(APICase):
         self.assertEqual(rank("zo", "Zo 5 mg"), rank("zo", "Zokahel 5 mg"))                                                         # two letters are no whole name yet
         self.assertGreater(rank("corbac zok k", "Zokam night corbac kids"), rank("corbac zok k", "Zok k corbacmol"))                    # and more than two short ones
         self.assertEqual(rank("zokab nov", "Corbac", code="ZOKAB NOV"), rank("zokab nov", "Novam zokabel 5 mg"))                      # its code: as the least of the names
+        whole, before_a_number, begins = (rank("zok b", name) for name in ("Zok B complex 30 cap", "Zok B 12 amp", "Zok baby"))                 # a letter before its number: between the two
+        self.assertTrue(whole > before_a_number > begins)
+        for q, *alike in (("zok k", "Zok K2 cap", "Zok kids"), ("g zok", "Zok 1 g 14 tab", "Zok gel"), ("c zok", "Zok F.C 20 tab", "Zok cold")):         # one word with its number; a gram; film coated
+            self.assertEqual(*(rank(q, name) for name in alike), q)
+        self.assertGreater(rank("zok k", "Zok kids"), rank("zok k", "Zokam K 10 tab"))                                                 # and less than any whole word
+        self.assertGreater(rank("زوك k", "Zok 10 mg", name_ar="زوك K 10 مجم"), rank("زوك k", "Zok 5 mg", name_ar="زوك kids 5 مجم"))        # in either name
         self.assertGreater(rank("e3796", "Zoka", code="E3796"), 0)
         self.assertLess(rank("e3796", "Zoka", code="E3796"), rank("zoka", "Zokahel"))
 
@@ -102,6 +120,19 @@ class TestTheOrder(APICase):
             cat.create_item(self.db, self.ctx, {"name_en": en, "name_ar": ar, "public_price": 1000}, force=True)
         self.assertEqual([search(self.db, self.ctx, q)["items"][0]["name_en"] for q in ("فيكا كريم", "vexa cream", "zorel 10", "zorel 100", "zok tab", "zok")],              # as a purchase and the items' list ask
                          ["Vexa moisturizing cream 100 gm tube"] * 2 + ["Zorel 10 mg 200 effervescent tab", "Zorel 100 ml syrup", SHELF[4], SHELF[4]])
+
+    def test_the_list_of_a_purchase_reads_a_letter_and_a_number_as_the_sale_does(self):
+        order = lambda q: [i["name_en"] for i in search(self.db, self.ctx, q)["items"]]                                           # noqa: E731
+        for name in ("Vexan baby", "Vexan B 12 ampoules", "Vexan B complex capsules", "Vexan 1 g 14 tablets with film", "Vexan gel 30 gm tube", "Zanil 100 mg tab", "Zanil 10 mg 200 effervescent tab"):
+            cat.create_item(self.db, self.ctx, {"name_en": name, "public_price": 1000}, force=True)
+        self.assertEqual(order("vexan b")[:3], ["Vexan B complex capsules", "Vexan B 12 ampoules", "Vexan baby"])                        # the longest first
+        self.assertEqual(order("g vexan"), ["Vexan gel 30 gm tube", "Vexan 1 g 14 tablets with film"])                               # a gram is no letter of the name: the shorter
+        cat.create_item(self.db, self.ctx, {"name_en": "Vexan forte 20 mg", "name_ar": "فيكسان K 20 مجم كبسول", "public_price": 1000}, force=True)      # the letter stands in its Arabic name alone
+        for name in ("Vexanol K 500 mg", "Vexan K 10 effervescent tablets", "Vexan kids"):
+            cat.create_item(self.db, self.ctx, {"name_en": name, "public_price": 1000}, force=True)
+        self.assertEqual(order("k vexan"), ["Vexan forte 20 mg", "Vexan K 10 effervescent tablets", "Vexan kids", "Vexanol K 500 mg"])     # his brand and his letter, then one of the two: the shorter
+        for q in ("zanil 10 tab", "tab zanil 10"):                                                                              # a number he typed is that number, with a shape beside it too
+            self.assertEqual(order(q), ["Zanil 10 mg 200 effervescent tab", "Zanil 100 mg tab"], q)
 
     def test_what_he_has_not_finished_typing_is_as_it_was(self):
         """No word of it stands whole in any name: the shortest name first; and «%» stands for the letters he is not sure of."""

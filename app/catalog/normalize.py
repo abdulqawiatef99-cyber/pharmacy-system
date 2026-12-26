@@ -163,6 +163,16 @@ def normalize_text(s: str | None) -> str:
     return _N_SPACES.sub(" ", s).strip()
 
 
+_LETTER, _DIGIT = "a-z\u0621-\u064a\u066e-\u06d3", "0-9\u0660-\u0669"
+
+
+def letter_apart(letter: str) -> str:
+    """«Vexaryl M 2/500» is kept as «vexaryl m2/500», for b12 is not b6; but its card writes the letter by itself, and so does whoever types that name
+    without its number. A word, the letter, a number: after a number it may be a gram («1 g 14 tab»), after a letter the end of «F.C.», and «K2» is one word.
+    The pattern of it in a name in small letters, for `re.search` and, between two stars, for GLOB: they read these brackets alike."""
+    return f"[{_LETTER}{_DIGIT}][{_LETTER}][^{_LETTER}{_DIGIT}]{letter}[^{_LETTER}{_DIGIT}][{_DIGIT}]"
+
+
 _GLUED = re.compile(r"^\D*?([^\W\d_]+)[.,]" + _MEASURE)
 _SHORTENED = frozenset("tab tabs tablet tablets cap caps capsule capsules amp amps ampoule ampoules vial vials syr syrup susp supp inj sach sachet sachets drop drops oint crm cream gel"
                        " sol spray fc no pcs قرص اقراص كبسول كبسوله كبسولات امبول امبولات فيال شراب معلق كريم مرهم جل لبوس اقماع كيس اكياس نقط حقن حقنه".split())

@@ -18,7 +18,7 @@ from ..core.numbers import normalize_digits
 from ..core.permissions import Context
 from ..db import Database
 from . import gs1
-from .normalize import normalize_barcode, normalize_text, parse_name, spelling_key, spelling_sql
+from .normalize import letter_apart, normalize_barcode, normalize_text, parse_name, spelling_key, spelling_sql
 
 log = logging.getLogger("pharm.search")
 
@@ -143,11 +143,14 @@ def _by_name(db: Database, org_id: str, q: str, limit: int, category: str | None
     own = parse_name(q).core_tokens if len(whole) > 2 else ()
     words = [f" {w} " for w in (p.strip("%") for p in pats) if w in own or w.isdigit()]
     standing = " + ".join(["(instr(' ' || name_norm || ' ' || coalesce(name_ar_norm,'') || ' ', ?) > 0)"] * len(words))
+    # then the card that writes his letter by itself before a number, which stands glued to it in `name_norm`: «Vexaryl M 2/500» came after «Vexaryl Max» (26/12/2026)
+    letters = [w for w in own if len(w) == 1 and "a" <= w <= "z"]
+    apart = " + ".join(["(instr(' ' || name_norm || ' ' || coalesce(name_ar_norm,'') || ' ', ?) = 0 AND lower(coalesce(name_en,'') || '  ' || coalesce(name_ar,'')) GLOB ?)"] * len(letters))
     rows = db.all(f"SELECT * FROM items WHERE org_id=? AND status='active' AND {where}{csql}"
                   " ORDER BY (name_norm=? OR coalesce(name_ar_norm,'')=?) DESC,"
                   " (substr(name_norm,1,length(?))=? OR substr(coalesce(name_ar_norm,''),1,length(?))=?) DESC,"
-                  f" (name_norm LIKE ? OR coalesce(name_ar_norm,'') LIKE ?) DESC, {standing + ' DESC, ' if words else ''}length(name_norm)"
-                  " LIMIT ?", (org_id, *params, *cparams, whole, whole, whole, whole, whole, whole, first, first, *words, limit))
+                  f" (name_norm LIKE ? OR coalesce(name_ar_norm,'') LIKE ?) DESC, {standing + ' DESC, ' if words else ''}{apart + ' DESC, ' if letters else ''}length(name_norm)"
+                  " LIMIT ?", (org_id, *params, *cparams, whole, whole, whole, whole, whole, whole, first, first, *words, *(v for w in letters for v in (f" {w} ", f"*{letter_apart(w)}*")), limit))
     return [dict(r) for r in rows]
 
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from ..catalog.normalize import normalize_text, parse_name
+from ..catalog.normalize import letter_apart, normalize_text, parse_name
 from ..core.numbers import normalize_digits
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -62,6 +62,7 @@ class Typed:
         text = as_written(said)
         self.words = _words(text)
         self.name = parse_name(said).core_tokens if len(text) > 2 else []      # without its strength and its shape: «حقن» and «حقنه» are one. A letter or two alone: still typing
+        self.letters = {w: re.compile(letter_apart(w)) for w in self.name if len(w) == 1 and "a" <= w <= "z"}
         self.numbers = [Decimal(n) for n in (w.strip("%") for w in self.words) if _NUMBER.fullmatch(n)]
         self.phrase = re.compile(r"(?:^|[\s/])" + re.escape(text) + (r"(?!\.?\d)" if text[-1:].isdigit() else ""))
 
@@ -69,10 +70,12 @@ class Typed:
         """0: a guess. More: he named it, and the more the better: his words as he typed them (4) before the same words apart (2), at the
         beginning of the name (6: «valsan» is VALSAN before CO-VALSAN), and a long word that is a whole word there (+1: CORBAC before
         CORBACMOL). What came by its code, its barcode or its label is named (2). Of two that are named alike, the one in which more of the
-        words of his name stand whole, however short: ZOKA before ZOKAHEL, CREAM ZOKA before CREAM ZOKAHEL, ZOKA K before ZOKA KIDS."""
+        words of his name stand whole, however short: ZOKA before ZOKAHEL, CREAM ZOKA before CREAM ZOKAHEL, ZOKA K before ZOKA KIDS. Of two
+        that are alike in that too, the one that writes his letter by itself before a number: ZOKA K 10 after ZOKA K and before ZOKA KIDS."""
         if self.guess or item.get("match") == "spelling":
             return 0
-        step = len(self.name) + 1                          # all his words whole are less than any other step
+        one = len(self.name) + 1                           # a word that is whole there: more than all his letters before their numbers
+        step = one * one                                   # and all his words whole are less than any other step
         found = [(name, norm or normalize_text(name)) for name, norm in ((item.get("name_en") or item.get("name_ar"), item.get("name_norm")),
                                                                          (item.get("name_ar"), item.get("name_ar_norm")))]      # as the search reads them
         names = [as_written(name) if name and _ODD.search(name) else norm for name, norm in found if norm]
@@ -83,7 +86,8 @@ class Typed:
                 return 0
             at = [m.start() for m in map(self.phrase.search, names) if m]
             better = (2 if not at else 6 if 0 in at else 4) + all(w in have for w in self.name if len(w) >= WHOLE_WORD)
-            return better * step + sum(w in have for w in self.name)
+            apart = {w for w, by_itself in self.letters.items() if any(name and by_itself.search(name.lower()) for name, _ in found)}
+            return better * step + sum(one if w in have else w in apart for w in self.name)
         code = (item.get("code") or "").lower()
         if self.code in (code, code.removeprefix("e"), str(item.get("id"))[-12:]):
             return 2 * step
