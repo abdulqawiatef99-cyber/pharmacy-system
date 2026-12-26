@@ -89,6 +89,8 @@ MESSAGES = {
     "same_item_other_expiry": "الصنف موجود في سطر تاني بصلاحية مختلفة (عادي: تشغيلتين)",
     "extra_discount_too_large": "الخصم الإضافي على الفاتورة أكبر من إجمالي الأصناف",
     "negative_total": "إجمالي الفاتورة بالسالب — راجع الخصم الإضافي وإجماليات الأسطر",
+    "discount_takes_all": "الخصم الإضافي أخذ ثمن الأصناف كله، فتدخل العلب المدفوعة المخزون بتكلفة صفر. راجع الخصم."
+                          " والمجاني فعلًا يُكتب في «البونص» بجوار المدفوع من الصنف نفسه، أو يُضاف من «تسوية الرصيد» في بطاقة الصنف",
     "tax_above_total": "الضريبة المشمولة أكبر من إجمالي السطر",
     "negative_amount": "قيمة بالسالب (سعر أو ضريبة أو إجمالي) — صحّحها، ومرتجع المورد يُسجَّل من شاشة المرتجعات",
     "positive_cost": "تكلفة السطر المدفوع لازم تكون أكبر من صفر؛ سجّل الكمية المجانية في البونص",
@@ -333,6 +335,13 @@ def allocated_unit_cost(amount: int, gross: int, total: int, units: int, all_uni
     return (share / 100 / units).quantize(Decimal("0.000001"), ROUND_HALF_UP)
 
 
+def nothing_left(paid: int, cost: Decimal | int) -> bool:
+    """Packs that were paid for and would stand at no cost, because the invoice's own discount took all of their price. They pull the
+    average cost of the packs on the shelf down with them, and what is sold after it shows a profit nobody made; a line at no price is
+    refused for the same (`positive_cost`)."""
+    return paid > 0 and cost == 0
+
+
 def qty_ceiling_message(qty: int | None = None) -> str:
     if qty is None:
         return ("إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة ومش مقبول."
@@ -536,6 +545,8 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
                 extra_discount=invoice.get("extra_discount"), lines_amount=lines_amount)
         elif comp < 0:
             add("error", "negative_total", None, None, computed=comp)
+        elif draft and nothing_left(lines_amount, comp):
+            add("error", "discount_takes_all", None, "extra_discount", extra_discount=invoice.get("extra_discount"), lines_amount=lines_amount)
     declared = invoice.get("declared_total")
     if declared is None:
         add("warning", "total_missing")

@@ -3,7 +3,9 @@ from datetime import timedelta
 
 from app.core import accounts, notify, people
 from app.core.errors import Forbidden, ValidationFailed
-from app.finance import expenses as fin
+from app.finance import expenses as fin, payroll
+from app.sales.cash import CashDrawer
+from app.sales.service import local_today
 from tests.test_api import APICase, H
 from tests.test_cashier_acceptance import Base, T
 from tests.helpers import today
@@ -82,6 +84,46 @@ class TestExpenses(Base):
         self.assertEqual({x["id"] for x in fin.listing(self.db, self.a)}, {b["id"]})   # employees: their own only
         with self.assertRaises(ValidationFailed):
             fin.record(self.db, self.ctx, category_id=self.cat, amount=100, paid_from="outside", spent_on="2026-13-01")
+
+
+class TestADayThatHasNotCome(APICase):
+    """20.00 left the drawer on an expense of 01/01/2099: no report of the day or of the month ever showed it (review of 26/12/2026)."""
+
+    def setUp(self):
+        super().setUp()
+        fin.ensure_defaults(self.db)
+        self.cat = fin.categories(self.db, self.ctx)[0]["id"]
+        CashDrawer(self.db).open(self.ctx, 100000)
+        self.http_login()
+
+    def post(self, day, **headers):
+        return self.c.post("/api/expenses", json={"category_id": self.cat, "amount": 2000, "paid_from": "drawer", "spent_on": day}, headers={**H, **headers})
+
+    def state(self):
+        return (self.db.one("SELECT count(*) n FROM expenses")["n"], CashDrawer(self.db).summary(self.ctx)["expected_cash"])
+
+    def test_it_is_refused_in_words_and_no_money_leaves(self):
+        tomorrow = local_today() + timedelta(days=1)
+        for day in ("2099-01-01", "01/01/2099", tomorrow.isoformat(), f"{tomorrow:%d/%m/%Y}"):
+            with self.subTest(day):
+                r = self.post(day)
+                self.assertEqual((r.status_code, r.json()["error"]["code"]), (422, "day_future"), r.text)
+                self.assertIn("بعد اليوم", r.json()["error"]["message"])
+                self.assertEqual(self.state(), (0, 100000))
+        self.assertIn("after today", self.post("2099-01-01", **{"X-UI-Lang": "en"}).json()["error"]["message"])
+
+    def test_today_and_a_day_that_passed_are_recorded_as_before(self):
+        now = local_today()
+        for n, day in enumerate((now.isoformat(), f"{now - timedelta(days=40):%d/%m/%Y}", "", None), 1):
+            r = self.post(day)
+            self.assertEqual((r.status_code, self.state()), (201, (n, 100000 - n * 2000)), r.text)
+
+    def test_the_salary_of_a_month_still_to_come_is_an_expense_of_today(self):
+        uid = people.add_user(self.db, self.ctx, username="asst", full_name="A", password=PW, role_code="assistant")
+        month = (local_today().replace(day=1) + timedelta(days=32)).isoformat()[:7]
+        payroll.approve(self.db, self.ctx, uid, month, bonus=3000)
+        payroll.pay(self.db, self.ctx, uid, month, "drawer")
+        self.assertEqual([(e["amount"], e["spent_on"]) for e in fin.listing(self.db, self.ctx)], [(3000, today())])
 
 
 class TestExpensesAPI(APICase):

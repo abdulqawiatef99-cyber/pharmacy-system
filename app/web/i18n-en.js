@@ -185,6 +185,7 @@ window.I18N_EN = {
 "تأكيد القيمة مع ذكر السبب": "Confirm value with a reason",
 "الصنف منتهي الصلاحية: الصلاحية لازم تكون النهارده أو بعده": "The item has expired. The expiry date must be today or later.",
 "تكلفة السطر المدفوع لازم تكون أكبر من صفر؛ سجّل الكمية المجانية في البونص": "The paid line cost must be above zero. Record free packs as a bonus.",
+"الخصم الإضافي أخذ ثمن الأصناف كله، فتدخل العلب المدفوعة المخزون بتكلفة صفر. راجع الخصم. والمجاني فعلًا يُكتب في «البونص» بجوار المدفوع من الصنف نفسه، أو يُضاف من «تسوية الرصيد» في بطاقة الصنف": "The extra discount takes the whole price of the items, so paid packs would enter stock at a cost of zero. Check the discount. Packs that are really free go in “Bonus” beside the paid packs of the same item, or are added from “Stock adjustment” on the item card.",
 "سعر الجمهور على السطر صفر. لو الفاتورة اتعمدت، الصفر ده هيتكتب في كارت الصنف. اكتب سعر الجمهور الصحيح قبل الاعتماد": "The public price on this line is zero, and approving the invoice would write that zero into the item card. Enter the correct public price before approving.",
 "اكتب رقم صحيح في خانة": "Enter a valid number in",
 "اكتب قيمة رقمية صحيحة": "Enter a valid number",

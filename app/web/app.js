@@ -311,6 +311,7 @@ const I18N_FULL_TEXT = [
   [/بعد زر المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
+  [/هذا باقي اسم «(.+?)»، وقد اخترته قبل أن تكمله\. لإضافة «(.+?)» اضغط Enter مرة أخرى/g, "This is the rest of the name of «$1», which you chose before you had finished it. To add «$2» press Enter again"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
   [/لم يتم البيع — لم يُضف إلى الفاتورة: (.+)\. راجع الفاتورة واضغط تاني/g, "The sale was not completed — not added to the invoice: $1. Check the invoice and press again"],
   [/سعر الـ(\S+) \(ج\)/g, "Price of the $1 (EGP)"],
@@ -9314,6 +9315,7 @@ async function viewExchange() {
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     let burst = "", burstAt = -Infinity;
+    const own = globalThis.PharmScan?.codeBehind(add.q) ?? ((all) => all);      // without what a hand had typed there before it
     add.q.addEventListener("keydown", (e) => {
       const quick = e.timeStamp - burstAt <= (globalThis.PharmScan?.SCAN_GAP_MS ?? 35), text = e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
       if (text) burst = quick ? burst + e.key : e.key;
@@ -9327,7 +9329,7 @@ async function viewExchange() {
         strip = false;
       } else if (e.key === "Enter") {
         // a scanned code frees the box at once for the next one, as on the sale screen: a barcode, the square code, the shop's own short one, and its label, which holds letters too
-        const all = add.q.value.trim(), code = quick ? scanOf(all, burst) : all;
+        const all = add.q.value.trim(), code = quick ? scanOf(own(all, e), burst) : all;
         if (!/^\d{8,}$|^01\d{14}/.test(code) && !(quick && (/^\d{3,}$/.test(code) || (code === burst && /^(?=\S*\d)\S{3,}$/.test(code))))) return;
         e.preventDefault(); if (!e.repeat) EX_SCAN(code, strip); strip = false;
       }
@@ -11774,6 +11776,7 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
+  const own = globalThis.PharmScan?.codeBehind(q, POS.typed ||= {}) ?? ((all) => all);      // a code without what a hand had typed there before it
   const FEW = 8, ALL = 60, MOST = 200;                                   // how many answers are asked for; sixty more each time he asks for them, up to what the server gives
   let shown = [], few = FEW, liveSeq = 0, liveT = null, { burst = "", burstAt = 0 } = POS.keys || {};      // a code that was half typed when the invoice he asked for opened goes on in the new box
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
@@ -11810,8 +11813,9 @@ function drawPos(tabs) {
     : ME.permissions.includes("items.write") ? `<button type="button" class="btn small secondary" data-short="${i}">سجّله ناقصًا</button>` : "");
   // live = while typing: only lists results, never adds; a live answer that arrives after newer typing or an Enter
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
-  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id) => {
-    const v = given ?? q.value.trim(); if (!v || !saleId) return;
+  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id, press = null) => {
+    const v = given ?? q.value.trim(), was = q.value; if (!v || !saleId) return;
+    if (given != null) q.begun = null;
     const mine = live ? ++liveSeq : null;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
@@ -11846,7 +11850,12 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
-      const work = addItem({ ...res[0], scan: v }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
+      asked.delete(press);                                   // its words are used up now: the same name written again is another box
+      if (press) {
+        if (restOfName(res[0], press.words, press.at)) return;
+        q.begun = press.over ? null : { item: res[0], words: press.words };
+      }
+      const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
     }
@@ -11900,6 +11909,7 @@ function drawPos(tabs) {
   };
   q.addEventListener("input", () => {
     if (!q.isConnected) return;                                         // he left in the middle of a code: its first keys are taken out of a box that has gone (scan.js)
+    typedOver(false);
     clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++; few = FEW;                                               // any suggestion still on its way is for other text
     const v = q.value.trim();
@@ -11908,10 +11918,23 @@ function drawPos(tabs) {
     }
     liveT = setTimeout(() => search(false, true).catch(() => {}), 250);
   });
-  // doing: the words whose search, or whose box, is on its way. Enter again on them is the same press: each one used to add a box of its
-  // own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
-  let lastEnter = -Infinity, doing = null;
-  const once = (words, work) => { doing = words; Promise.resolve(work).finally(() => { if (doing === words) doing = null; }); };
+  // asked: the Enters whose search is on its way, each with its words. Enter again on them is the same press, and so is Enter on the box that they have left (wordsUsed):
+  // each one used to add a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026). over: he has written over them since
+  let lastEnter = -Infinity;
+  const asked = new Set();
+  // q.begun: the box that an Enter put on the invoice by itself before the list had come, and its words. They may be the middle of a name («Kol», which one item alone is named by): he
+  // goes on to its end, the rest («zeta») is another medicine's own name, and its Enter put that one on the bill too, with no word (26/12/2026). It may be the next name as well, so it
+  // is said, and taken by an Enter once more, when he has had the time to read it. The next name is written over it
+  const restOfName = (item, text, at = Date.now()) => {      // at: when he pressed, however late its answer is
+    const b = q.begun;
+    if (!b || b.item.id === item.id || !isNamed(b.item, b.words + text) || at - (b.said || Infinity) > 900) { q.begun = null; return false; }
+    b.said ||= Date.now();
+    toast(`هذا باقي اسم «${itemText(b.item)}»، وقد اخترته قبل أن تكمله. لإضافة «${itemText(item)}» اضغط Enter مرة أخرى`, "warn");
+    if (q.value === text) q.setSelectionRange(0, text.length);
+    return true;
+  };
+  const typedOver = (all) => asked.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
+  q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
   q.addEventListener("keydown", (e) => {
     if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; POS.keys = { burst, burstAt }; }
     if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
@@ -11921,24 +11944,27 @@ function drawPos(tabs) {
     e.preventDefault();
     // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
     // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
-    const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
+    const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(own(all, e), burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
-    if (q.value && (e.repeat || q.value.trim() === doing)) return;
+    // nor while the answer to an Enter is on its way and its words still stand before what he has written since: they may be used up by its box, and the whole of it was that box once more
+    // («Kolz», Enter, «eta», Enter: two of it on the invoice, with no word). What he wrote stays, with its list. A box that is scanned meanwhile waits for nothing
+    const name = code === all && !/^\d{3,}$/.test(all);
+    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim() || (name && !p.over && q.value.startsWith(p.words))))) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = shown[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
-      if (r) once(shownFor, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
+      if (r && !restOfName(r, q.value)) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
     // Enter there finishes the sale. Scan, Enter, Enter = sold at the exact amount.
     // Not on a held key, nor on the second Enter of a scanner that sends two (CR+LF) right after the code.
     if (!v) {
-      if (e.repeat || e.timeStamp - prevEnter < 150 || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
+      if (e.repeat || q.sent || e.timeStamp - prevEnter < 150 || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
       if (SALE?.lines.length || pendingPosAdds(SALE?.id).length) ($("#payGiven:not([disabled])") || $("#posDone:not([disabled])"))?.focus();
       return;
     }
@@ -11949,7 +11975,9 @@ function drawPos(tabs) {
     }
     if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
-    once(v, trackPosAdd(search(e.shiftKey)));
+    const press = { q, words: q.value, over: false, at: Date.now() };
+    asked.add(press);
+    trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)).finally(() => asked.delete(press));
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
@@ -12273,7 +12301,7 @@ document.addEventListener("keydown", async (e) => {
   if (act === "cancel_sale") return go(() => document.querySelector(`[data-close="${SALE?.id}"]`)?.click());
   if (typing) return;
   if ((k === "ArrowUp" || k === "ArrowDown") && POS.walkAnswers?.(k === "ArrowDown" ? 1 : -1)) { e.preventDefault(); return; }      // the answers first
-  const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !q.value;
+  const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !(q.value || q.sent);
   if ((k === "ArrowUp" || k === "ArrowDown") && onEmptySearch && SALE?.lines.length) {
     return go(() => {
       const n = SALE.lines.length;
@@ -12390,7 +12418,7 @@ function scanAddQty(r, unit) {
   return [0, 1, true];
 }
 
-// scanned = the field was already freed for the next scan: clearing it now would cut a barcode being typed
+// scanned = off a barcode: the search was freed at the scan, and what stands in it (item.was) is no word of this box
 // note = a line for the cashier once the add succeeded (UX-26: a unit instead of a box), shown with any warning
 // UX-27: boxes and strips of one item in one add (one line, one request)
 async function addMixed(item) {
@@ -12415,9 +12443,37 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  if (!sid && movingOn()) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
-  const on = sid || SALE.id;
-  return trackPosAdd(Object.assign(addPosLine({ ...item, box, sid: on }, packs, units, scanned, note), { sid: on }));
+  const next = !sid && movingOn(), on = sid || (next ? null : SALE.id), words = scanned || (sid && !item.press) ? null : wordsUsed(item.press);
+  if (next) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); words?.back(); });
+  let work = addPosLine({ ...item, box, sid: on }, packs, units, scanned, note);
+  if (words) work = work.then(words.gone, (er) => { if (!words.back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });
+  return trackPosAdd(Object.assign(work, { sid: on }));
+}
+
+// what is written names this item, or is on its way to it: each word of it begins a word of the item's name
+const wordsOf = (t) => gsNorm(t).split(/[^\p{L}\p{N}.]+/u).filter(Boolean);
+const isNamed = (item, text) => [item.name_en, item.name_ar].some((n) => { const has = wordsOf(n); return wordsOf(text).every((w) => has.some((h) => h.startsWith(w))); });
+
+// The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
+// that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
+// press: an Enter whose search was on its way until now. Its words stand in the box still, and what he has typed behind them, or over them, is the next name.
+// q.sent: until the answer, or his next letter, the box is no empty one: Enter there is the same press again, and Delete takes no other line out.
+// back: the box was refused. Its words return, or it says false when he has typed since, and then the refusal has to say which box it speaks of
+function wordsUsed(press) {
+  const q = press ? press.q : $("#posQ"), all = q?.value || "", words = !press ? all : press.over || !all.startsWith(press.words) ? "" : press.words;
+  if (!press && q) q.begun = null;
+  if (!words) return { gone: (r) => r, back: () => !press };      // none were there, or he has written over them
+  const searched = q.dataset.searched, mine = q.sent = {}, end = () => { if (q.sent === mine) q.sent = null; };
+  let since = false;
+  q.addEventListener("input", () => { since = true; end(); }, { once: true });
+  q.value = all.slice(words.length); delete q.dataset.searched;
+  if (q.value) q.dispatchEvent(new Event("input", { bubbles: true }));      // the next name, looked up by itself
+  return { gone: (r) => { end(); return r; }, back: () => {
+    end();
+    if (since || q.value) return false;
+    q.value = words; if (searched) q.dataset.searched = searched;
+    return true;
+  } };
 }
 
 async function addPosLine(item, packs, units, scanned, note = "") {
@@ -12453,9 +12509,9 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   say();
-  $("#posRes").innerHTML = "";
-  if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
-  $("#posQ").focus();
+  const q = $("#posQ");
+  if (q.value === (scanned ? item.was : "")) $("#posRes").innerHTML = "";      // the answers go with their words; those of the next name stay
+  q.focus();
   renderSale();
   if (added) posChoose(added.id);
   return added;
@@ -17845,7 +17901,7 @@ async function viewStaff(month) {
   if (!isAt("#/staff")) return;
   month = month || isoDay(new Date()).slice(0, 7);
   const [r, accs] = await Promise.all([api(`/api/staff?month=${month}`), moneyAccounts(true)]);
-  const post = (body, btn) => withBusy(btn, async () => { try { await api("/api/staff", { method: "POST", body: { month, ...body } }); toast("تم الحفظ"); viewStaff(month); } catch (err) { toast(err.message, true); } });
+  const post = (body, btn) => withBusy(btn, async () => { try { await api("/api/staff", { method: "POST", body: { month, ...body } }); toast("تم الحفظ"); viewStaff(month); } catch (err) { toast(err.message, true, err.code === "net_below_zero" ? 20000 : 0); if (err.code === "advance_twice") viewStaff(month); } });
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الحضور والرواتب</h1><span class="row"><label class="f">الشهر <input type="month" id="stM" value="${month}"></label>${reportTools("pay")}</span></div>
     <p class="muted">الراتب = الأساسي − الغياب (الأساسي ÷ أيام العمل × الأيام الناقصة) − السلف + المكافأة − الخصم. تراجع كل راتب وتعتمده، ويُسجَّل الصرف مصروفًا "رواتب وأجور".</p></section>
   ${r.people.map((p) => { const pr = p.payroll, sg = p.suggested; return `<section class="panel staff" data-u="${esc(p.id)}">
@@ -17855,7 +17911,7 @@ async function viewStaff(month) {
       <label class="f">أيام العمل في الشهر <input class="narrow" data-f="wd" type="number" min="1" max="31" value="${p.work_days}"></label>
       <button class="btn small secondary" data-a="pay_settings">احفظ</button></div>
     <div class="totals mt"><div>حضر<b>${p.days_present} يوم</b><span>${p.hours} ساعة</span></div><div>غياب<b>${sg.missing_days} يوم</b><span>− ${money(sg.absence_deduction)}</span></div>
-      <div>سلف الشهر<b>${money(p.advances)}</b></div><div class="t-ok">المقترح<b>${money(sg.net)}</b></div></div>
+      <div>سلف الشهر<b>${money(p.advances)}</b></div><div class="${sg.net < 0 ? "t-err" : "t-ok"}">المقترح<b>${money(sg.net)}</b></div></div>
     ${pr?.status === "paid" ? "" : `<div class="row mt"><label class="f">مكافأة (ج) <input class="narrow" data-f="bonus" type="number" min="0" value="${pr ? moneyInput(pr.bonus) : ""}"></label>
       <label class="f">خصم (ج) <input class="narrow" data-f="ded" type="number" min="0" value="${pr ? moneyInput(pr.deduction) : ""}"></label>
       <label class="f grow">ملاحظة <input data-f="note" value="${esc(pr?.note || "")}"></label><button class="btn small" data-a="approve">اعتمد الراتب</button>
