@@ -6,7 +6,7 @@
 
 ## التشغيل على جهاز الصيدلية (Windows أو Linux)
 على Windows: شغّل `scripts\windows\install.bat` مرة واحدة، وبعد كده `start.bat`.
-محتاج Python 3.11 أو أحدث، والمكتبات دي: `starlette` و`uvicorn` و`python-multipart` و`openpyxl` و`pdfplumber` و`pillow` و`requests`.
+محتاج Python 3.12 أو أحدث (الاختبارات والنسخة اللي بتتركب على 3.13)، والمكتبات دي: `starlette` و`uvicorn` و`python-multipart` و`openpyxl` و`pdfplumber` و`pillow` و`requests`.
 
 ```bash
 pip install -r requirements.txt

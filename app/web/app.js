@@ -7596,7 +7596,7 @@ async function viewSystem() {
       <div>آخر نسخة<b>${esc((st.latest || "—").slice(0, 7))}</b></div>
       <div>قناة التحديث<b>${st.channel === "develop" ? "develop (تجربة)" : st.channel === "main" ? "main (الصيدلية)" : `لا توجد (فرع ${esc(st.candidate || "?")})`}</b></div></div>
     ${st.parties_reactivated && (st.parties_reactivated.customers || st.parties_reactivated.suppliers) ? `<p class="badge b-ok">✓ بعد التحديث رجع يظهر في البحث ${st.parties_reactivated.customers} عميل و${st.parties_reactivated.suppliers} مورد كانوا مستخبيين من نقل إي ستوك</p>` : ""}
-    ${updatePanelHtml(st)}${updateHistoryHtml(st.history)}`;
+    ${updatePanelHtml(st)}${lostFilesHtml(st.backup_lost)}${updateHistoryHtml(st.history)}`;
   showUpdateBadge({ update: st.available || (st.latest && !st.smart?.error ? false : null) });
   bindSmartUpdate();
   api("/api/system/storage").then((x) => {
@@ -7618,6 +7618,8 @@ function updatePanelHtml(st) {
     : signed.enabled ? '<p class="badge b-ok">البرنامج محدّث</p>'
     : '<p class="badge b-warn">مفيش تحديث موقّع متاح للجهاز ده</p>'));
 }
+// the pictures of invoices that the backup before the last update could not hold: nothing stops for them, and he reads which they are
+const lostFilesHtml = (names = []) => names.length ? `<p class="badge b-warn">⚠ <span>النسخة الاحتياطية قبل آخر تحديث فيها كل البيانات، وناقصها ملفات فواتير مش موجودة على الجهاز أو اتغيّرت:</span> <bdi data-raw>${esc(names.slice(0, 8).join("، "))}</bdi>${names.length > 8 ? ` <span>وغيرها</span> (${names.length - 8})` : ""}</p>` : "";
 // every update of this PC that is still remembered, with the lines it brought; the newest one open
 function updateHistoryHtml(list = []) {
   return list.length ? `<h2 class="mt">آخر التحديثات</h2>${list.map((u, i) => `<details ${i ? "" : "open"}><summary>${esc(stamp(u.at))}</summary>
@@ -7625,7 +7627,7 @@ function updateHistoryHtml(list = []) {
 }
 function smartLastHtml(u) {
   const res = u.result || {};
-  if (u.refused && !u.request) return `<p class="badge b-warn">التحديث ما بدأش والبرنامج ما اتقفلش: ${esc(u.refused.reason || "")}</p>`;
+  if (u.refused && !u.request) return `<p class="badge b-warn">${u.refused.stopped ? "التحديث وقف قبل ما يغيّر أي شيء، والبرنامج رجع زي ما كان" : "التحديث ما بدأش والبرنامج ما اتقفلش"}: ${esc(u.refused.reason || "")}</p>`;
   return res.state === "rolled_back" ? `<p class="badge b-warn">آخر تحديث ما اشتغلش، فالبرنامج رجع لوحده للنسخة اللي قبله وبياناتك زي ما هي.</p>`
     : res.state === "aborted" ? `<p class="badge b-warn">آخر تحديث اتلغى قبل ما يغيّر أي شيء: ${esc(res.reason || "")}</p>` : "";
 }
