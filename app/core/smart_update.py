@@ -492,9 +492,9 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
         for prefix, info in members:
             name = _safe_member(info.filename.removeprefix(prefix))
             with z.open(info) as src:
-                # read in chunks instead of hashlib.file_digest, which only exists from Python 3.12 while the
-                # preflight accepts 3.11: there every prepare died with AttributeError and the update button
-                # answered 500 instead of an Arabic reason (review 04/12, M-060)
+                # read in chunks instead of hashlib.file_digest, which only exists from Python 3.12: on the 3.11 that the
+                # preflight then accepted every prepare died with AttributeError and the update button answered 500
+                # instead of an Arabic reason (review 04/12, M-060)
                 h = hashlib.sha256()
                 while chunk := src.read(1 << 20):
                     h.update(chunk)
@@ -503,7 +503,7 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
 
 
 def _is_junction(path: Path) -> bool:
-    """A Windows junction. `Path.is_junction` only exists from Python 3.12 while the preflight accepts 3.11
+    """A Windows junction. `Path.is_junction` only exists from Python 3.12, and the preflight accepted 3.11 when this was written
     (same reason as the chunked hash above, M-060): there the reparse tag answers the same question."""
     check = getattr(path, "is_junction", None)
     if check is not None:
