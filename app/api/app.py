@@ -3732,6 +3732,12 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
                                    str(b.get("reason", "")), b.get("line_id"), b.get("version")))
 
     @handler
+    async def purchase_discount_reading(req):
+        ctx = await run_in_threadpool(ctx_of, req)
+        b = await body(req)
+        return J(await run_in_threadpool(purch.read_discounts_as, ctx, req.path_params["id"], str(b.get("reading", "")), b.get("version")))
+
+    @handler
     async def purchase_vat(req):
         ctx = ctx_of(req)
         if req.method == "POST":
@@ -6188,6 +6194,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         Route("/api/purchases/{id}/lines/{line_id}/merge", line_merge, methods=["POST"]),
         Route("/api/purchases/{id}/lines/{line_id}/split", line_split, methods=["POST"]),
         Route("/api/purchases/{id}/acknowledge", purchase_ack, methods=["POST"]),
+        Route("/api/purchases/{id}/discount-reading", purchase_discount_reading, methods=["POST"]),
         Route("/api/settings/purchase-price", purchase_price_default, methods=["GET", "PUT"]),
         Route("/api/settings/purchase-entry", purchase_entry_settings, methods=["GET", "PUT"]),
         Route("/api/purchases/{id}/vat", purchase_vat, methods=["GET", "POST"]),

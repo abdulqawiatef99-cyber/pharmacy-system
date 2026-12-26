@@ -2482,6 +2482,18 @@ MESSAGES.update({
         "ar": "التقسيم كان هيغيّر إجمالي السطر؛ قسّمه يدويًا",
         "en": "The split would change the line total: split it by hand",
     },
+    "purchase.discount_reading": {
+        "ar": "الخصم في ملف المورد مكتوب بدون علامة %، ولا يوجد في الملف سعر صافٍ ولا إجمالي يوضح معناه. راجع ورقة المورد واختر الخصم الصحيح",
+        "en": "The supplier's file writes the discount without a % sign, and it holds no net price or total that says what it means. Check the supplier's paper and choose the right discount",
+    },
+    "purchase.discount_reading_said": {
+        "ar": "اخترت قراءة الخصم المكتوب في ملف المورد",
+        "en": "You chose how the discount in the supplier's file is read",
+    },
+    "purchase.discount_reading_none": {
+        "ar": "لا يوجد في سطور هذه الفاتورة خصم ينتظر اختيار قراءته",
+        "en": "No line of this invoice has a discount that waits for its reading to be chosen",
+    },
     "purchase.issue_not_overridable": {
         "ar": "هذا التنبيه لا يمكن تجاوزه",
         "en": "This warning cannot be overridden",

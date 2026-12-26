@@ -3434,7 +3434,7 @@ function fieldInput(line, field, value, { type = "number", step = "0.01", descri
   return `<input class="${cls}${wide}" data-line="${esc(line.id)}" data-field="${field}" type="${type}"
     ${type === "number" ? `step="${step}" min="0"` : ""} value="${esc(value)}" title="${esc(title)}"
     autocomplete="off" aria-label="${esc(FIELD_AR[field] || field)}" ${describedBy ? `aria-describedby="${esc(describedBy)}"` : ""} ${dis}>
-    ${low && !dis ? `<button class="btn small secondary" data-confirm="${esc(line.id)}" data-cfield="${field}">تأكيد</button>` : ""}`;
+    ${low && !dis && !(field === "discount_bp" && line.field_sources.discount_unsaid) ? `<button class="btn small secondary" data-confirm="${esc(line.id)}" data-cfield="${field}">تأكيد</button>` : ""}`;
 }
 
 function itemLabel(it) {
@@ -3472,6 +3472,11 @@ const acceptedWhy = (i) => (i.acknowledged || CUR.invoice.status !== "draft") &&
   .findLast((a) => a.code === i.code && (a.line_id || null) === (i.line_id || null))?.reason;
 const issueSaid = (i) => { const why = acceptedWhy(i);
   return why ? `✓ <span>اتقبل:</span> <b>${esc(why)}</b> · <span>${esc(i.message)}</span>` : (i.level === "error" && CUR.invoice.status === "draft" ? "⛔ " : "⚠️ ") + esc(i.message); };
+
+// 0.25 in a supplier's file is 25%, or a quarter of one per cent, and nothing in it says which: he says it once for the whole invoice
+const readingButton = (i, reading, word) => !ME.permissions.includes("purchases.edit") ? "" :
+  ` <button class="btn small secondary" data-reading="${reading}"><span>${word}</span> <bdi>${esc(i.details[reading])}%</bdi></button>`;
+const readingAsked = (i) => ` <span class="reading-two">${readingButton(i, "fraction", "الخصم")}${readingButton(i, "percent", "الخصم")}</span>`;
 
 let invoiceChromeObserver;
 function sizeInvoiceLayout() {
@@ -3548,6 +3553,7 @@ function renderInvoice(keepPicker = true, line = false) {
   if (fileUrl && inv.source_type === "image") doc = `<img src="${fileUrl}" alt="صورة الفاتورة">`;
   else if (fileUrl && inv.source_type === "pdf") doc = `<iframe src="${fileUrl}" title="ملف الفاتورة"></iframe>`;
   const beside = !!doc;                                  // a picture or a PDF is read beside the lines; another file is one link above them
+  const reading = draft && issues.find((i) => i.code === "discount_reading" && i.level === "error");       // it is of every line: asked over them too, where his eyes are
 
   const diff = inv.declared_total != null && inv.computed_total != null ? inv.declared_total - inv.computed_total : null;
   const totalErr = issues.some((i) => i.code === "total_mismatch" && !i.acknowledged);
@@ -3565,6 +3571,7 @@ function renderInvoice(keepPicker = true, line = false) {
   <div class="purchase-body ${beside ? "review" : ""}">
     ${beside ? `<section class="panel doc">${doc}</section>` : ""}
     <section class="panel purchase-lines-panel">
+      ${reading ? `<ul class="issues reading-ask"><li class="err">${esc(reading.message)}${readingAsked(reading)}</li></ul>` : ""}
       ${inv.source_type === "manual" ? "" : `<div class="legend"><span>الحقول المنقطة: قيمة غير مؤكدة تحتاج إلى مراجعة</span>
         <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span>
         ${fileUrl && !beside ? `<span>ملف ${esc(inv.source_type)} — <a href="${fileUrl}">تحميل الملف الأصلي</a></span>` : ""}</div>`}
@@ -3613,6 +3620,7 @@ function renderInvoice(keepPicker = true, line = false) {
         ${i.details?.difference != null ? ` (الفرق ${money(i.details.difference)} ج)` : ""}
         ${i.details?.expected != null ? ` (المتوقع ${money(i.details.expected)})` : ""}
         ${i.code === "low_confidence" && draft ? ` [${esc(FIELD_AR[i.field] || i.field)}] <button class="btn small secondary" data-confirm="${esc(i.line_id)}" data-cfield="${esc(i.field)}">القيمة صحيحة</button>` : ""}
+        ${i.code === "discount_reading" ? readingAsked(i) : ""}
         ${i.code === "unreadable" ? ` [${esc(FIELD_AR[i.field] || i.field)}]` : ""}
         ${i.code === "line_tax_not_vat_rate" && draft && ME.permissions.includes("purchases.edit")
           ? `<button class="btn small secondary" data-vat="${esc(i.line_id)}" data-vatvalue="${i.details.expected}">حط ضريبة السطر ${money(i.details.expected)}</button>` : ""}
@@ -3620,6 +3628,7 @@ function renderInvoice(keepPicker = true, line = false) {
           ? `<button class="btn small secondary" data-ack="${esc(i.code)}" data-ackline="${esc(i.line_id || "")}">${i.code.startsWith("unusual_") ? "تأكيد القيمة مع ذكر السبب" : "قبول الفرق مع ذكر السبب"}</button>` : ""}</li>`).join("")}
       ${warns.map((i) => `<li class="${i.level === "info" ? "muted" : "warn"}">${i.line_id ? `${toLine(i)}: ` : ""}${esc(i.message)}${i.details?.other_line ? ` (سطر ${lineNo[i.details.other_line]})` : ""}
         ${i.details?.mergeable && draft ? `<button class="btn small secondary" data-merge="${esc(i.details.other_line)}" data-mergewith="${esc(i.line_id)}">دمج السطرين</button>` : ""}
+        ${i.code === "discount_reading" ? `: <bdi>${esc(i.details[i.details.now])}%</bdi>${readingButton(i, i.details.now === "percent" ? "fraction" : "percent", "غيّرها إلى")}` : ""}
         ${i.code === "public_price_changed" ? ` (${money(i.details.old)} <bdi>←</bdi> ${money(i.details.new)})` : ""}
 </li>`).join("")}
     </ul>` : ""}
@@ -5073,6 +5082,8 @@ app.addEventListener("click", async (e) => {
     if (box) { box.scrollIntoView({ block: PHONE.matches ? "center" : "nearest" }); box.focus({ preventScroll: true }); box.select(); }
   } else if (t.dataset.confirm) {
     await save(`${base}/lines/${t.dataset.confirm}`, { changes: { confirm_fields: [t.dataset.cfield] } });
+  } else if (t.dataset.reading) {
+    await save(`${base}/discount-reading`, { reading: t.dataset.reading }, "POST");
   } else if (t.dataset.vat) {
     // «حط ضريبة السطر 62.69»: the item's own rate over the whole line, as the server computed it for the issue. After
     // «ضريبة الأصناف» it is that button on one line: sent as a typed tax, «تراجع» would leave it on the invoice
