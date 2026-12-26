@@ -13845,7 +13845,7 @@ ${warn.join("\n")}`, "warn", 15000);
 // The open deliveries screen: the cash with the courier, and the paid ones on the road. One renderer for every way in
 // (the sales screen's link and the shift screen's «كاش مع المندوب» line), so it is the same screen and never a copy
 // (owner 10/12: he could not find the courier's invoices).
-async function openDeliveries(host, after = null) {
+async function openDeliveries(host) {
     const can = (p) => ME.permissions.includes(p);      // its own check: the shift screen calls it too (Codex P2 on #757)
     const ds = (await api("/api/deliveries")).deliveries;
     const ST = { out: ["b-warn", "⚠ خرجت"], delivered: ["b-info", "ℹ تم التسليم — المبلغ لم يصل بعد"] };
@@ -13882,7 +13882,7 @@ async function openDeliveries(host, after = null) {
             shiftSeen = dt.shift_id;
           }
         }
-        toast("تم التسجيل"); await after?.(); await openDeliveries(host, after);
+        toast("تم التسجيل"); await $(host)?.redraw?.(); await openDeliveries(host);
       } catch (er) { toast(er.message, true); }
     }));
 }
@@ -14191,11 +14191,12 @@ async function viewShift(opts = {}) {
       catch (err) { toast(err.message, true); }
     });
   }
-  $("#shDeliv")?.addEventListener("click", async (e) => { e.preventDefault(); await openDeliveries("#shDelivBox", redraw); });
+  $("#shDeliv")?.addEventListener("click", async (e) => { e.preventDefault(); await openDeliveries("#shDelivBox"); });
+  $("#shDelivBox").redraw = redraw;
   // money moved in this drawer after the page was drawn (a sale from another device, the courier's cash from the box above): the page is drawn again with
   // the figures of now, and what he counted and typed goes back into its boxes
   async function redraw() {
-    const f = $("#shClose"), at = scrollY, counted = [...document.querySelectorAll("[data-d]")].map((i) => i.value);
+    const f = $("#shClose"), counted = [...document.querySelectorAll("[data-d]")].map((i) => i.value);
     const was = f && { note: f.note.value, fl: f.fl.dataset.touched ? f.fl.value : null, ho: f.ho.checked, to: f.to?.value };
     await viewShift(opts);
     const g = $("#shClose");
@@ -14205,7 +14206,6 @@ async function viewShift(opts = {}) {
     if (g.to && was.to) g.to.value = was.to;
     if (was.fl != null) { g.fl.value = was.fl; g.fl.dataset.touched = "1"; }
     g.querySelector("[data-d]").dispatchEvent(new Event("input", { bubbles: true }));
-    scrollTo(0, at);                                       // he stays at the button he pressed
   }
 
   wireHunt();
