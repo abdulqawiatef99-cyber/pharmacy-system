@@ -67,7 +67,8 @@ def _void_drawer_message(ctx: Context, already_out: int):
 
 
 def egp(piasters: int) -> str:
-    return f"{piasters / 100:,.2f}"
+    whole, part = divmod(abs(piasters), 100)          # whole numbers all the way: a very large sum was read one piaster off
+    return f"{'-' if piasters < 0 else ''}{whole:,}.{part:02d}"
 
 
 def return_window_days(db: Database, org_id: str) -> int:

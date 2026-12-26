@@ -214,6 +214,7 @@ const { chromium } = require('playwright');
       await p.reload();
       await p.waitForSelector('.purchase-workspace');
       await settle();
+      await p.evaluate(() => scrollTo(0, 0));            // at this width an invoice by hand opens at the box of its items, its first boxes gone up under the bar
       out.docks[lang + ':' + pos] = await dock();
       await p.screenshot({ path: dir + '/topbar-purchase-700-' + lang + '-' + pos + '.png' });
     }

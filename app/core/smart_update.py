@@ -492,9 +492,9 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
         for prefix, info in members:
             name = _safe_member(info.filename.removeprefix(prefix))
             with z.open(info) as src:
-                # read in chunks instead of hashlib.file_digest, which only exists from Python 3.12 while the
-                # preflight accepts 3.11: there every prepare died with AttributeError and the update button
-                # answered 500 instead of an Arabic reason (review 04/12, M-060)
+                # read in chunks instead of hashlib.file_digest, which only exists from Python 3.12: on the 3.11 that the
+                # preflight then accepted every prepare died with AttributeError and the update button answered 500
+                # instead of an Arabic reason (review 04/12, M-060)
                 h = hashlib.sha256()
                 while chunk := src.read(1 << 20):
                     h.update(chunk)
@@ -503,7 +503,7 @@ def _archive_files(path: Path, *, packages: bool) -> dict:
 
 
 def _is_junction(path: Path) -> bool:
-    """A Windows junction. `Path.is_junction` only exists from Python 3.12 while the preflight accepts 3.11
+    """A Windows junction. `Path.is_junction` only exists from Python 3.12, and the preflight accepted 3.11 when this was written
     (same reason as the chunked hash above, M-060): there the reparse tag answers the same question."""
     check = getattr(path, "is_junction", None)
     if check is not None:
@@ -848,12 +848,31 @@ def trigger(settings, db, in_flight=lambda: InFlight.count, exit=os._exit) -> bo
 
 
 # --------------------------------------------------------------------------- apply
+LOST_FILES = "backup-lost-files.json"
+
+
 def _verified_backup(db, settings, backup_dir: Path) -> Path:
+    """The backup before an update, opened and checked. The picture of an invoice that is gone from this PC, or is not the file that was
+    uploaded, stops nothing: it is as gone without the update, the backup holds every row of the pharmacy, and the daily backup goes on with it
+    too. Its name waits for the update's screen (lost_files). Anything else that is wrong stops the update."""
     from . import backup
+    home = home_of(settings.data_dir)
     out = backup.create(db, settings.upload_dir, backup_dir, tag="pre-update")
-    if backup.blocking(backup.verify_archive(out)):
+    hard, lost = backup.split_problems(backup.blocking(backup.verify_archive(out)) or [])
+    if hard:
         raise UpdateError("النسخة الاحتياطية قبل التحديث فشلت في التحقق؛ لم يتغير شيء")
+    if lost:
+        releases.atomic_json(home / LOST_FILES, {"backup": out.name, "files": backup.attachment_names(db, lost)})
+        releases.log_event(home, step="backup", ok=True, backup=out.name, lost_files=len(lost))
+    else:
+        (home / LOST_FILES).unlink(missing_ok=True)
     return out
+
+
+def lost_files(data_dir: Path, org_id: str) -> list[str]:
+    """The attachments of this pharmacy that the last backup before an update could not hold, by the names its owner knows."""
+    files = _json(home_of(data_dir) / LOST_FILES).get("files")
+    return [str(n) for n in files.get(org_id, [])] if isinstance(files, dict) else []
 
 
 SPACE_MARGIN = 200 * 1024 * 1024     # kept free on every disk the update writes to
@@ -1075,6 +1094,10 @@ def apply_prepared(settings, legacy: Path, release_id: str, backup_dir: Path, ru
                 f.unlink(missing_ok=True)
         (home / "apply-request.json").unlink(missing_ok=True)   # no retry loop; the owner presses again
         releases.log_event(home, step="apply", ok=False, release=release_id, reason=str(exc)[:500])
+        if not selected:                                # the program closed, came back as it was and offered the same update: he is told why
+            releases.atomic_json(home / "apply-refused.json", {
+                "release": release_id, "stopped": True, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "reason": str(exc)[:500] if isinstance(exc, UpdateError) else "سبب فني، التفاصيل في update-log.jsonl"})
         raise
 
 

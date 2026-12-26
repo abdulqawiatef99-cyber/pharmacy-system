@@ -498,7 +498,7 @@ class AutoBackup:
                     marked = out.with_name(f"{base}-{n}{INCOMPLETE}")
                 out.replace(marked)
                 out = marked
-                lost = self._file_names(soft)    # per pharmacy: a file name is that pharmacy's own data
+                lost = backup.attachment_names(self.db, soft)    # per pharmacy: a file name is that pharmacy's own data
                 warning = (f"{len(soft)} attachment file(s) missing or changed; the backup holds the data"
                            " without them")
                 log.warning("automatic backup kept as incomplete (%s): %s", out.name, "; ".join(soft))
@@ -535,16 +535,6 @@ class AutoBackup:
                               audit_after={"error": str(e)[:300], "reason": reason})
         self._write(self.state_path, st)
         return st, True
-
-    def _file_names(self, problems: list[str]) -> dict[str, list[str]]:
-        """Per pharmacy, the names its owner knows (as uploaded) for the attachments these problems are about."""
-        names: dict[str, list[str]] = {}
-        for p in problems:
-            sid = backup.attachment_source(p)
-            row = self.db.one("SELECT org_id, filename FROM source_files WHERE id=?", (sid,))
-            if row:
-                names.setdefault(row["org_id"], []).append(row["filename"] or str(sid))
-        return names
 
     def _audit_chain_broken_today(self) -> bool:
         """M-061 (Codex P2 on #780): a backup checks only the audit rows added since the last clean full walk, and the

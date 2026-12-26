@@ -17,12 +17,13 @@ from tests.test_api import APICase
 NAMES = [("IBUPROFENAC 600 MG 30 TAB", "ايبوبروفيناك 600 مجم", "6223002000041"),
          ("PARACETAMOLIN PEDIATRIC SUSP 250 MG/5 ML 100 ML", "باراسيتامولين شراب للأطفال 250 مجم/5 مل", "6223002000058"),
          ("AMOXICLAVONICPOTASSIUMTRIHYDRATE 1000 MG 14 F.C. TABLETS", "اموكسيكلافونيك 1000", "6223002000034"),
+         ("SYNTHETICOXYCARBOMETHYLAMINOBENZOTHIAZOLIDINEDIONEHYDROCHLORIDEMONOHYDRATE 500 MG 20 F.C. TABLETS", "اسم تجربة طويل", "6223002000065"),       # a word wider than the glass
          ("X 5 MG", "س 5", "6223002000010")]
 
 SCRIPT = r"""
 const { chromium } = require('playwright');
 (async () => {
-  const [base, user, pw, codes] = process.argv.slice(1), b = await chromium.launch(), out = { errors: [], cut: {} };
+  const [base, user, pw, codes] = process.argv.slice(1), b = await chromium.launch(), out = { errors: [], cut: {}, shape: {} };
   // the letters that nobody reads: outside the glass, outside a box that cuts what stands in it, or under something else
   const unread = () => [...document.querySelectorAll('#posCart .name-line bdi')].filter((n) => n.closest('b')).flatMap((n) => {
     n.scrollIntoView({ block: 'center' }); const t = n.firstChild, lost = [...t.data].map((c, i) => { if (c === ' ') return c;
@@ -42,6 +43,8 @@ const { chromium } = require('playwright');
     await p.waitForTimeout(200); await look('plain');
     const saved = (path) => p.waitForResponse((r) => r.request().method() !== 'GET' && r.url().includes(path)), rows = p.locator('#posCart tbody tr');
     for (let i = 0; i < n; i++) { const f = rows.nth(i).locator('[data-disc]'); await f.fill('5'); await Promise.all([saved('/lines/'), f.press('Enter')]); await p.waitForTimeout(150); }
+    // the words of the discount are out of the name, a thumb has 44 px of it whatever its height, and the balance stands under it
+    out.shape[width] = await rows.evaluateAll((all) => all.map((r) => { const n = r.querySelector('.name-line'), had = r.querySelector('.line-more > .muted.small'); return [/خصم/.test(n.innerText), parseFloat(getComputedStyle(n, '::after').blockSize) >= 44, had.getBoundingClientRect().top >= n.getBoundingClientRect().bottom - 2]; }));
     await look('a discount on each line'); out.boxes = await rows.locator('[data-disc]').evaluateAll((all) => all.map((i) => +i.value));
     await p.tap('#posDetailsToggle'); await p.fill('#posInvDisc', '10'); await Promise.all([saved('/invoice-discount'), p.press('#posInvDisc', 'Enter')]); await p.waitForTimeout(200); await p.tap('#posDetailsToggle'); await p.waitForTimeout(150);
     await look('and one on the whole invoice'); out.shares = await rows.locator('.c-disc').evaluateAll((all) => all.map((c) => /\+ \d/.test(c.innerText)));
@@ -68,5 +71,6 @@ class TestANameIsWholeOnThePhone(APICase):
         self.assertEqual(out["errors"], [])
         self.maxDiff = None
         self.assertEqual(out["cut"], {}, "letters of a medicine's name that nobody reads")
-        self.assertEqual(out["boxes"], [5, 5, 5, 5], "the discount is not in the card's own boxes")
-        self.assertEqual(out["shares"], [True] * 4, "the line's part of the invoice's discount is said nowhere on the card")
+        self.assertEqual(out["shape"], {width: [[False, True, True]] * len(NAMES) for width in ("390", "360")}, "[the discount's words in the name, 44 px for a thumb, the balance under it]")
+        self.assertEqual(out["boxes"], [5] * len(NAMES), "the discount is not in the card's own boxes")
+        self.assertEqual(out["shares"], [True] * len(NAMES), "the line's part of the invoice's discount is said nowhere on the card")

@@ -116,7 +116,7 @@ input.ai { border-color: var(--ai); }
 /* and what stands beside a name is not a part of it: after a name in Latin letters an hour stood before its date, and its «ص» behind the name */
 b + .muted { unicode-bidi: isolate; }
 .list a { color: var(--brand); }
-#toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
+#toast { cursor: pointer; position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
 #toast.error { background: var(--err); color: #fff; }
 #toast.warn { background: var(--warn-bg); color: var(--ink); border: 2px solid var(--warn); white-space: pre-line; }
@@ -129,6 +129,8 @@ b + .muted { unicode-bidi: isolate; }
 .link-bar[hidden] { display: none; }
 /* the bar stands elsewhere: the words take a line of their own above the screen instead of covering its first one */
 body:is([data-topbar="bottom"], [data-topbar="left"], [data-topbar="right"]) .link-bar { position: sticky; }
+/* on a phone a message stands at the top too: what is said of the last press is read whole under the strip, and not behind it */
+@media screen and (max-width: 600px) { body:has(.invoice-workspace):has(#linkBar:not([hidden])) #toast { inset-block: calc(var(--dhikr-h, 0px) + 106px) auto; } }
 #farPc .steps, #phoneApp .steps { padding-inline-start: 1.4em; }
 #farPc .steps li, #phoneApp .steps li { margin-block: 8px; }
 .stock-alert { display: block; padding: 12px 16px; background: var(--err); color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
@@ -448,6 +450,27 @@ a { color: var(--brand); }
 .tags { gap: 6px; margin-top: 6px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
 @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
+/* a customer: on a wide screen his data is always open, with no line of its own. On a phone his debt, what he pays and his account come first */
+@media (min-width: 701px) { .cu-data[open] > summary { display: none; } }
+/* nothing is wider than the phone: a form in a row and a framed part are as narrow as the glass. One of them 6 px too wide moved the whole screen, its bar with it */
+@media (max-width: 700px) { #app :is(fieldset, .row > form) { min-inline-size: 0; } }
+/* 360 px across is the common phone: two figures stand in a row there too */
+@media (max-width: 380px) { .totals { grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); } .totals > div { padding: 10px; } .totals > div > b { font-size: 1.125rem; } }
+/* on a phone a list comes before what narrows it (app.js moreOnPhone): the first invoice stood at 1,952 px. What is in use is never hidden */
+.phone-more { display: none; }
+@media screen and (max-width: 700px) {
+  .phone-more { display: block; }
+  .phone-more > summary { padding-block: 10px; min-block-size: 44px; }
+  :is(section, #iBox):has(> .phone-more:not([open])) .more-part:not(:has(.tgl.on, option:checked:not([value=""]))) { display: none; }
+  #iBox:has(> .phone-more:not([open])) .totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .row:has(> #iGo) > label:has(#iQ) { flex: 1 1 60%; min-inline-size: 0; }
+  /* an invoice is ticked to be printed or for the shortages: with those buttons */
+  #app #iBox:has(> .phone-more:not([open])) table.cards :is(thead, td:first-child:has(> input[type=checkbox])) { display: none; }
+  #app #iBox:has(> .phone-more:not([open])) table.cards tr:has(> td:first-child > input[type=checkbox]) { padding-inline-start: 0; }
+}
+@media (max-width: 700px) { #cAccount { order: -1; } .cu-data > summary, #shWell > summary { padding-block: 10px; min-block-size: 44px; }
+  /* «فاتورة له» stands beside the other button and not on a line of its own: what he pays was 5 px under the glass at 360 */
+  .row:has(> #cuSale) > .helpline { order: 1; } }
 .bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; align-items: end; height: 130px; }
 .bars > div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; }
 .bars span { display: block; width: 100%; background: var(--brand); border-radius: 4px 4px 0 0; min-height: 2px; }
@@ -531,6 +554,16 @@ input.narrow { width: 104px; }
 
 .denoms { max-width: 520px; }
 .denoms td, .denoms th { padding: 6px 8px; }
+@media screen and (max-width: 700px) { #app table.denoms input.narrow { min-block-size: 44px; } }      /* nine boxes in a row under a thumb */
+/* the count of the change stays a table on a phone, for the difference of the three coins together is one cell beside the three of them; its four columns
+   share the glass, so that no difference is cut whatever is counted («−250.00» was read «50.00») */
+@media screen and (max-width: 700px) {
+  #app #ccForm .denoms { table-layout: fixed; }
+  #app #ccForm .denoms :is(td, th) { padding-inline: 3px; font-size: .8125rem; }
+  #ccForm .denoms th:first-child { inline-size: 17%; } #ccForm .denoms th:nth-child(2) { inline-size: 24%; } #ccForm .denoms th:nth-child(3) { inline-size: 27%; }
+  #app #ccForm .denoms input.narrow { inline-size: 100%; }
+  #ccForm .denoms .badge { padding-inline: 5px; font-size: .75rem; }
+}
 th.big { font-size: 1.5rem; }
 .result { font-size: 1.6rem; font-weight: 700; padding: 14px 18px; border-radius: 12px; }
 
@@ -750,6 +783,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, .15); color: var(--ink); }
 .spOpt { padding: 6px 10px; cursor: pointer; font-size: .875rem; }
 .spOpt small { color: var(--muted); }
+@media (max-width: 700px) { .spOpt { display: flex; align-items: center; gap: 8px; min-block-size: 44px; } }      /* a supplier under a thumb: 34 px, and the one beside it was taken */
 .spOpt.on, .spOpt:hover { background: var(--line-soft); }
 .spNone { padding: 6px 10px; font-size: .875rem; }
 
@@ -931,6 +965,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .purchase-summary .invoice-actions { gap: 6px; }
 .purchase-summary .invoice-actions .btn { padding-block: 4px; padding-inline: 8px; min-height: 32px; }
 .purchase-workspace .legend { margin-block: 0 5px; font-size: var(--table-small); }
+.reading-ask { margin: 0 0 6px; padding: 2px 10px; list-style: none; background: var(--err-bg); color: var(--err-ink); border-radius: 8px; }
+.reading-two { display: inline-flex; gap: 6px; }          /* the two answers side by side, never one under the sentence */
 .purchase-workspace .doc { top: var(--invoice-sticky-top); max-block-size: var(--invoice-space); }
 .lines [data-taxmode] { max-inline-size: 9rem; }
 .lines td[data-label]::before { font-size: var(--table-small); }
@@ -1233,6 +1269,11 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .pos-entry .res > :is(.btn, .badge) { order: 2; }
   .pos-entry .res > .btn { flex: 1 1 4.25rem; padding: 2px 4px; line-height: 1.2; white-space: normal; }
   .pos-book.pos-book-tab { order: 1; }                                 /* the invoices first */
+  .pos-work .tabs .tab.on { order: -1; }                               /* and his own before one that is open at the counter: it was out of sight */
+  .pos-work .tabs .tab.add { order: 2; position: sticky; inset-inline-end: 0; font-size: 0; }      /* the next customer's: always at the end of what is seen */
+  .pos-work .tabs .tab.add::before { content: "+"; font-size: 1.25rem; }
+  .pos-work .tabs .tab.add kbd { display: none; }                      /* its key is in its title */
+  .pos-work .tabs .tab.on .x { position: sticky; inset-inline-end: 44px; display: inline-grid; place-items: center; min-inline-size: 32px; min-block-size: 40px; margin-inline-end: -8px; background: var(--brand-soft); }      /* beside it, over a long name and not under the «+» */
   /* one card per line: the same seven cells, laid out in three bands instead of one 740px row. The name keeps the
      whole first band (it is the one thing that must be read), the quantity controls get a band of their own so a
      thumb reaches -, the field and + without hitting the row above, and the money (discount, price, total) sits on
@@ -1339,6 +1380,13 @@ th[data-sort]::after { content: " " attr(data-dir); }
   }
 }
 
+/* 360 px across: the whole quantity of a packed item in one band, as at 390. It took two, and one line and a half was in sight */
+@media screen and (max-width: 380px) {
+  #posCart .cart .qty, #posCart .cart .qty.mix { gap: 3px; font-size: .8125rem; }
+  #posCart .cart .qty .qn { inline-size: 2.75rem; padding-inline: 2px; }
+  #posCart .cart tbody tr > td.c-qty { gap: 4px; }
+}
+
 /* on a phone held upright a message stands over the bar: in the middle it covered the buttons of the finished sale, at the
    bottom the approval of the invoice */
 @media screen and (max-width: 600px) {
@@ -1358,6 +1406,9 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #app table.cards thead th[data-label]::after { content: attr(data-label); padding-inline-start: 8px; }
   #app table.cards :is(tbody, tfoot) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 12px; padding-block: 10px; border-block-end: 1px solid var(--line); }
   #app table.cards tbody tr:nth-child(even) { background: var(--zebra); }
+  /* a week is some 700 invoices: only the cards in sight are laid out (on a slow phone 3.0 s to the first picture, 2.3 with this; an invoice opened from
+     it 2.1, now 1.3). For this list alone: such a card cuts what opens out of it, and other tables have boxes that open */
+  #app #iTable.cards tbody > tr { content-visibility: auto; contain-intrinsic-block-size: auto 7.75rem; }
   #app table.cards :is(tbody, tfoot) tr > :is(td, th) { display: block; min-inline-size: 0; padding: 2px 4px; border: 0; background: none; outline: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
   #app table.cards :where(tbody, tfoot) tr > [data-label]:not([data-label=""])::before { content: attr(data-label) ": "; color: var(--muted); font-size: .8125rem; font-weight: 400; }
   /* a figure is read from the left whatever stands before it: the name of its column on its right, «−» on its left */
@@ -1415,7 +1466,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .cnt-work > .cnt-head > .row > a { grid-column: 2; order: 0; }
   .cnt-work > .cnt-head > .tourbtn { justify-self: start; }
   .cnt-work > .cnt-head > .row > button { order: 6; justify-self: start; margin-block-start: 12px; }
-  .cnt-work > :is(.cnt-scan, #cntVideo) { order: 1; }
+  .cnt-work > .cnt-scan { order: 1; }
   .cnt-work > :is(#cntPick, #cntItem) { order: 2; scroll-margin-block-start: 220px; }
   .cnt-work > .cnt-prog { order: 3; padding-block: 6px; }
   .cnt-scan { flex-wrap: nowrap; align-items: end; }
@@ -1476,6 +1527,13 @@ th[data-sort]::after { content: " " attr(data-dir); }
   .purchase-summary .invoice-actions { flex-wrap: nowrap; }
   .purchase-summary #approve { flex: 1 1 auto; }
   .purchase-workspace { --invoice-dock-size: 11rem; }
+}
+/* 360 px across: the names of the boxes in one line each and the two buttons at the foot in one row, so that «إضافة» stands over the totals and not under them */
+@media screen and (max-width: 380px) {
+  #qa > .row > .row > label.f { font-size: .75rem; white-space: nowrap; }
+  .purchase-summary .totals div { font-size: .6875rem; }
+  #app .purchase-summary .invoice-actions .btn { padding-inline: 6px; font-size: .8125rem; }
+  .purchase-workspace { --invoice-dock-size: 9.75rem; }
 }
 /* the boxes above the lines too, on a phone held upright. Not up to 700px: there the taller boxes push the quick-add
    row under a bar that stands at the bottom (tests/test_u2_topbar_places_layout.py, 700x900). */
@@ -1759,7 +1817,7 @@ html[dir="ltr"] .sbk-msg .sbk-text { text-align: left; }
 .slBest { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 4px 8px; }
 .slQty { width: 5em; min-width: 0; }
 #slReview { scroll-margin-top: 130px; }
-#rExpBox, #erBody h2 { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
+#rExpBox, #erBody h2, #shClose { scroll-margin-block-start: 130px; }          /* a heading he is brought to is not under the bar */
 
 /* «عرض التصريف»: number boxes that fit a phone */
 .clQty, .clNum { width: 6em; min-width: 0; }

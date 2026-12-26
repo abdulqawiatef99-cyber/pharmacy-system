@@ -42,6 +42,18 @@ class ExtractedLine:
     sources: dict = field(default_factory=dict)
     confidence: dict = field(default_factory=dict)
 
+    def paper_total(self) -> int | None:
+        """What a line with no total of its own comes to by its figures as they are written, in piasters, rounded once. None where the program keeps
+        those figures whole, and works it out itself. A box is kept to the piaster and a discount to the hundredth of one per cent: 10.005 a box, kept
+        as 10.01, made ten thousand boxes fifty pounds dearer. A total that stands there and could not be read is no total to put in place: a person says it."""
+        if self.line_total is not None or "line_total" in self.confidence or not self.qty or self.qty <= 0:
+            return None
+        if self.unit_net_price is not None:
+            return None if (self.unit_net_price * 100) % 1 == 0 else to_piasters(self.unit_net_price * self.qty)
+        if self.public_price is None or self.discount_pct is None or (self.public_price * 100) % 1 == 0 and (self.discount_pct * 100) % 1 == 0:
+            return None
+        return to_piasters(self.public_price * self.qty * (100 - self.discount_pct) / 100)
+
 
 @dataclass
 class ExtractedInvoice:
@@ -145,12 +157,22 @@ def parse_percent(v) -> Decimal | None:
     return d
 
 
-def normalize_percent_column(values: list[Decimal | None]) -> tuple[list[Decimal | None], bool]:
+class PercentCell(float):
+    """A number that its Excel cell shows as a per cent: 0.25 that the person reads as 25%."""
+
+
+# in a line's field_sources beside its fields' marks: the small discount as its file writes it («0.25»), when nothing in the
+# file says whether it is 25% or a quarter of one per cent. It is read as 25%, and the invoice waits for a person's word
+DISCOUNT_UNSAID = "discount_unsaid"
+
+
+def normalize_percent_column(values: list[Decimal | None], *, sure: bool = False) -> tuple[list[Decimal | None], bool]:
     """If every non-empty value in a discount column is <= 1, the sheet stores
     fractions (0.12) -> convert to percent. Returns (values, converted).
-    A column of nothing but ones is 1%, as written: read as fractions the whole invoice was free (#284)."""
+    A column of nothing but ones is 1%, as written: read as fractions the whole invoice was free (#284). Unless the sheet's
+    own sums say that it is (`sure`: 1 beside a total of nothing)."""
     present = [v for v in values if v is not None]
-    if all(v <= 1 for v in present) and any(0 < v < 1 for v in present):
+    if all(v <= 1 for v in present) and (sure or any(0 < v < 1 for v in present)):
         return [v * 100 if v is not None else None for v in values], True
     return values, False
 
