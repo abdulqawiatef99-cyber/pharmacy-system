@@ -128,6 +128,50 @@ class TestTwoDeliveriesInOneLot(BackCase):
         self.undo(sale, 1)
         self.assertEqual(self.receipts(it), [(first, 2, 1), (second, 2, 2)])
 
+    def test_three_parts_given_back_are_three_boxes(self):
+        """The box that was damaged meanwhile is not on the shelf again because two others came back."""
+        it = self.item()
+        first, second = self.buy(it, 1, 8000), self.buy(it, 3, 8000, supplier=self.sup2)
+        sale = self.sell(it, 3)                                # the one of the first, two of the second
+        with self.db.transaction():
+            inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=-1, batch_id=self.lot(it), movement_type="damage")
+        for want in ([(first, 1, 0), (second, 3, 1)], [(first, 1, 0), (second, 3, 2)], [(first, 1, 1), (second, 3, 2)]):
+            self.undo(sale, 1)
+            self.assertEqual(self.receipts(it), want)
+
+    def test_two_lines_of_one_lot_each_give_back_their_own(self):
+        """One line tied to the lot and one that takes the nearest expiry by itself, on one invoice, over two deliveries (the reader's case, 25/12/2026)."""
+        it = self.item()
+        first, second = self.buy(it, 1, 8000), self.buy(it, 3, 8000, supplier=self.sup2)
+        sid = self.s.create(self.ctx)
+        self.s.add_line(self.ctx, sid, it, units=1, lot=self.lot(it))
+        self.finish(sid, self.s.add_line(self.ctx, sid, it, units=2)["total"])
+        took = [r["ref_line_id"] for r in self.db.all("SELECT ref_line_id FROM stock_movements WHERE ref_id=? AND movement_type='sale' ORDER BY rowid", (sid,))]
+        of_first, other = took[0], next(x for x in took if x != took[0])
+        self.assertEqual(self.receipts(it), [(first, 1, 0), (second, 3, 1)])
+        for line, want in ((other, [(first, 1, 0), (second, 3, 2)]), (of_first, [(first, 1, 1), (second, 3, 2)])):
+            self.s.return_items(self.ctx, sid, {line: 1}, refund_method="cash", reason="رجعه العميل")
+            self.assertEqual(self.receipts(it), want)
+
+    def test_a_box_its_supplier_took_already_is_not_his_again(self):
+        """An old return to a supplier, by the item and its lot, while his box was with a customer: refused today, and such a row may stand in an older
+        ledger. The box the customer gives back is then no purchase's: it cannot go back to that supplier a second time."""
+        it = self.item()
+        first, second = self.buy(it, 1, 8000), self.buy(it, 1, 8000, supplier=self.sup2)
+        sale = self.sell(it, 1)                                # the one of the first
+        with self.db.transaction():
+            self.db.execute("INSERT INTO supplier_returns (id, org_id, branch_id, supplier_id, return_no, total, created_by) VALUES ('r1',?,?,?,1,8000,?)",
+                            (self.ctx.org_id, self.ctx.branch_id, self.sup, self.ctx.user_id))
+            self.db.execute("INSERT INTO supplier_return_lines (id, return_id, item_id, batch_id, qty_base, unit_value, reason) VALUES ('l1','r1',?,?,1,8000,'damaged')", (it, self.lot(it)))
+            inv.post_movement(self.db, self.ctx, item_id=it, qty_delta=-1, batch_id=self.lot(it), movement_type="supplier_return", ref_type="supplier_return", ref_id="r1", ref_line_id="l1")
+        self.assertEqual((self.shelf(it), self.receipts(it)), (0, [(first, 0, 0), (second, 1, 1)]))
+        self.undo(sale, 1)
+        self.assertEqual((self.shelf(it), self.receipts(it)), (1, [(first, 0, 0), (second, 1, 1), (None, 1, 1)]))
+        with self.assertRaises(Conflict):
+            self.to_supplier(self.sup, first, 1)
+        self.to_supplier(self.sup2, second, 1)                 # the one box on the shelf goes to the other supplier, and nothing after it
+        self.assertEqual(self.shelf(it), 0)
+
     def test_what_a_count_finds_is_still_nobodys(self):
         it = self.item()
         i = self.buy(it, 3, 8000)
