@@ -311,6 +311,7 @@ const I18N_FULL_TEXT = [
   [/بعد زر المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
+  [/هذا باقي اسم «(.+?)»، وقد اخترته قبل أن تكمله\. لإضافة «(.+?)» اضغط Enter مرة أخرى/g, "This is the rest of the name of «$1», which you chose before you had finished it. To add «$2» press Enter again"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
   [/لم يتم البيع — لم يُضف إلى الفاتورة: (.+)\. راجع الفاتورة واضغط تاني/g, "The sale was not completed — not added to the invoice: $1. Check the invoice and press again"],
   [/سعر الـ(\S+) \(ج\)/g, "Price of the $1 (EGP)"],
@@ -11811,6 +11812,7 @@ function drawPos(tabs) {
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
   const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id, press = null) => {
     const v = given ?? q.value.trim(), was = q.value; if (!v || !saleId) return;
+    if (given != null) q.begun = null;
     const mine = live ? ++liveSeq : null;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
@@ -11846,6 +11848,10 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
       asked.delete(press);                                   // its words are used up now: the same name written again is another box
+      if (press) {
+        if (restOfName(res[0], press.words)) return;
+        q.begun = press.over ? null : { item: res[0], words: press.words };
+      }
       const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
@@ -11913,6 +11919,17 @@ function drawPos(tabs) {
   // each one used to add a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026). over: he has written over them since
   let lastEnter = -Infinity;
   const asked = new Set();
+  // q.begun: the box that an Enter put on the invoice by itself before the list had come, and its words. They may be the middle of a name («Kol», which one item alone is named by): he
+  // goes on to its end, the rest («zeta») is another medicine's own name, and its Enter put that one on the bill too, with no word (26/12/2026). It may be the next name as well, so it
+  // is said, and taken by an Enter once more, when he has had the time to read it. The next name is written over it
+  const restOfName = (item, text) => {
+    const b = q.begun;
+    if (!b || b.item.id === item.id || !isNamed(b.item, b.words + text) || Date.now() - (b.said || Infinity) > 900) { q.begun = null; return false; }
+    b.said ||= Date.now();
+    toast(`هذا باقي اسم «${itemText(b.item)}»، وقد اخترته قبل أن تكمله. لإضافة «${itemText(item)}» اضغط Enter مرة أخرى`, "warn");
+    if (q.value === text) q.setSelectionRange(0, text.length);
+    return true;
+  };
   const typedOver = (all) => asked.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
   q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
   q.addEventListener("keydown", (e) => {
@@ -11934,7 +11951,7 @@ function drawPos(tabs) {
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = shown[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
-      if (r) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
+      if (r && !restOfName(r, q.value)) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
@@ -12427,6 +12444,10 @@ function addItem(item, packs, units, scanned = false, note = "", box = null, sid
   return trackPosAdd(Object.assign(work, { sid: on }));
 }
 
+// what is written names this item, or is on its way to it: each word of it begins a word of the item's name
+const wordsOf = (t) => gsNorm(t).split(/[^\p{L}\p{N}.]+/u).filter(Boolean);
+const isNamed = (item, text) => [item.name_en, item.name_ar].some((n) => { const has = wordsOf(n); return wordsOf(text).every((w) => has.some((h) => h.startsWith(w))); });
+
 // The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
 // that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
 // press: an Enter whose search was on its way until now. Its words stand in the box still, and what he has typed behind them, or over them, is the next name.
@@ -12434,6 +12455,7 @@ function addItem(item, packs, units, scanned = false, note = "", box = null, sid
 // back: the box was refused. Its words return, or it says false when he has typed since, and then the refusal has to say which box it speaks of
 function wordsUsed(press) {
   const q = press ? press.q : $("#posQ"), all = q?.value || "", words = !press ? all : press.over || !all.startsWith(press.words) ? "" : press.words;
+  if (!press && q) q.begun = null;
   if (!words) return { gone: (r) => r, back: () => !press };      // none were there, or he has written over them
   const searched = q.dataset.searched, mine = q.sent = {}, end = () => { if (q.sent === mine) q.sent = null; };
   let since = false;
