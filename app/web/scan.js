@@ -218,10 +218,11 @@ function codeBehind(el, kept = {}) {
     Object.assign(kept, { at: now, key: e.key });
   }, true);
   el.addEventListener("keyup", (e) => { if (e.key === kept.key) kept.up = e.timeStamp; }, true);
-  // what stands in the box when Enter comes, without what is his, if the rest came at a scanner's pace, its Enter too (as isScan has it): a number that a hand ends quickly is his whole
+  // what stands in the box when Enter comes, without what is his, if the rest came at a scanner's pace, its Enter too (as isScan has it): a number that a hand ends quickly is his whole.
+  // Zeros alone prove nothing here either: «5» and a keyboard's «000» key are 5000
   return (all, enter) => {
     const his = (kept.his || "").trimStart(), code = his && all.startsWith(his) ? all.slice(his.length) : all, slowest = Math.max(kept.worst || 0, enter.timeStamp - kept.at);
-    return code.length >= SCAN_MIN_LENGTH && slowest <= (code.length >= SCAN_LONG_LENGTH ? SCAN_GAP_MS : SCAN_SHORT_GAP_MS) ? code : all;
+    return code.length >= SCAN_MIN_LENGTH && /[^0]/.test(code) && slowest <= (code.length >= SCAN_LONG_LENGTH ? SCAN_GAP_MS : SCAN_SHORT_GAP_MS) ? code : all;
   };
 }
 

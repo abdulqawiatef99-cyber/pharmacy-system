@@ -54,6 +54,7 @@ SALE = HEAD + r"""
   await round('all by hand', async () => { await type('70044', 120); await press('Enter', 0, 70); });
   await round('ended in a roll', async () => { await type('70', 150); await press('0', 0, 60); for (const k of ['4', '4', 'Enter']) await press(k, 25, 60); });
   await round('its Enter at once', async () => { await type('7004', 150); await press('4', 0, 60); await press('Enter', 8, 60); });
+  await round('three zeros by one key', async () => { await type('7'); for (const [i, k] of ['0', '0', '0', 'Enter'].entries()) await press(k, i ? 2 : 0); });
   // the box was emptied, or typed over, since: nothing of it is left
   await round('taken off', async () => { await type('7'); await press('Backspace', 0, 60); await wait(120); await scan('70044'); });
   await round('typed over', async () => { await type('7'); await p.keyboard.press('Control+A'); await wait(60); await scan('70044'); });
@@ -74,7 +75,7 @@ EXCHANGE = HEAD + r"""
 class AFigureLeftInTheSearch(APICase):
     def setUp(self):
         super().setUp()
-        for name, own in (("Corvanol 5mg 30 tab", "70044"), ("Wrongadol 1g 10 tab", "0044"), ("Endanol 20 tab", "044")):
+        for name, own in (("Corvanol 5mg 30 tab", "70044"), ("Wrongadol 1g 10 tab", "0044"), ("Endanol 20 tab", "044"), ("Zeranol 20 tab", "7000")):
             item = cat.create_item(self.db, self.ctx, {"name_en": name, "pack_size": 1, "public_price": 5000, "code": own}, barcodes=[], force=True)
             with self.db.transaction():
                 lot = inv.get_or_create_batch(self.db, self.ctx, item, "A", (local_today() + timedelta(days=400)).isoformat())
@@ -88,11 +89,12 @@ class AFigureLeftInTheSearch(APICase):
 
     def test_at_the_sale(self):
         out = self.run_it(SALE)
-        scanned = {"one figure": "WRONGADOL", "long ago": "WRONGADOL", "letters": "WRONGADOL", "a key of the scanner first": "WRONGADOL", "and the scanner stops": "WRONGADOL"}
+        scanned = {"one figure": "WRONGADOL", "long ago": "WRONGADOL", "letters": "WRONGADOL", "a key of the scanner first": "WRONGADOL", "and the scanner stops": "WRONGADOL",
+                   "three zeros by one key": "ZERANOL"}
         for name, got in out.items():
             with self.subTest(name):
                 self.assertEqual(got, [[scanned.get(name, "CORVANOL")], ""])
-        self.assertEqual(len(out), 15)
+        self.assertEqual(len(out), 16)
 
     def test_on_the_exchange(self):
         self.assertEqual(self.run_it(EXCHANGE)["one"], [["WRONGADOL"], ""])
