@@ -26,7 +26,8 @@ const { chromium } = require('playwright');
   await p.setViewportSize({ width: 1366, height: 768 });
   await p.evaluate(async () => { const { organization, user } = await (await fetch('/api/me')).json(); localStorage.setItem(`tour:${organization.id}:${user.id}`, JSON.stringify({ all: 1 })); });
   const out = { errors: [] };
-  const late = { find: 0, make: 0, change: 0, lines: [] }, wait = (ms) => new Promise((ok) => setTimeout(ok, ms));      // how late the server's answer is; what was asked is done
+  // how late the server's answer is, in ms, or what it waits for (until): a fast or a slow machine then plays the same story. What was asked is done
+  const late = { find: 0, make: 0, change: 0, lines: [] }, wait = (ms) => (ms?.then ? ms : new Promise((ok) => setTimeout(ok, ms))), until = () => { let go; return Object.assign(new Promise((ok) => { go = ok; }), { go }); };
   const ready = async (p) => {
     p.on('pageerror', (e) => out.errors.push(e.message)); p.on('dialog', (d) => d.accept());
     await p.route('**/api/items?**', async (r) => { if (late.find) await wait(late.find); await r.continue(); });
@@ -36,7 +37,8 @@ const { chromium } = require('playwright');
   };
   const on = () => p.evaluate(() => document.querySelector('.tab.on')?.dataset.tab), tabs = () => p.locator('[data-tab]').count();
   const said = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t && !t.hidden ? [t.className, t.innerText.trim()] : null; });
-  const quiet = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  const quiet = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; }), hear = async () => { await p.waitForFunction(() => !document.querySelector('#toast').hidden); return said(); };
+  const line = (what) => p[`waitFor${what}`]((r) => (what === 'Request' ? r : r.request()).method() === 'POST' && r.url().endsWith('/lines'));      // the box is being added; it has been
   const scan = async (code) => { await p.keyboard.type(code, { delay: 4 }); await p.keyboard.press('Enter'); };
   const moved = (was) => p.waitForFunction((w) => { const t = document.querySelector('.tab.on'); return t && t.dataset.tab !== w; }, was);
   const next = async () => { const was = await on(); await p.keyboard.press('Insert'); await moved(was); await p.focus('#posQ'); await quiet(); return on(); };
@@ -52,12 +54,13 @@ NOTES = HEAD + r"""
   // where he stands, as before: no name, for it is the line he has just added
   await next(); await scan(NOTE); await p.waitForSelector('#posCart [data-rm]'); out.here = await said();
   for (const [name, code] of [['left', NOTE], ['strip', PART], ['plain', PLAIN]]) {
-    const first = await next(); late.find = 500; await scan(code); await p.keyboard.press('Insert'); await moved(first); await wait(900); late.find = 0; out[name] = { first, said: await said(), bill: await bill() };
+    const first = await next(), found = late.find = until(), added = line('Response'); await scan(code); await p.keyboard.press('Insert'); await moved(first); late.find = 0; found.go(); await added;
+    out[name] = { first, said: name === 'plain' ? await wait(300).then(said) : await hear(), bill: await bill() };
   }
   // two boxes, and the answer of the second comes first
-  await next(); late.lines = [600, 0]; await scan(NOTE); await scan(PLAIN); await p.waitForSelector('#posCart [data-rm]'); await quiet(); await wait(1000); out.crossed = { said: await said(), bill: await bill() };
+  { await next(); const first = until(); late.lines = [first, 0]; await scan(NOTE); await scan(PLAIN); await p.waitForSelector('#posCart [data-rm]'); await quiet(); first.go(); out.crossed = { said: await hear(), bill: await bill() }; }
   // he went to another screen while the box was being added
-  await next(); late.lines = [600]; await scan(NOTE); await wait(250); await p.evaluate(() => { location.hash = '#/home'; }); await wait(900); out.away = await said();
+  { await next(); const answer = until(), asked = line('Request'); late.lines = [answer]; await scan(NOTE); await asked; await p.evaluate(() => { location.hash = '#/home'; }); await p.waitForFunction(() => !document.querySelector('#posQ')); answer.go(); out.away = await hear(); }
 """ + TAIL
 
 TWICE = HEAD + r"""

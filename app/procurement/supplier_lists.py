@@ -147,6 +147,39 @@ def _find_header(rows: list[list]) -> tuple[int, dict[int, str]] | None:
     return best
 
 
+def _spread_header(rows: list[list]) -> tuple[int, dict[int, str], list] | None:
+    """The headings of a printed report saved as Excel: on two to four rows one under the other, and some of them a column or two beside what they name
+    («سعر الصيدلي», under it «سعر جمهور», under both «اسم الصنف»). Asked only when no single row is the header; a row that holds a number is no heading.
+    Answers the last of these rows, the columns, and the headings as one row, each over its own column."""
+    best = None
+    for i in range(min(len(rows), 40)):
+        for k in (2, 3, 4):
+            part = rows[i:i + k]
+            if len(part) < k or any(_text(c) and parse_decimal(c) is not None for r in part for c in r):
+                break
+            header = [" ".join(t for r in part if j < len(r) and (t := _text(r[j]))) for j in range(max(map(len, part)))]
+            cols, known = _columns_of(header), sum(1 for t in header if t and _header_field(normalize_text(t)))
+            fields = set(cols.values())
+            if "raw_name" in fields and fields & {"discount_pct", "unit_net_price"} and (best is None or (known, -k) > best[0]):
+                best = ((known, -k), i + k - 1, cols, header)
+    if best is None:
+        return None
+    _rank, at, cols, header = best
+    number = lambda c: bool(_text(c)) and parse_decimal(c) is not None                                      # noqa: E731
+    body = [r for r in rows[at + 1:at + 201] if sum(map(number, r)) > 1]                                     # the lines, and not the names of the stores between them
+
+    def filled(j: int, name: bool) -> int:
+        return sum(1 for r in body if j < len(r) and _text(r[j]) and number(r[j]) != name)
+    for j, f in sorted(cols.items()):
+        beside = [n for n in (j - 1, j + 1, j - 2, j + 2) if n >= 0 and n not in cols and not (n < len(header) and header[n])]
+        n = max(beside, key=lambda n: filled(n, f == "raw_name"), default=j)
+        if not filled(j, f == "raw_name") and filled(n, f == "raw_name"):
+            header += [""] * (n + 1 - len(header))
+            header[n], header[j] = header[j], ""
+            cols[n] = cols.pop(j)
+    return at, cols, header
+
+
 def _grid(data: bytes, file_name: str) -> list[tuple[str, list[list]]]:
     if not data:
         raise ValidationFailed(msg("suplist.file_empty"))
@@ -255,10 +288,12 @@ def _parse(db: Database, ctx: Context, supplier_id: str, data: bytes, file_name:
     rows = next((r for t, r in sheets if t == sheet), None) if sheet else sheets[0][1]
     if rows is None:
         raise ValidationFailed(msg("suplist.sheet_missing"))
-    found = _find_header(rows)
+    found, spread = _find_header(rows), None
     # no header row found: the person names the columns, and the first row counts as a line like the others
     at, cols = found if found else (-1, _columns_of(rows[0]))
     header, source = rows[max(at, 0)], "read" if found else "none"
+    if not found and (spread := _spread_header(rows)):
+        (at, cols, header), source = spread, "read"
     if mapping is not None:
         cols, source = _mapping(mapping, max(len(r) for r in rows[:200])), "chosen"
     elif (kept := _remembered(db, ctx, supplier_id, header)) is not None:
@@ -286,7 +321,8 @@ def _parse(db: Database, ctx: Context, supplier_id: str, data: bytes, file_name:
     return {"lines": lines, "skipped": skipped, "columns": cols, "source": source, "ready": ready, "header": header,
             "discount_columns": sum(1 for t in texts if _header_field(t) == "discount_pct"),
             "sheets": [t for t, _ in sheets if t], "sheet": sheet or sheets[0][0],
-            "sample": [[_text(c)[:60] for c in r] for r in rows[at + 1:at + 6]]}
+            # under such headings the first rows are the names of the branch and the store: five lines of the list itself
+            "sample": [[_text(c)[:60] for c in r] for r in ([r for r in rows[at + 1:] if all(j < len(r) and _text(r[j]) for j in spread[1])] if spread else rows[at + 1:])[:5]]}
 
 
 def read_file(db: Database, ctx: Context, *, supplier_id, data: bytes, file_name: str, mapping=None,

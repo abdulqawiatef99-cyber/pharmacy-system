@@ -272,9 +272,11 @@ def _old_return(q):
 
 
 def _payment(q):
+    from ..finance.money import TREASURY_NAME
     c = q.db.one("SELECT name FROM customers WHERE id=? AND org_id=?", (q.ids["id"], q.ctx.org_id))
     return [(msg("approval.fact_customer"), c["name"] if c and q.ctx.can("sales.read") else None),
-            (msg("approval.fact_amount"), q.figure(q.body.get("amount")))]
+            (msg("approval.fact_amount"), q.figure(q.body.get("amount"))),
+            (msg("approval.fact_to_place"), q.words(TREASURY_NAME) if q.body.get("place") == "treasury" else None)]      # cash that is not for the drawer
 
 
 def _handover(q):
@@ -300,10 +302,18 @@ def _purchase(q):
     lines = [dict(l) for l in q.db.all("SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=?",
                                        (p["id"], q.ctx.org_id))]
     total = p["declared_total"] if p["declared_total"] is not None else computed_total(dict(p), lines)
+    prices = []
+    if q.refusal.get("permission") == "items.price":                 # what this PIN opens is the new prices: each is said
+        from ..purchasing.service import Purchasing
+        new = Purchasing(q.db).prices_that_wait(q.ctx, lines)
+        prices = [f for n in new[:SHOWN] for f in ((msg("approval.fact_item"), None, {"item": n["name"]}),
+                                                   (msg("approval.fact_price_now"), q.money(n["old"])), (msg("approval.fact_price_new"), q.money(n["new"])))]
+        if len(new) > SHOWN:
+            prices.append((msg("approval.fact_more"), len(new) - SHOWN))
     return [(msg("approval.fact_supplier"), p["supplier"]),
             (msg("approval.fact_invoice"), p["invoice_no"]),
             (msg("approval.fact_count"), len(lines)),
-            (msg("approval.fact_total"), q.money(total))]
+            (msg("approval.fact_total"), q.money(total)), *prices]
 
 
 def _item(q):

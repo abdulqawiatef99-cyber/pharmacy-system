@@ -82,6 +82,15 @@ PIN_SESSION = HEAD + r"""
   await p.waitForTimeout(700); out.at = await p.evaluate(() => [location.hash, document.querySelectorAll('dialog[open]').length, document.querySelector('#app h1').innerText]); out.said = await said();
 """ + TAIL
 
+# «إغلاق الشيفت» pressed twice: one box asks, once. The reason was read at the closing, from whatever words stood in the box by then, and both presses closed the shift with it
+FLOAT = HEAD + r"""
+  const closes = []; p.on('request', (r) => { if (r.url().endsWith('/api/cash/close')) closes.push(JSON.parse(r.postData()).note); }); p.on('dialog', (d) => d.accept());
+  await p.goto(base + '/#/shift'); await p.waitForSelector('#shClose'); await p.fill('#shClose [data-d="20000"]', '1'); await p.uncheck('#shClose [name=ho]').catch(() => {});
+  let asks = 0; p.on('response', (r) => { if (r.url().endsWith('/api/cash/float-preview')) asks += 1; });
+  await p.evaluate(() => { const f = document.querySelector('#shClose'); f.requestSubmit(); f.requestSubmit(); }); await p.waitForSelector('#floatWhy[open]'); while (asks < 2) await p.waitForTimeout(20); await p.waitForTimeout(300);
+  await p.fill('#floatWhy [name=why]', 'فكة ناقصة'); await p.click('#floatWhy [value=ok]'); await p.waitForFunction(() => document.querySelector('#app h1')?.innerText === 'تم إغلاق الشيفت'); await p.waitForTimeout(700); Object.assign(out, { closes, said: await said() });
+""" + TAIL
+
 
 @needs_browser
 class TestABoxHearsItsOwnClosing(APICase):
@@ -133,3 +142,8 @@ class TestABoxHearsItsOwnClosing(APICase):
     def test_two_screens_that_his_pin_does_not_open(self):
         out = self.run_it(PIN_SESSION, json.dumps({"user_id": self.hany, "pin": "8642"}))
         self.assertEqual(out, {"at": ["#/counts", 0, "الجرد"], "said": None})
+
+    def test_the_shift_closed_by_two_presses(self):
+        out = self.run_it(FLOAT, "")
+        self.assertEqual(out["closes"], ["فكة ناقصة"])
+        self.assertNotEqual((out["said"] or [""])[0], "error", out["said"])
