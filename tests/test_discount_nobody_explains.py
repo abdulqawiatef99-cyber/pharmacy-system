@@ -66,6 +66,8 @@ class TestWhatTheFileSays(unittest.TestCase):
         self.assertEqual(sheet((0.25, "0%"), (0.3, None)), [(25, None), (30, "0.3")])                  # only the cell that says nothing is asked about
         self.assertEqual(sheet((1, "0%"), (1, None)), [(100, None), (100, "1")])                       # a plain 1 beside it too: all of it, or one per cent
         self.assertEqual(sheet((0.25, "0%"), (0, None), (None, None)), [(25, None), (0, None), (None, None)])
+        plain = files.extract_structured("excel", workbook([HEAD, ["Zantab 20 tab", 10, 100, 0.25], ["Zancap 20 cap", 5, 60, 0]], [("D2", "0%")]))
+        self.assertNotIn("discount_fraction_converted", plain.warnings)                                # nothing in it was turned from a fraction by a reading of ours
         self.assertEqual(sheet((0.5, '0.0"%"'), (0.25, '0.00\\%')), [(50, "0.5"), (25, "0.25")])       # a sign that is only written beside it scales nothing
         self.assertEqual(sheet((20, "0%"), (0.5, "0.00")), [(20, None), (Decimal("0.5"), None)])
 
