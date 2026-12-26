@@ -67,6 +67,9 @@ WALKED = HEAD + r"""
     const sale = await next(), h = hold('items'); await p.keyboard.type('corvanol', { delay: 5 }); await p.keyboard.press('Enter'); await h.came; await home(); h.go(); await quiet(); await back(); out.name = { sale, bill: await bill() }; }
   { // letters he is still typing are for the screen they were typed on: their list is not drawn over the one he has come back to
     await next(); const h = hold('items'); await p.keyboard.type('corva', { delay: 5 }); await h.came; await home(); await go('#/pos'); h.go(); await quiet(); out.typing = [await p.evaluate(() => document.querySelector('#posRes').innerText.trim()), await said()]; }
+  { // nor are they drawn under a new box of the same invoice: he pressed its own tab again, and typed while it was opening
+    const sale = await next(), o = hold('open'); await p.click(`[data-tab="${sale}"]`); await o.came; const h = hold('items'); await p.keyboard.type('corva', { delay: 45 }); await h.came; const k = hold('items'); o.go(); await k.came; h.go(); await quiet(1);
+    const under = () => p.evaluate(() => [document.querySelector('#posQ').value, document.querySelectorAll('#posRes .res').length]); out.redrawn = [await under()]; k.go(); await quiet(); out.redrawn.push(await under()); }
   { // back before the answer, and «إتمام البيع»
     const sale = await next(); await scan(OTHER); await p.waitForSelector('#posCart [data-rm]'); await quiet(); const h = hold('items'); await scan(PLAIN); await h.came; await home(); await go('#/pos');
     await p.keyboard.press('F9'); await p.waitForFunction(() => document.querySelector('#posDone')?.getAttribute('aria-busy') === 'true'); h.go(); await p.waitForSelector('#saleDone'); await quiet(); out.sold = { sale }; }
@@ -179,6 +182,7 @@ class TestABoxHeWalkedAwayFrom(APICase):
         self.assertEqual((self.db.one("SELECT status FROM sales WHERE id=?", (out["sold"]["sale"],))["status"], self.lines(out["sold"]["sale"])), ("completed", ["CORVANOL", "ZENTROVEX"]))
         self.assertEqual(out["behindSave"]["asked"], out["behindSave"]["sale"])
         self.assertEqual(out["typing"], ["", ""])
+        self.assertEqual(out["redrawn"], [["corva", 0], ["corva", 1]])
         self.assertEqual(len(out["came"]["red"]), 1)
         self.assertIn("NULLOZIN", out["came"]["red"][0])
         self.assertEqual(out["came"]["then"], [])
