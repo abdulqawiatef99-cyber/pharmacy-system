@@ -84,7 +84,8 @@ def post_adjustment(db: Database, ctx: Context, party: str, party_id: str, amoun
         if adj_type in TYPE_PARTY and -amount > max(before, 0):
             # as on a payment's own discount (`supplier_discount`), under the same lock: 1,000 owed and his paper typed as -9,000 wrote
             # a discount of 10,000, all of it profit
-            raise Conflict(msg("money.discount_above_owed", discount=f"{-amount / 100:,.2f}", owed=f"{max(before, 0) / 100:,.2f}"),
+            from ..sales.service import egp
+            raise Conflict(msg("money.discount_above_owed", discount=egp(-amount), owed=egp(max(before, 0))),
                            code="discount_above_balance", details={"discount": -amount, "balance": before})
         lid = new_id()
         kind = "discount" if adj_type in TYPE_PARTY else "adjustment"
