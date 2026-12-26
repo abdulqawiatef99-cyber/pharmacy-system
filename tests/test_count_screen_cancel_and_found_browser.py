@@ -32,6 +32,15 @@ const { chromium } = require('playwright');
   await p.locator('#cntExp').fill('1128');
   const [res] = await Promise.all([p.waitForResponse((r) => r.url().endsWith('/entries')), p.keyboard.press('Enter')]);
   out.entry_status = res.status();
+  // the same lot once more: its line is one, so the new number replaces it. «أضِفها» there would ask the same question again and again
+  await p.waitForSelector('#cntSave', { state: 'detached' });
+  await p.locator('#cntQ').fill(code); await p.keyboard.press('Enter');
+  await p.waitForSelector('#cntFound'); await p.locator('#cntFound').click();
+  for (const [box, typed] of [['#cntQty', '6'], ['#cntBatch', 'ab12'], ['#cntExp', '1128']]) await p.locator(box).fill(typed);
+  await p.keyboard.press('Enter'); await p.waitForSelector('dialog[open] .cnt-twice');
+  out.again = await p.locator('dialog[open] button').evaluateAll((all) => all.map((x) => x.value));
+  await Promise.all([p.waitForResponse((r) => r.url().endsWith('/entries') && r.ok()), p.locator('dialog[open] button[value=replace]').click()]);
+  await p.waitForSelector('#cntSave', { state: 'detached' });
   await p.waitForSelector('#cntVar');
   await p.locator('#cntVar').click();
   await p.waitForSelector('#cntVarBox table');
@@ -58,6 +67,7 @@ class TestCountScreen(APICase):
         self.assertEqual(self.db.one("SELECT status FROM count_sessions WHERE id=?", (s1,))["status"], "cancelled")
         self.assertTrue(out["found_fields_hidden_before"])
         self.assertEqual(out["entry_status"], 200)
+        self.assertEqual(out["again"], ["replace", ""])
         self.assertIn("AB12", out["diff_cell"])
         self.assertIn("11/2028", out["diff_cell"])
         self.assertIn("جديدة", out["diff_cell"])

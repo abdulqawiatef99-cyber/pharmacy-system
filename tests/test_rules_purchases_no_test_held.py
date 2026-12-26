@@ -31,6 +31,7 @@ EDITS = [
     ("a line is cut in two", lambda t, i, a, b, v: t.p.split_line(t.ctx, i, a, 1, OTHER, "B9", v), "purchase.line_split"),
     ("a new item from a line", lambda t, i, a, b, v: t.p.create_item_from_line(t.ctx, i, a, {"name_en": "Synthetic new 10TAB"}, v), "purchase.line_edit"),
     ("a problem is accepted", lambda t, i, a, b, v: t.p.acknowledge(t.ctx, i, "total_mismatch", WHY, None, v), "purchase.issue_ack"),
+    ("the discount of its file is explained", lambda t, i, a, b, v: t.p.read_discounts_as(t.ctx, i, "percent", v), "purchase.discount_reading"),
     ("the tax of the items", lambda t, i, a, b, v: t.p.apply_vat(t.ctx, i, v), "purchase.vat_applied"),
     ("the tax is taken back", lambda t, i, a, b, v: t.p.undo_vat(t.ctx, i, v), "purchase.vat_undone"),
 ]
@@ -48,6 +49,10 @@ class TestADraftAndWhatFollowsEachChange(RefusalCase):
         if what == "the tax is taken back":
             self.p.apply_vat(self.ctx, i, None)
         a, b = (x["id"] for x in self.lines_of(i)[:2])
+        if what == "the discount of its file is explained":
+            with self.db.transaction():
+                self.db.execute("UPDATE purchase_invoice_lines SET field_sources=json_set(field_sources, '$.discount_bp', 'read', '$.discount_unsaid', '0.2'),"
+                                " field_confidence=json_set(field_confidence, '$.discount_bp', 0.5) WHERE id=?", (a,))
         return i, a, b, self.p.get(self.ctx, i)["invoice"]["version"]
 
     def test_what_is_approved_is_never_changed(self):

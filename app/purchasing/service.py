@@ -35,7 +35,7 @@ from ..db import Database, new_id
 from ..inventory import service as inventory
 from . import ai_usage, entry_settings, sanity, validation
 from .importers import files
-from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
+from .model import DISCOUNT_UNSAID, ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
                         "unit_net_price", "tax_amount", "unit_tax_milli", "tax_included", "line_total",
@@ -49,6 +49,12 @@ PAY_CREDIT = "credit"          # on the supplier's account (آجل)
 def _daily_rate(daily: float) -> Fraction:
     """What sells in a day, exactly: 13/90, not 0.14444…"""
     return Fraction(daily).limit_denominator(1_000_000)
+
+
+def _plain(d: Decimal) -> str:
+    """0.25 and 25, as a person writes them: 0.2500 and 25.00 are not."""
+    text = f"{d:.4f}".rstrip("0").rstrip(".")
+    return text or "0"
 
 
 _KEY_MAP = {"discount_pct": "discount_bp"}
@@ -118,6 +124,7 @@ def _hide_purchase_cost(inv: dict, lines: list[dict], issues: list[dict]) -> Non
             line.pop(key, None)
         if isinstance(line.get("field_sources"), dict):
             line["field_sources"].pop(TAX_GIVEN, None)        # a tax and its quantity: the price at the item's rate
+            line["field_sources"].pop(DISCOUNT_UNSAID, None)
     for key in COST_INVOICE_FIELDS:
         inv.pop(key, None)
     # An issue's figures are the same price: a total's declared / computed / difference, a line's expected / actual,
@@ -308,6 +315,12 @@ class Purchasing:
                 "expiry_precision": l.expiry_precision,
                 "field_sources": _db_keys(l.sources), "field_confidence": _db_keys(l.confidence),
             }
+            whole = l.paper_total()
+            if whole is not None:
+                priced = {**row, "line_total": whole + (row["tax_amount"] or 0), "field_sources": {**row["field_sources"], "line_total": "inferred"},
+                          "field_confidence": {**row["field_confidence"], "line_total": 1.0}}
+                if validation.line_amount(priced, draft=True) == priced["line_total"]:      # not where a tax of a few piasters would be read as left out
+                    row = priced
             self._apply_match(ctx, row, supplier_id)
             rows.append(row)
         with self.db.transaction():
@@ -484,6 +497,8 @@ class Purchasing:
                                   # an inclusive line's total may carry its tax only while the VAT button is on:
                                   # with the toggle off approval behaves exactly as it did before the decision
                                   vat_button=entry_settings.vat_button_on(self.db, ctx.org_id))
+        if inv["status"] == "draft":
+            out = self._ask_of_discounts(lines, out)
         out += self._slow_before_expiry(ctx, inv, lines)
         if inv["supplier_id"] and any((l["bonus_qty"] or 0) > 0 for l in lines):
             # The screen hides bonus for a warehouse supplier (DEV-PUR); a bonus already on a line (supplier switched
@@ -501,6 +516,68 @@ class Purchasing:
         if inv["status"] == "draft":
             out += sanity.unusual_issues(self.db, inv, lines, items, entry_settings.get(self.db, ctx.org_id))
         return out
+
+    @staticmethod
+    def _unsaid_discounts(lines: list[dict]) -> list[tuple[dict, Decimal, bool]]:
+        """(line, its discount as the file writes it, does it still wait for a person), where nothing in the file says how that
+        figure is read. A discount typed by hand on the line is his own, and is not among them."""
+        out = []
+        for l in (x for x in lines if DISCOUNT_UNSAID in x["field_sources"]):
+            src, conf = json.loads(l["field_sources"]), json.loads(l["field_confidence"])
+            if src.get("discount_bp") == "read":
+                out.append((l, Decimal(src[DISCOUNT_UNSAID]), conf["discount_bp"] < validation.LOW_CONFIDENCE))
+        return out
+
+    def _ask_of_discounts(self, lines: list[dict], issues: list[validation.Issue]) -> list[validation.Issue]:
+        """One question for the invoice, before everything else it says, and not a doubtful value on each of its lines. Answered, it
+        says what was chosen and offers the other reading: one wrong press is not forty lines to correct."""
+        unsaid = self._unsaid_discounts(lines)
+        if not unsaid:
+            return issues
+        waits = {l["id"] for l, _, wait in unsaid if wait}
+        line, written, _ = next((u for u in unsaid if u[2]), unsaid[0])
+        now = None if waits else "fraction" if line["discount_bp"] == pct_to_bp(written * 100) else "percent"
+        ask = validation.Issue(*(("error", "discount_reading", msg("purchase.discount_reading")) if waits else
+                                 ("info", "discount_reading", msg("purchase.discount_reading_said"))), None, "discount_bp",
+                               {"fraction": _plain(written * 100), "percent": _plain(written), "now": now})
+        return [ask, *(i for i in issues if not (i.code == "low_confidence" and i.field == "discount_bp" and i.line_id in waits))]
+
+    def read_discounts_as(self, ctx: Context, inv_id: str, reading: str, version: int | None) -> dict:
+        """His answer to that question: `fraction` (0.25 is 25%) or `percent` (0.25 is a quarter of one per cent), for every line
+        whose discount nobody typed by hand."""
+        ctx.require("purchases.edit")
+        if reading not in ("fraction", "percent"):
+            raise ValidationFailed(msg("purchase.value_invalid", field="reading"))
+        with self.db.transaction():
+            inv = self._draft_for_update(ctx, inv_id, version)
+            unsaid = self._unsaid_discounts([dict(r) for r in self.db.all(
+                "SELECT * FROM purchase_invoice_lines WHERE invoice_id=? AND org_id=? ORDER BY line_no", (inv_id, ctx.org_id))])
+            if not unsaid:
+                raise Conflict(msg("purchase.discount_reading_none"), code="issue_not_found")
+            vat_on = entry_settings.vat_button_on(self.db, ctx.org_id)
+            for l, written, _ in unsaid:
+                src, conf = json.loads(l["field_sources"]), json.loads(l["field_confidence"])
+                bp = pct_to_bp(written * 100 if reading == "fraction" else written)
+                # what was worked out from the other reading is worked out again, as after an edit of the line itself
+                stale = [k for k in ("unit_net_price", "line_total") if src.get(k) in ("inferred", "allocated")] if bp != l["discount_bp"] else []
+                for k in stale:
+                    src.pop(k)
+                    if conf.get(k, 1.0) >= validation.LOW_CONFIDENCE:        # what the paper holds there was not read: still a question, whatever the discount is
+                        conf.pop(k, None)
+                conf["discount_bp"] = 1.0
+                now = validation.derive_line({**l, **dict.fromkeys(stale), "discount_bp": bp, "field_sources": src, "field_confidence": conf})
+                self.db.execute("UPDATE purchase_invoice_lines SET discount_bp=?, unit_net_price=?, line_total=?, field_sources=?,"
+                                " field_confidence=? WHERE id=? AND org_id=?",
+                                (now["discount_bp"], now["unit_net_price"], now["line_total"], json.dumps(now["field_sources"]),
+                                 json.dumps(now["field_confidence"]), l["id"], ctx.org_id))
+                if inv.get("vat_undo") and "line_total" in stale:
+                    self._vat_record_edit(ctx, inv_id, l["id"], {"discount_bp": bp}, l["qty"], vat_on, True)
+            self._refresh_totals(ctx, inv_id)
+            self._bump(inv_id)
+            audit.record(self.db, ctx, "purchase.discount_reading", "purchase_invoice", inv_id,
+                         before={"discount_bp": {l["line_no"]: l["discount_bp"] for l, _, _ in unsaid}},
+                         after={"reading": reading, "written": {l["line_no"]: _plain(w) for l, w, _ in unsaid}})
+        return self.get(ctx, inv_id)
 
     NEAR_DAYS = 90          # an item is "near expiry" from 3 months before its date (U2-22)
 
@@ -1006,7 +1083,8 @@ class Purchasing:
                     upd[dep] = None
                     new_total = new_total or dep == "line_total"
                     src.pop(dep, None)
-                    conf.pop(dep, None)
+                    if conf.get(dep, 1.0) >= validation.LOW_CONFIDENCE:      # worked out again, and still not what the paper was read to say
+                        conf.pop(dep, None)
             if by_rate:
                 # the net of this quantity first (a net worked out from the public price has just been cleared above)
                 now = validation.derive_line({**line, **upd, "field_sources": {**src}, "field_confidence": {**conf}})
@@ -1883,6 +1961,8 @@ class Purchasing:
                 item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))
                 base_qty = units[l["id"]]                       # bonus is free stock
                 unit_cost = validation.allocated_unit_cost(amount, gross, net_total, base_qty, all_units)
+                if validation.nothing_left(amount, unit_cost):      # second line of defence, and a piaster shared out over thousands of units
+                    raise Conflict(validation.MESSAGES["discount_takes_all"], code="discount_takes_all")
                 price = l["public_price"] if may_price else None     # #448: no authority, stated price ignored
                 if not may_price and l["public_price"] is not None and item["public_price"] is not None \
                         and l["public_price"] != item["public_price"]:
