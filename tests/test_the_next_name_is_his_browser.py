@@ -82,7 +82,7 @@ PRESSES = HEAD + SAID + r"""
   { // until the answer comes Enter is the same press again, and Delete takes no other line out; after a scan Enter is for the payment, as ever
     const sale = await next(); await scan(PLAIN); await answered(); await quiet(); await list('Probem'); const h = hold('line'); await enter(); await h.came; for (const k of ['Enter', 'Enter', 'Delete']) { await wait(200); await p.keyboard.press(k); }
     const o = out.again = { sale, box: await box(), at: await cursor() }; await quiet(1); h.go(); await answered(2); await quiet(); o.bill = await bill(); await enter(); o.then = await cursor(); await p.focus('#posQ');
-    await list('Corvanol 5'); const l = hold('line'); await enter(); await l.came; const s = hold('line'); await scan(OTHER.replace('0013', '0204')); await s.came; await wait(200); await enter(); o.pay = await cursor(); s.go(); l.go(); await quiet(); }
+    await list('Corvanol 5'); const l = hold('line'); await enter(); await l.came; const s = hold('line'); await scan(OTHER.replace('0013', '0204')); await s.came; await wait(400); await enter(); o.pay = await cursor(); s.go(); l.go(); await quiet(); }
   { // refused, for the other counter has sold the last one: the words are back with their answers, and Enter asks again
     const sale = await next(); await list('Lastb'); await shelf(-1); const h = hold('line'); await enter(); await h.came; const o = out.refused = { sale, away: await box() }; h.go(); await quiet();
     Object.assign(o, { box: await box(), marked: await marked(), said: await said() }); await hush(); await enter(); await quiet(); o.again = await said(); await hush();
