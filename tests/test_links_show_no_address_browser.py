@@ -17,7 +17,9 @@ const { chromium } = require('playwright');
 """ + WINDOWS + r"""
   await p.setViewportSize({ width: 1366, height: 768 });
   await p.addInitScript(() => { const get = Storage.prototype.getItem;           // no guided tour over the screens
-    Storage.prototype.getItem = function (k) { return String(k).startsWith('tour:') ? '{"all":1}' : get.call(this, k); }; });
+    Storage.prototype.getItem = function (k) { return String(k).startsWith('tour:') ? '{"all":1}' : get.call(this, k); };
+    window.SAW = []; for (const t of ['pointerover', 'mousedown', 'mouseup', 'click', 'auxclick', 'blur', 'focus']) addEventListener(t, (e) => { const a = e.target.closest?.('a');
+      SAW.push([Math.round(performance.now()), t, e.button ?? '', !!e.ctrlKey, a?.dataset.nav || e.target.id || e.target.tagName || 'window', a?.getAttribute('href') ?? '', e.defaultPrevented].join(' ')); }); });
   const home = async () => { await p.goto('about:blank'); await p.goto(base + '/#/home'); await p.waitForSelector('#app a.tile'); };
   await home();
   const res = {};
@@ -40,7 +42,9 @@ const { chromium } = require('playwright');
   }
   const over = async (name) => { const r = await (await links.getProperty(name)).boundingBox(); await p.mouse.move(r.x + 9, r.y + 9, { steps: 2 }); };
   const hash = () => p.evaluate(() => location.hash);
-  const opened = async (press) => { const n = p.context().waitForEvent('page', { timeout: 8000 }); await press(); const q = await n; const u = q.url() === 'about:blank' ? await q.waitForURL(/#/).then(() => q.url()) : q.url(); await q.close(); return new URL(u).hash; };
+  // twice on GitHub's machine (24 and 26/12/2026) a press with Ctrl opened nothing, and nothing said why: it says now what it met
+  const missed = async (e) => { throw new Error(`${e.message.split('\n')[0]} | pages: ${p.context().pages().map((x) => x.url()).join(' ')} | link: ${JSON.stringify(await (await links.getProperty('bar')).boundingBox())} | ${await p.evaluate(() => SAW.slice(-14).join('; '))}`); };
+  const opened = async (press) => { const n = p.context().waitForEvent('page', { timeout: 8000 }); await press(); const q = await n.catch(missed); const u = q.url() === 'about:blank' ? await q.waitForURL(/#/).then(() => q.url()) : q.url(); await q.close(); return new URL(u).hash; };
   await over('bar');
   await p.evaluate(() => { document.querySelector('#app').insertAdjacentHTML('beforeend', '<div style="height:3000px"></div>'); });
   res.middle = await opened(() => p.mouse.down({ button: 'middle' }).then(() => p.mouse.up({ button: 'middle' })));

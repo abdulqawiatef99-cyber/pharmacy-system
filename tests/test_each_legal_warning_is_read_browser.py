@@ -27,13 +27,14 @@ const { chromium } = require('playwright');
   const out = { errors: [], rounds: [] }, wait = (ms) => new Promise((ok) => setTimeout(ok, ms)); p.on('pageerror', (e) => out.errors.push(e.message)); p.on('dialog', (d) => d.accept());
   // keys as a scanner sends them: 6 ms between two of them, however long the screen was busy in the middle
   const cdp = await p.context().newCDPSession(p); let clock = 0;
-  const press = async (key, gap) => {
+  const press = async (key, gap, held = 1) => {      // held: how long the key is down, ms
     clock = Math.max(clock, gap ? 0 : Date.now() / 1000) + (gap || 0) / 1000;
     const e = key === 'Enter' ? { key, code: key, windowsVirtualKeyCode: 13, text: '\r' } : { key, code: 'Digit' + key, windowsVirtualKeyCode: key.charCodeAt(0), text: key };
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', timestamp: clock, ...e }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', timestamp: clock + 0.001, ...e, text: undefined });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', timestamp: clock, ...e }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', timestamp: clock + held / 1000, ...e, text: undefined });
   };
   const scan = async (code, at = -1, then = null, stop = 0) => { for (const [i, k] of [...code, 'Enter'].entries()) { if (i === at) await then(); await press(k, i ? 6 + (i === at ? stop : 0) : 0); } };      // stop: the scanner stands still there, ms
   const hand = async (figures) => { for (const [i, k] of [...figures].entries()) await press(k, i ? 30 : 0); await wait(150); };      // typed right before the box is scanned
+  const oneByOne = async (figures) => { for (const k of figures) { await press(k, 0, 70); await wait(200); } };      // as a hand types: each key is down for a moment
   // the answers that put these boxes on the bill wait in the page until they are let go, one by one
   const INIT = () => { if (window.H) return; const ask = window.fetch; window.H = { hold: 0, q: [] }; window.fetch = async (...a) => { const r = await ask(...a); if (H.hold && /\/lines$/.test(String(a[0])) && a[1]?.method === 'POST') { H.hold -= 1; await new Promise((ok) => H.q.push(ok)); } return r; }; };
   await p.addInitScript(INIT); await p.evaluate(INIT);
@@ -56,6 +57,8 @@ SALE = HEAD + r"""
   // the scanner stops at its first figures, and the warning opens in that stop: what comes after it («0044») is another medicine's own code. And figures he had typed before a whole code
   for (const at of [1, 2]) await round(async () => { await held(LAW); await wait(200); await scan(OWN, at, opens, 200); });
   await round(async () => { await held(LAW); await wait(200); await hand('15'); await scan(NEXT, 6, opens); });
+  // figures that he had typed one by one before the shop's own label: they are no part of it, though with them it is another medicine's own code
+  out.typed = []; for (const [figures, label] of [['7', '0044'], ['12', OWN]]) { await round(async () => { await held(LAW); await wait(200); await oneByOne(figures); await scan(label, 2, opens); }); out.typed.push(out.rounds.pop()); }
   // two medicines with a legal rule, one right after the other, and a box scanned behind the first warning: the second one's words stand under the first one's, and the box waits for his hand
   await round(async () => { await held(LAW, LAW2); await wait(200); await opens(); out.first = await p.locator('#regDlg h3').count(); await scan(NEXT); await wait(200); await waits(); await opens(); await wait(500); out.behind = [await names(), await p.locator('#regDlg h3').count()]; });
   // three medicines with a legal rule: the second and the third scanned while the warning of the first is open
@@ -128,6 +131,7 @@ class EachLegalWarningIsRead(APICase):
         rounds = out["rounds"]
         for got in rounds[:-3]:
             self.assertEqual(got, [[["GABATEST"]], ["CORVANOL", "GABATEST"], ""])
+        self.assertEqual(out["typed"], [[[["GABATEST"]], ["GABATEST", "WRONGADOL"], "7"], [[["GABATEST"]], ["CORVANOL", "GABATEST"], "12"]])
         self.assertEqual((out["first"], out["behind"], rounds[-3]), (1, [["GABATEST", "PREGATEST"], 2], [[["GABATEST", "PREGATEST"]], ["CORVANOL", "GABATEST", "PREGATEST"], ""]))
         for seen, names, _ in rounds[-2:]:
             self.assertEqual((sorted(sum(seen, [])), names), (["GABATEST", "PREGATEST", "TRAMATEST"],) * 2, "each of the three stood in the warning when he closed it")

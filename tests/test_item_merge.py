@@ -657,9 +657,9 @@ class TestWhatStopsIt(Two):
         with self.assertRaises(Conflict) as e:
             mg.merge(self.db, self.ctx, self.kept, self.gone, 8)                             # the screen said another number
         self.assertEqual(e.exception.code, "merge_changed")
-        for gone in mg.RIGHTS:
+        for gone in ("items.price", "items.write", "inventory.adjust"):                       # named here, not read from RIGHTS: each of the three is needed
             weak = replace(self.ctx, permissions=self.ctx.permissions - {gone})
-            for do in (lambda: mg.look(self.db, weak, self.kept, self.gone), lambda: mg.merge(self.db, weak, self.kept, self.gone, 9), lambda: mg.undo(self.db, weak, "x"), lambda: mg.bring(self.db, weak, "x")):
+            for do in (lambda: mg.likely(self.db, weak, self.kept), lambda: mg.look(self.db, weak, self.kept, self.gone), lambda: mg.merge(self.db, weak, self.kept, self.gone, 9), lambda: mg.undo(self.db, weak, "x"), lambda: mg.bring(self.db, weak, "x")):
                 with self.assertRaises(Forbidden):
                     do()
         other = self.second_tenant()[1]
