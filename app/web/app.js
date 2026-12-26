@@ -12429,7 +12429,7 @@ function addItem(item, packs, units, scanned = false, note = "", box = null, sid
 }
 
 // Words that brought no box stand in the search, for he has to look; the next name is typed over them, and is not joined to them («BexilanRobexin»)
-const overwritten = (q) => { if (document.activeElement === q) q.select(); };
+const overwritten = (q) => q.setSelectionRange(0, q.value.length);      // not select(), which takes the cursor to it from where he works
 
 // The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
 // that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).

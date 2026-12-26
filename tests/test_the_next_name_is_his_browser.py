@@ -93,7 +93,8 @@ PRESSES = HEAD + SAID + r"""
     // and with the next box scanned over its words before that answer
     await hush(); await shelf(1); const j = hold('items'); await enter(); await j.came; await shelf(-1); await scan(PLAIN); await answered(); j.go(); await quiet(); Object.assign(o, { left: await box(), named: await said() }); await shelf(1); }
   { // words that brought no box are written over by the next name, and never joined to it: refused by the server; run out, and he had typed nothing; run out, and he was at the next name
-    const sale = await next(); await list('Lastb'); await shelf(-1); await enter(); await quiet(); const o = out.over = { sale, refused: await box() }; await type('Kolzeta'); await listed(); o.after = await box(); await shelf(1); await all(); await hush();
+    const sale = await next(); await list('Lastb'); await shelf(-1); await enter(); await quiet(); const o = out.over = { sale, refused: await box() }; await type('Kolzeta'); await listed(); o.after = await box(); await shelf(1);
+    await all(); await list('Lastb'); await shelf(-1); await p.click('#posRes [data-add]'); await quiet(); await type('Kolb'); await listed(); o.mouse = await box(); await shelf(1); await all(); await hush();
     await type('Nonemol'); await enter(); await quiet(); Object.assign(o, { none: await box(), says: await p.innerText('#posRes') }); await type('Kolz'); await listed(); o.next = await box(); await all(); await hush();
     await type('Nonemol'); const i = hold('items'); await enter(); await i.came; await type('Kolz'); i.go(); await quiet(); await type('eta'); await listed(); Object.assign(o, { whole: await box(), told: await said() }); await enter(); await quiet(); o.bill = await bill(); }
   { // the next box is scanned, and the answer comes in the middle of its code
@@ -203,7 +204,8 @@ class TestTheNextNameIsHis(APICase):
             self.assertEqual((out["early"]["box"], out["early"]["said"], out["early"]["left"], out["early"]["named"]), ("Lastbox", got["said"], "", got["named"]))
         with self.subTest("words that brought no box"):
             got = out["over"]
-            self.assertEqual((got["refused"], got["after"], got["none"], got["next"], got["whole"], got["bill"], self.lines(got["sale"])), ("Lastb", "Kolzeta", "Nonemol", "Kolz", "Kolzeta", ["KOLZETA"], ["KOLZETA"]))
+            self.assertEqual((got["refused"], got["after"], got["mouse"], got["none"], got["next"], got["whole"], got["bill"], self.lines(got["sale"])),
+                             ("Lastb", "Kolzeta", "Kolb", "Nonemol", "Kolz", "Kolzeta", ["KOLZETA"], ["KOLZETA"]))
             self.assertIn("ليس منه ما يُباع الآن", got["says"])
             self.assertEqual(got["told"], "«NONEMOL 20 TAB»: الصنف الذي كتبته ليس منه ما يُباع الآن.")
         for name, second in (("code", "KOLZETA"), ("codeEarly", "KOLZETA"), ("label", self.label[1])):
