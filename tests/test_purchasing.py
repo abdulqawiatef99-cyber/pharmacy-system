@@ -4,6 +4,7 @@ import unittest
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from app import config
 from app.catalog import matching, service as cat
@@ -397,6 +398,7 @@ class TestAFigureThatCouldNotBeRead(DBTestCase):
             self.assertEqual(self.asked(self.edit(d, confirm_fields=["discount_bp"])), [], disc)
         self.assertEqual(self.asked(self.read("50", "10.00", "100.00")), [])
         self.assertEqual(self.asked(self.read("", "10.00", "")), [])                 # nothing on the paper is nothing to ask about
+        self.assertIn('"' + validation.MESSAGES["discount_not_read"] + '":', (Path(validation.__file__).parents[1] / "web" / "i18n-en.js").read_text(encoding="utf-8"))
 
 
 class TestAIFlow(PurchasingCase):
