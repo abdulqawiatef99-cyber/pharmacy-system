@@ -194,7 +194,7 @@ Object.assign(out, { opensLegal: BOX.map((_, i) => i).slice(1).map((cut) => open
 // (every place of the box from there to the Enter), the shop's own label, and the same with no box at all, where the search reads it
 const halted = (code, at, step, ms = 200) => { const keys = [...code].map((c, i) => [c, 1000 + i * step + (i >= at ? ms : 0)]); return [...keys, ["Enter", keys.at(-1)[1] + step]]; };
 Object.assign(out, { haltsLong: [2, 3, 4, 5, 6, 7].flatMap((at) => BOX.map((_, i) => i).slice(at).map((cut) => [at, cut, ...opens(halted("6220000000044", at, 20), cut)])),
-  haltsShort: [2, 3, 4, 5].map((cut) => opens(halted("70044", 2, 6), cut)), haltsFirst: opens(halted("70044", 1, 6), 2), haltsNoBox: opens(halted("6220000000044", 6, 20), 99),
+  haltsShort: [2, 3, 4, 5].map((cut) => opens(halted("70044", 2, 6), cut)), haltsFirst: opens(halted("70044", 1, 6), 2), haltsLone: opens([["7", 1000], ["0", 1006], ["0", 1206], ["4", 1406], ["4", 1412], ["Enter", 1418]], 4), haltsNoBox: opens(halted("6220000000044", 6, 20), 99),
   // figures of a hand, then a whole code: the screen is told where the code begins; and a hand's own figures on both sides of the box are nobody's code
   haltsHand: opens([["1", 1000], ["5", 1030], ...halted("6220000000044", 99, 6).map(([k, t]) => [k, t + 500])], 6), haltsTwoHands: [...opens([["1", 1000], ["5", 1030], ["3", 1700], ["0", 1730], ["Enter", 1900]], 2), opens.typed],
   haltsLate: opens(halted("70044", 2, 6, 1200), 3), haltsTwice: opens(halted("6220000000044", 2, 20).map(([k, t], i) => [k, t + (i >= 4 ? 300 : 0)]), 7),
@@ -366,6 +366,7 @@ class TestScanDetector(unittest.TestCase):
                 self.assertEqual((scans, value, passed), (f"6220000000044 ({'6220000000044'[at:]})", "", "6220000000044"[at] if cut == at else ""))      # the first key after the stop is the warning's, which does nothing with it
         self.assertEqual(self.out["haltsShort"], [["70044 (044)", "", "0", True]] + [["70044 (044)", "", "", True]] * 3)
         self.assertEqual(self.out["haltsFirst"], ["70044 (0044)", "", "", True])                   # one figure alone, and nobody heard its key let go: it may be the scanner's
+        self.assertEqual(self.out["haltsLone"], ["70044 (44)", "", "", True])                      # nor is one that stands alone behind a scanner's quick pair a hand's
         self.assertEqual(self.out["haltsNoBox"], ["", "6220000000044", "", False])                 # the search reads what stands in it, as before
         self.assertEqual(self.out["haltsHand"], ["156220000000044 (6220000000044)", "", "", True])
         self.assertEqual(self.out["haltsTwoHands"], ["", "15", "3Enter", False, "30"])
