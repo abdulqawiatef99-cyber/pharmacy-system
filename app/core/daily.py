@@ -53,15 +53,16 @@ def run(db: Database, today: date | None = None) -> int:
         # tests/test_daily_never_blocks_a_sale.py). Only the notifications and the state are written under the lock.
         # a hospital-owned lot (E-Stock's store 2) is not the pharmacy's shelf: same owner test as the purchase
         # plan (review b-stock 4). A recalled lot still counts here: expired, it still has to come off the shelf.
+        # One that was put apart for its supplier is off it already.
+        from ..procurement import expired_returns as er
         expired = db.one("SELECT count(*) c FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key"
-                         f" WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<?" + PHARMACY_OWNED,
+                         f" WHERE sb.org_id=? AND sb.qty>0 AND b.expiry_date IS NOT NULL AND {LAST_DAY}<?" + PHARMACY_OWNED + er.STILL_ON_THE_SHELF,
                          (o["id"], today.isoformat()))["c"]
         # batches entering the last 30 days: one notice for the ones that are new since last time
         soon = (today + timedelta(days=30)).isoformat()
         soon_ids = {r["batch_key"] for r in db.all(
             "SELECT DISTINCT sb.batch_key FROM stock_balances sb JOIN batches b ON b.id=sb.batch_key WHERE sb.org_id=?"
             f" AND sb.qty>0 AND {LAST_DAY} BETWEEN ? AND ?" + PHARMACY_OWNED, (o["id"], today.isoformat(), soon))}
-        from ..procurement import expired_returns as er
         asks, first = er.to_ask(db, o["id"], today) if expired and er.enabled(db, o["id"]) else (0, None)
         # selling much faster than usual: last 7 days vs the 8 weeks before
         lo7, _ = local_day_bounds(today - timedelta(days=7))

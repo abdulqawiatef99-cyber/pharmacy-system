@@ -10,13 +10,17 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 
+from . import merge_items
 from ..core.numbers import normalize_digits
 from ..core.permissions import Context
 from ..db import Database
 from . import gs1
 from .normalize import normalize_barcode, normalize_text, parse_name, spelling_key, spelling_sql
+
+log = logging.getLogger("pharm.search")
 
 # Windows Arabic (101) layout: English key -> Arabic character
 _EN_AR = {
@@ -134,11 +138,15 @@ def _by_name(db: Database, org_id: str, q: str, limit: int, category: str | None
     # the name typed in full comes first, then names that start with what was typed: on the sale screen
     # Enter adds the first row, so «صنف ب» typed in full must not offer «صنف أ» above it
     whole = normalize_text(q)
+    # and of two that begin alike, the one in which more of his words stand whole: «زوكا كريم» was answered with «زوكاهيل كريم» when that card's name was the
+    # shorter one, and Enter sold it (25/12/2026). One letter or two are a word he has not finished; a number is that number
+    words = [f" {w} " for w in (p.strip("%") for p in pats) if "%" not in w and (len(w) > 2 or w.isdigit())]
+    standing = " + ".join(["(instr(' ' || name_norm || ' ' || coalesce(name_ar_norm,'') || ' ', ?) > 0)"] * len(words))
     rows = db.all(f"SELECT * FROM items WHERE org_id=? AND status='active' AND {where}{csql}"
                   " ORDER BY (name_norm=? OR coalesce(name_ar_norm,'')=?) DESC,"
                   " (substr(name_norm,1,length(?))=? OR substr(coalesce(name_ar_norm,''),1,length(?))=?) DESC,"
-                  " (name_norm LIKE ? OR coalesce(name_ar_norm,'') LIKE ?) DESC, length(name_norm)"
-                  " LIMIT ?", (org_id, *params, *cparams, whole, whole, whole, whole, whole, whole, first, first, limit))
+                  f" (name_norm LIKE ? OR coalesce(name_ar_norm,'') LIKE ?) DESC, {standing + ' DESC, ' if words else ''}length(name_norm)"
+                  " LIMIT ?", (org_id, *params, *cparams, whole, whole, whole, whole, whole, whole, first, first, *words, limit))
     return [dict(r) for r in rows]
 
 
@@ -183,9 +191,14 @@ def _exact_code(db: Database, org_id: str, q: str) -> list[dict]:
     letter case, and E<code> (an E-Stock item moved without a code of its own gets E + its E-Stock id)."""
     # read from the code index alone (a third of the time of reading every item row, #461); an item without
     # a code cannot match
-    return [dict(r) for r in db.all("SELECT * FROM items INDEXED BY ux_items_org_code WHERE org_id=? AND code IS NOT NULL"
-                                    " AND (lower(code)=lower(?) OR code=?) AND status='active'"
-                                    " ORDER BY code=? DESC", (org_id, q, f"E{q}", q))]
+    rows = [dict(r) for r in db.all("SELECT * FROM items INDEXED BY ux_items_org_code WHERE org_id=? AND code IS NOT NULL"
+                                    " AND (lower(code)=lower(?) OR code=?) ORDER BY code=? DESC", (org_id, q, f"E{q}", q))]
+    return [r for r in merge_items.follow(db, org_id, rows) if r["status"] == "active"]      # the code of a card merged into another finds that one
+
+
+def _code_of(r: dict) -> str:
+    """The code a row answered to: its own, or that of the card that was merged into it."""
+    return r.get("asked") or r.get("code") or ""
 
 
 _LABEL_KEY = re.compile(r"[0-9a-f]{12}")
@@ -218,6 +231,13 @@ def search(db: Database, ctx: Context, q: str, limit: int = 20, category: str | 
     Hidden items are left out for people without items.hidden.
     scan=True: the query is a code off a scanner or the camera, and only what that code IS answers (see _scan)."""
     r = _search(db, ctx, q, limit, category, scan)
+    r["items"] = merge_items.follow(db, ctx.org_id, r["items"])
+    if q and not scan and not category:
+        old = merge_items.by_old_name(db, ctx.org_id, q)
+        if old and (r["hint"] or {}).get("kind") in ("spelling", "fuzzy", "layout"):
+            r = {**r, "items": old[:limit], "hint": None}      # he named it, by the name of a card that is in it now: no guess stands beside it
+        elif old:
+            r["items"] = list({i["id"]: i for i in (*r["items"], *old)}.values())[:limit]
     if not ctx.can("items.hidden"):
         r["items"] = [i for i in r["items"] if not i.get("hidden")]
     return r
@@ -266,7 +286,7 @@ def _scan(db: Database, ctx: Context, q: str, limit: int) -> dict:
             # the code read in full answers alone, never together with its E-prefixed twin (_exact_code also
             # matches E<code>, the E-Stock item moved without a code of its own): two answers for a label the shop
             # printed would leave the cashier picking
-            for row in [r for r in codes if (r.get("code") or "").lower() == q.lower()] or codes:
+            for row in [r for r in codes if _code_of(r).lower() == q.lower()] or codes:
                 found.setdefault(row["id"], row)
     items = list(found.values())[:limit]
     if not items and hint is None:
@@ -321,7 +341,7 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
         if rows:
             return {"items": rows[:limit], "hint": {"kind": "layout", "query": arabic}}
     codes = _exact_code(db, ctx.org_id, q)
-    if re.fullmatch(r"[0-9]{3,5}", q) and codes and codes[0]["code"] == q:
+    if re.fullmatch(r"[0-9]{3,5}", q) and codes and _code_of(codes[0]) == q:
         # Printed short codes are exact identifiers, even if another item's name contains the digits.
         return {"items": [codes[0]], "hint": None}
     found: dict[str, dict] = {}
@@ -399,8 +419,73 @@ def _search(db: Database, ctx: Context, q: str, limit: int = 20, category: str |
     return {"items": list(found.values())[:limit], "hint": hint}
 
 
+# Which reading of the names (`normalize_text`, `parse_name`) the kept keys are of, for each pharmacy in org_settings. Raise it with every change that reads
+# a name otherwise: they are read again once, at the next start. 1 was release 43, the points alone; it wrote «names_read_with_their_point». 2: the thousands
+# and the commas; 3: a price written inside the name; 4: «40 م», «60 ملل», «30 ق», «جيل»; 5: no name reads otherwise, and what was tied by itself
+# before `matching.still_linked` is asked by its rules, once
+READING, READING_KEY = 5, "names_reading"
+_READ_OTHERWISE = re.compile(r"[.,٫٬،]\s*[0-9٠-٩]|[0-9٠-٩]\s*(?:ج|l\.?\s*e|egp|ق(?!\w)|م(?!\w)|ملل|مل[يى]|مكجم|ميكروجم)|جيل|امبول[ةه]", re.I)            # what a name must hold for a new reading to touch it
+
+
+def _read_again(db: Database) -> None:
+    """«.5 mg» was kept as 5 and «1,000 mg» as 1 (`normalize_text` until 25/12/2026). The cards, the spellings learned and the lines of the
+    suppliers' lists that hold such a number are read again, once in each pharmacy, and only what reads otherwise is written: its keys,
+    never a name. A line of a list that the program had linked by itself, and that reads otherwise or that today's rules deny, is looked at again,
+    and so is one of an invoice that is not approved yet; what a person said stays."""
+    from . import matching
+    from .service import read_from_names
+    for org in [r["id"] for r in db.all("SELECT id FROM organizations")]:
+        done = db.one("SELECT value FROM org_settings WHERE org_id=? AND key=?", (org, READING_KEY))
+        if done and int(done["value"]) >= READING:
+            continue
+        otherwise = lambda sql, *names: [r["id"] for r in db.all(sql, (org,)) if any(_READ_OTHERWISE.search(r[n] or "") for n in names)]      # noqa: E731
+        with db.transaction():
+            for iid in otherwise("SELECT id, name_en, name_ar, strength FROM items WHERE org_id=? ORDER BY rowid", "name_en", "name_ar", "strength"):
+                it = dict(db.one("SELECT * FROM items WHERE org_id=? AND id=?", (org, iid)))
+                keys = {**read_from_names(it), "name_ar_norm": normalize_text(it["name_ar"]) or None}
+                if keys["dedupe_key"] != it["dedupe_key"] and db.one("SELECT 1 FROM items WHERE org_id=? AND dedupe_key=?", (org, keys["dedupe_key"])):
+                    keys["dedupe_key"] += f"|dup:{iid}"          # «.5» beside «0.5»: one name now, and still two cards
+                if any(it[k] != v for k, v in keys.items()):
+                    db.execute(f"UPDATE items SET {', '.join(f'{k}=?' for k in keys)} WHERE org_id=? AND id=?", (*keys.values(), org, iid))
+            for aid in otherwise("SELECT id, alias_raw FROM item_aliases WHERE org_id=?", "alias_raw"):
+                a = db.one("SELECT supplier_key, alias_raw, alias_norm FROM item_aliases WHERE org_id=? AND id=?", (org, aid))
+                norm = normalize_text(a["alias_raw"])
+                if norm != a["alias_norm"]:
+                    if db.one("SELECT 1 FROM item_aliases WHERE org_id=? AND supplier_key=? AND alias_norm=?", (org, a["supplier_key"], norm)):
+                        norm += f"|{aid}"                         # the right writing is known already: this one answers nobody
+                    db.execute("UPDATE item_aliases SET alias_norm=? WHERE org_id=? AND id=?", (norm, org, aid))
+            for lid in otherwise("SELECT id, raw_name FROM supplier_list_lines WHERE org_id=?", "raw_name"):
+                l = db.one("SELECT raw_name, name_norm FROM supplier_list_lines WHERE org_id=? AND id=?", (org, lid))
+                if normalize_text(l["raw_name"]) == l["name_norm"]:
+                    continue
+                db.execute("UPDATE supplier_list_lines SET name_norm=? WHERE org_id=? AND id=?", (normalize_text(l["raw_name"]), org, lid))
+                db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (org, lid))
+        # what an earlier release linked by itself, in a list that is still compared or an invoice not approved yet, asked by the rules of today: these alone are looked at again
+        doubted = lambda sql: [r for r in db.all(sql, (org,)) if not matching.still_linked(                                                    # noqa: E731
+            db, org, raw_name=r["raw_name"], item_id=r["item_id"], method=r["match_method"], supplier_id=r["supplier_id"])]
+        listed = doubted("SELECT x.id, x.raw_name, x.item_id, x.match_method, l.supplier_id FROM supplier_list_lines x JOIN supplier_lists l ON l.id=x.list_id"
+                         " WHERE x.org_id=? AND l.org_id=x.org_id AND l.status='current' AND x.match_status='auto'")
+        bought = doubted("SELECT x.id, x.raw_name, x.raw_code, x.raw_barcode, x.item_id, x.match_method, x.match_score, p.supplier_id FROM purchase_invoice_lines x"
+                         " JOIN purchase_invoices p ON p.id=x.invoice_id WHERE x.org_id=? AND p.org_id=x.org_id AND p.status='draft' AND x.match_status='auto'")
+        with db.transaction():
+            for r in listed:
+                db.execute("UPDATE supplier_list_lines SET match_status='new', match_method=NULL, match_score=NULL, item_id=NULL WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (org, r["id"]))
+            for r in bought:                                        # as an invoice read today: the card that the paper names first. Never by itself, and no line loses its card
+                m = matching.match_line(db, org, raw_name=r["raw_name"], raw_code=r["raw_code"], raw_barcode=r["raw_barcode"], supplier_id=r["supplier_id"])
+                now = (m.item_id, m.method, m.score) if m.item_id else (r["item_id"], r["match_method"], r["match_score"])
+                db.execute("UPDATE purchase_invoice_lines SET item_id=?, match_method=?, match_score=?, match_status='suggested' WHERE org_id=? AND id=?"
+                           " AND match_status='auto'", (*now, org, r["id"]))
+            db.execute("INSERT INTO org_settings (org_id, key, value) VALUES (?,?,?) ON CONFLICT (org_id, key) DO UPDATE SET value=excluded.value", (org, READING_KEY, str(READING)))
+
+
 def backfill_search_keys(db: Database) -> int:
     """Fill name_ar_norm for items saved before Arabic search existed (runs once, fast)."""
+    try:
+        _read_again(db)
+    except Exception:                     # it never keeps the program from starting: the keys stay as they were, and the next start asks again
+        log.exception("the names were not read again")
     rows = db.all("SELECT id, name_ar FROM items WHERE name_ar_norm IS NULL AND name_ar IS NOT NULL"
                   " AND name_ar <> ''")
     if not rows:

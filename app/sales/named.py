@@ -58,7 +58,7 @@ class Typed:
         if said.startswith("#"):                           # «#section name»: the section names no item, what follows it does
             said = said[1:].strip().partition(" ")[2]
         self.guess = hint.get("kind") in ("spelling", "fuzzy") or bool(hint.get("guess")) or (layout and bool(_SIGN.search(said)))
-        self.pieces = [p for p in re.split(r"[\s%]+", normalize_text(said)) if p]
+        self.pieces = [p.removeprefix("0.") for p in re.split(r"[\s%]+", normalize_text(said)) if p]      # «.5» and «0.5» by their figures: a card of 5 is near, never another road to it
         text = as_written(said)
         self.words = _words(text)
         self.numbers = [Decimal(n) for n in (w.strip("%") for w in self.words) if _NUMBER.fullmatch(n)]
@@ -67,7 +67,8 @@ class Typed:
     def rank(self, item: dict) -> int:
         """0: a guess. More: he named it, and the more the better: his words as he typed them (4) before the same words apart (2), at the
         beginning of the name (6: «valsan» is VALSAN before CO-VALSAN), and a long word that is a whole word there (+1: CORBAC before
-        CORBACMOL). What came by its code, its barcode or its label is named (2)."""
+        CORBACMOL). What came by its code, its barcode or its label is named (2). Of two that are named alike, the one whose own first word he
+        typed whole (the half step): ZOKA before ZOKAHEL, though a short word may still be the beginning of another."""
         if self.guess or item.get("match") == "spelling":
             return 0
         found = [(name, norm or normalize_text(name)) for name, norm in ((item.get("name_en") or item.get("name_ar"), item.get("name_norm")),
@@ -79,8 +80,9 @@ class Typed:
             if self.numbers and self.numbers[0] not in strength:
                 return 0
             at = [m.start() for m in map(self.phrase.search, names) if m]
-            return (2 if not at else 6 if 0 in at else 4) + all(w in have for w in self.words if len(w) >= WHOLE_WORD)
+            better = (2 if not at else 6 if 0 in at else 4) + all(w in have for w in self.words if len(w) >= WHOLE_WORD)
+            return 2 * better + any(len(w) > 2 and w in self.words for w in (name.partition(" ")[0] for name in names))
         code = (item.get("code") or "").lower()
         if self.code in (code, code.removeprefix("e"), str(item.get("id"))[-12:]):
-            return 2
-        return 0 if all(any(p in norm for _, norm in found) for p in self.pieces) else 2      # not one of its words: no name brought it
+            return 4
+        return 0 if all(any(p in norm for _, norm in found) for p in self.pieces) else 4      # not one of its words: no name brought it
