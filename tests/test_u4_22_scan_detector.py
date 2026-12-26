@@ -172,7 +172,9 @@ Object.assign(out, { stopLong: stopped("6220000000044", 6, 60), stopShort: stopp
 const opens = (keys, cut, { behind = true, value = "", other = "", click = -1 } = {}) => {
   const q = new Field(value), over = new Field(""), scans = []; q.id = "posQ"; over.id = other; let open = false, passed = [];
   const d = createScanDetector({ onScan: (c, el, at, end) => scans.push(end === c ? c : `${c} (${end})`), active: () => behind || !open, skip: (el) => /Q$/.test(el.id), setTimer: (f) => { timers.push(f); return timers.length; }, clearTimer: (id) => { timers[id - 1] = null; } });
-  keys.forEach(([key, t, extra = {}], i) => { if (i === cut) open = true; if (i === click) d.release(); const target = open ? over : q; let prevented = false;
+  let down = [];                                      // the keys that will be let go, each at its time (`held`: how long it is down; without it nobody hears it let go)
+  keys.forEach(([key, t, extra = {}], i) => { down = down.filter(([k, at]) => at > t || d.keyup?.({ key: k, timeStamp: at })); if (extra.held != null) down.push([key, t + extra.held]);
+    if (i === cut) open = true; if (i === click) d.release(); const target = open ? over : q; let prevented = false;
     d.keydown({ key, timeStamp: t, target, ctrlKey: !!extra.ctrl, repeat: !!extra.repeat, preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
     if (prevented) return; if (key.length === 1 && !extra.ctrl) target.setRangeText(key, target.selectionStart, target.selectionEnd); if (target === over) passed.push(key); });
   timers.splice(0).forEach((f) => f && f());
@@ -198,6 +200,14 @@ Object.assign(out, { haltsLong: [2, 3, 4, 5, 6, 7].flatMap((at) => BOX.map((_, i
   haltsLate: opens(halted("70044", 2, 6, 1200), 3), haltsTwice: opens(halted("6220000000044", 2, 20).map(([k, t], i) => [k, t + (i >= 4 ? 300 : 0)]), 7),
   // letters, or figures at a hand's pace, right before a scan: the code is the code, and they stay where he typed them
   haltsName: opens([...[..."pana"].map((c, i) => [c, 1000 + i * 25]), ...burst("6220000000044", 1500, 6)], 9), haltsHandShort: opens([["1", 1000], ["5", 1030], ...burst("70044", 1500, 6)], 4) });
+// figures of a hand right before the shop's own label: one by one, and nobody hears a key let go; held as a hand holds a key (one, two, a pair rolled at a scanner's pace); before a barcode;
+// before a label that stops at its first figures. And a scanner that stops after each of its first two, or while a key is down
+const held = (keys, ms) => keys.map(([k, t]) => [k, t, { held: ms }]), two = [["1", 1000], ["2", 1200]], label = held(burst("70044", 1500, 6), 1), late = (at) => held(halted("70044", at, 6).map(([k, t]) => [k, t + 500]), 1);
+Object.assign(out, { handOneByOne: [opens([...two, ...burst("70044", 1500, 6)], 4), opens([...two, ["3", 1400], ...burst("70044", 1700, 6)], 5), opens([["1", 1000], ["2", 1090], ...burst("70044", 1390, 6)], 4)],
+  handHeld: [[["1", 1000]], two, [["1", 1000], ["5", 1010]]].map((keys) => opens([...held(keys, 80), ...label], keys.length + 2)), handOther: opens([["7", 1000, { held: 80 }], ...held(burst("0044", 1300, 6), 1)], 3),
+  handStillOn: opens([["1", 1000, { held: 210 }], ["2", 1200, { held: 400 }], ...label], 4), handBarcode: opens([...held(two, 80), ...held(burst("6220000000044", 1500, 6), 1)], 6),
+  handThenStop: [1, 2].flatMap((at) => [two, [["1", 1000], ["5", 1030]]].map((keys) => opens([...held(keys, 80), ...late(at)], 2 + at + 1))),
+  haltsEach: opens(held([["7", 1000], ["0", 1200], ["0", 1400], ["4", 1406], ["4", 1412], ["Enter", 1418]], 1), 3), haltsDown: opens([["7", 1000, { held: 204 }], ...held([["0", 1206], ["0", 1212], ["4", 1218], ["4", 1224], ["Enter", 1230]], 1)], 2) });
 console.log(JSON.stringify(out));
 """
 
@@ -361,6 +371,16 @@ class TestScanDetector(unittest.TestCase):
         self.assertEqual(self.out["haltsLate"], ["044", "70", "", True])                           # longer than a scanner is waited for: as before
         self.assertEqual(self.out["haltsTwice"], ["6220000000044 (000000044)", "", "", True])
         self.assertEqual((self.out["haltsName"], self.out["haltsHandShort"]), (["6220000000044", "pana", "", True], ["70044", "15", "", True]))
+
+    def test_what_a_hand_typed_before_a_label_is_no_part_of_it(self):
+        """26/12/2026: «7» in the search, the label «0044» scanned, and the legal warning opened in it: read as «70044», another item's own code. Or «1270044», which nobody has."""
+        read = lambda figures: ["70044", figures, "", True]
+        self.assertEqual(self.out["handOneByOne"], [read("12"), read("123"), read("12")])
+        self.assertEqual(self.out["handHeld"], [read("1"), read("12"), read("15")])
+        self.assertEqual((self.out["handOther"], self.out["handStillOn"], self.out["handBarcode"]), (["0044", "7", "", True], read("12"), ["6220000000044", "12", "", True]))
+        # and the scanner's own stop inside the label is still a stop inside it
+        self.assertEqual(self.out["handThenStop"], [[f"70044 ({end})", figures, "", True] for end in ("0044", "044") for figures in ("12", "15")])
+        self.assertEqual((self.out["haltsEach"], self.out["haltsDown"]), (["70044 (044)", "", "", True], ["70044 (0044)", "", "", True]))
 
     def test_skipped_field_and_inactive_screen_are_left_alone(self):
         for case in ("skipped", "inactive"):
