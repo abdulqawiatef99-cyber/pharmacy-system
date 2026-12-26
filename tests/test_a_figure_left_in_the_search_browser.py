@@ -53,6 +53,7 @@ SALE = HEAD + r"""
   // what a hand typed is the whole of it: his own code, slowly, or the last figures and Enter in a quick roll
   await round('all by hand', async () => { await type('70044', 120); await press('Enter', 0, 70); });
   await round('ended in a roll', async () => { await type('70', 150); await press('0', 0, 60); for (const k of ['4', '4', 'Enter']) await press(k, 25, 60); });
+  await round('its Enter at once', async () => { await type('7004', 150); await press('4', 0, 60); await press('Enter', 8, 60); });
   // the box was emptied, or typed over, since: nothing of it is left
   await round('taken off', async () => { await type('7'); await press('Backspace', 0, 60); await wait(120); await scan('70044'); });
   await round('typed over', async () => { await type('7'); await p.keyboard.press('Control+A'); await wait(60); await scan('70044'); });
@@ -91,7 +92,7 @@ class AFigureLeftInTheSearch(APICase):
         for name, got in out.items():
             with self.subTest(name):
                 self.assertEqual(got, [[scanned.get(name, "CORVANOL")], ""])
-        self.assertEqual(len(out), 14)
+        self.assertEqual(len(out), 15)
 
     def test_on_the_exchange(self):
         self.assertEqual(self.run_it(EXCHANGE)["one"], [["WRONGADOL"], ""])
