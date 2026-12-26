@@ -52,7 +52,11 @@ _PUBLIC_TOTAL_HEADERS = {normalize_text(s) for s in (
 _TOTAL_WORD_SET = {normalize_text(w) for w in _TOTAL_WORDS}
 _COUNT_FOOTERS = ("عدد الاصناف", "عدد البنود", "item count")
 _ITEM_VALUES = ("qty", "bonus_qty", "public_price", "unit_net_price", "line_total")
-_EMPTY_ITEM_VALUES = {"", "-", "—", "–"}
+
+
+def _empty(raw: Any) -> bool:
+    """Is nothing written in this cell? A dash is how a sheet says so."""
+    return raw is None or re.fullmatch(r"[\s–—-]*", str(raw)) is not None
 
 
 def _starts_with_label(text: str, labels: tuple[str, ...]) -> bool:
@@ -167,7 +171,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
         # name is the footer only when the row is not a real line. A name that IS a total word is the footer
         # even when it carries numbers (a merged cell puts the total under the quantity and the price too).
         def _filled(field: str) -> bool:
-            return str(vals.get(field) or "").strip() not in _EMPTY_ITEM_VALUES
+            return not _empty(vals.get(field) or None)
 
         real_line = _filled("qty") and any(_filled(f) for f in ("unit_net_price", "public_price", "line_total"))
         if (label in _TOTAL_WORD_SET or (_starts_with_label(label, _TOTAL_WORDS) and not real_line)) or (
@@ -187,8 +191,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
             continue
         if no_name or re.fullmatch(r"[+-]?\d+(?:[.,٫]\d+)?", name):
             continue
-        if not any(vals.get(field) is not None and str(vals[field]).strip() not in _EMPTY_ITEM_VALUES
-                   for field in _ITEM_VALUES):
+        if all(_empty(vals.get(field)) for field in _ITEM_VALUES):
             continue
         raw_lines.append(vals)
 
@@ -210,7 +213,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
                 if f == "bonus_qty" and not val and line.sources.get("bonus_qty") == "read":
                     continue        # "10+2" already gave the bonus: an empty or 0 bonus cell must not erase it (#324 S20)
                 qb = parse_qty_bonus(raw) if f == "qty" and val is None else None
-                if qb and vals.get("bonus_qty") in (None, "", 0):
+                if qb and (_empty(vals.get("bonus_qty")) or parse_int(vals["bonus_qty"]) == 0):
                     val = qb[0]
                     line.bonus_qty = qb[1]
                     line.sources["bonus_qty"], line.confidence["bonus_qty"] = "read", 1.0
@@ -221,7 +224,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
                 line.expiry_precision = prec
             else:
                 val = parse_decimal(raw)
-            if raw not in (None, "") and val is None:
+            if val is None and not _empty(raw):
                 line.confidence[f] = 0.0           # present but unreadable -> must review
                 line.sources[f] = "read"
                 inv.warnings.append(f"unparsed:{f}")
@@ -312,9 +315,8 @@ def _is_fraction_text(v) -> bool:
 
 
 def _text(v) -> str | None:
-    if v is None:
+    if _empty(v):
         return None
     if isinstance(v, float) and v == int(v):
         v = int(v)
-    s = str(v).strip()
-    return s or None
+    return str(v).strip()
