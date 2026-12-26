@@ -120,6 +120,8 @@ class TestAServiceHasNoStock(DBTestCase):
         line = self.c.variances(self.ctx, sid)["lines"][0]
         self.assertEqual(line["problem"], "service_no_stock")
         self.assertIn("Home visit", line["problem_message"])
+        stops = [i for i in self.c.precheck(self.ctx, sid)["blocking"] if i["item_id"] == self.visit]              # and the check before the approval says how it is put right
+        self.assertIn("بصفر", stops[0]["fix"])
         self.c.record(self.ctx, sid, item_id=self.visit, qty=0)
         self.c.approve(self.ctx, sid)
         self.assertEqual((self.stock(), self.db.one("SELECT status FROM count_sessions WHERE id=?", (sid,))["status"]), (0, "approved"))
