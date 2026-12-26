@@ -317,9 +317,11 @@ class Purchasing:
             }
             whole = l.paper_total()
             if whole is not None:
-                priced = {**row, "line_total": whole + (row["tax_amount"] or 0), "field_sources": {**row["field_sources"], "line_total": "inferred"},
-                          "field_confidence": {**row["field_confidence"], "line_total": 1.0}}
-                if validation.line_amount(priced, draft=True) == priced["line_total"]:      # not where a tax of a few piasters would be read as left out
+                due = whole + (row["tax_amount"] or 0)
+                priced = validation.derive_line({**row, "line_total": due, "field_sources": {**row["field_sources"], "line_total": "inferred"},
+                                                 "field_confidence": {**row["field_confidence"], "line_total": 1.0}})
+                # asked of the line as it will stand, its net price worked out: not where a tax of a few piasters would be read as left out, and owed twice
+                if validation.line_amount(priced, draft=True) == due:
                     row = priced
             self._apply_match(ctx, row, supplier_id)
             rows.append(row)

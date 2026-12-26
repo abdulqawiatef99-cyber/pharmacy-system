@@ -79,6 +79,25 @@ class TestTheInvoice(DBTestCase):
         self.p.undo_vat(self.ctx, again, None)
         self.assertEqual(self.p.get(self.ctx, again)["invoice"]["computed_total"], 1_000_500)
 
+    def test_a_tax_smaller_than_the_rounding_is_owed_once(self):
+        """17.857142857% off 20.00 is 16.43 a box, and a thousand of them 43 piasters under a thousand times that: beside a tax of one pound the total looked like
+        a total before its tax, and the pound was owed twice (Codex, 26/12/2026). It was asked before the net price of the line was worked out."""
+        rnd, sheets, as_paper = random.Random(1857), [("Discount", [[1000, 20, 17.857142857, 1]])], []
+        for _ in range(60):
+            net = rnd.random() < 0.3
+            sheets.append(("Net Price" if net else "Discount", [[rnd.randint(1, 5000), rnd.randint(5000, 90000) / 1000, rnd.randint(1_000_000, 4_999_999 if net else 45_000_000) / 1_000_000,
+                                                                 rnd.randint(1, 400) / 100] for _ in range(rnd.randint(1, 6))]))
+        for name, rows in sheets:
+            d = self.p.get(self.ctx, self.imported(["Qty", "Public Price", name, "VAT"], *rows))
+            self.assertEqual(d["invoice"]["computed_total"], sum(ln["line_total"] for ln in d["lines"]), (name, rows))      # the tax is in each total, and none is left to add
+            for ln, (qty, price, figure, tax) in zip(d["lines"], rows, strict=True):
+                paper = Fraction(str(figure)) * qty * 100 if name == "Net Price" else Fraction(str(price)) * qty * (100 - Fraction(str(figure)))
+                before = Fraction(ln["unit_net_price"] * qty if name == "Net Price" else Fraction(ln["public_price"] * qty * (10000 - ln["discount_bp"]), 10000))
+                alone = ln["line_total"] - round(tax * 100)
+                as_paper.append(abs(alone - paper) <= Fraction(1, 2))
+                self.assertTrue(as_paper[-1] or abs(alone - before) <= Fraction(1, 2), (name, rows))                        # where it cannot stand beside so small a tax: as it was worked out before
+        self.assertGreater(sum(as_paper), len(as_paper) // 3)                                                               # of taxes this small: the others stay as on every line, below
+
     def test_random_sheets_add_up_to_their_paper(self):
         rnd = random.Random(1005)
         for n in range(40):
