@@ -35,7 +35,7 @@ from ..db import Database, new_id
 from ..inventory import service as inventory
 from . import ai_usage, entry_settings, sanity, validation
 from .importers import files
-from .model import ExtractedInvoice, parse_date, parse_expiry, pct_to_bp, to_piasters
+from .model import ExtractedInvoice, paper_total, parse_date, parse_expiry, pct_to_bp, to_piasters
 
 EDITABLE_LINE_FIELDS = {"item_id", "qty", "bonus_qty", "public_price", "discount_bp",
                         "unit_net_price", "tax_amount", "unit_tax_milli", "tax_included", "line_total",
@@ -308,6 +308,12 @@ class Purchasing:
                 "expiry_precision": l.expiry_precision,
                 "field_sources": _db_keys(l.sources), "field_confidence": _db_keys(l.confidence),
             }
+            whole = paper_total(l)
+            if whole is not None:
+                priced = {**row, "line_total": whole + (row["tax_amount"] or 0), "field_sources": {**row["field_sources"], "line_total": "inferred"},
+                          "field_confidence": {**row["field_confidence"], "line_total": 1.0}}
+                if validation.line_amount(priced, draft=True) == priced["line_total"]:      # not where a tax of a few piasters would be read as left out
+                    row = priced
             self._apply_match(ctx, row, supplier_id)
             rows.append(row)
         with self.db.transaction():
