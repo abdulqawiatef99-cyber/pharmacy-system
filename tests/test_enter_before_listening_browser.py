@@ -35,6 +35,9 @@ const { chromium } = require('playwright');
   await p.click('#shut'); out.box = await p.evaluate(() => document.querySelector('#box').open);
   await p.focus('#deaf input'); await p.keyboard.type('kept'); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
   out.deaf = await p.evaluate(() => [!!window.same, location.search, document.querySelector('#deaf input')?.value]); }
+  // ---- the reasons never come: the card is there all the same, without the form that needs them, and he is told
+  await p.unroute('**/api/stock/reasons'); await p.route('**/api/stock/reasons', (r) => r.fulfill({ status: 500, json: { error: { code: 'x', message: 'no reasons' } } }));
+  await p.goto(base + '/#/items/' + item); await p.reload(); await p.waitForSelector('[data-qprice]', { timeout: 8000 }).catch(() => {}); out.without = await p.evaluate(() => [!!document.querySelector('[data-qprice]'), !!document.querySelector('#adjForm'), document.querySelector('#toast').innerText]);
   console.log(JSON.stringify(out)); await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -61,3 +64,4 @@ class TestEnterBeforeTheScreenListens(APICase):
         self.assertTrue(out["card"][3])
         self.assertFalse(out["box"], "a box no longer closes by its own button")
         self.assertEqual(out["deaf"], [True, "", "kept"])
+        self.assertEqual(out["without"], [True, False, "no reasons"], "one read that failed took the whole card with it")

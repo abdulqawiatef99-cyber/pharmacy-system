@@ -18,6 +18,12 @@ class TestDiscountOfOne(unittest.TestCase):
         self.assertEqual(discounts(HEAD, ["Zantab 20 tab", 2, 100, 1]), [1])
         self.assertEqual(discounts(HEAD, ["Zantab 20 tab", 2, 100, 1], ["Zancap 20 cap", 1, 50, 0], ["Zansyr 60 ml", 1, 40, 1.0]), [1, 0, 1])
 
+    def test_a_one_beside_a_total_of_nothing_is_a_free_line(self):
+        for name, free, paid in (("الاجمالي", 0, 198), ("صافي السعر", 0, 99)):
+            self.assertEqual(discounts(HEAD + [name], ["Zantab 20 tab", 2, 100, 1, free]), [100], name)
+            self.assertEqual(discounts(HEAD + [name], ["Zantab 20 tab", 2, 100, 1, paid]), [1], name)
+            self.assertEqual(discounts(HEAD + [name], ["Zantab 20 tab", 2, 100, 1, free], ["Zancap 20 cap", 2, 100, 20, 160 if paid == 198 else 80]), [1, 20], name)      # a column of per cents
+
     def test_the_sheets_own_figures_say_what_a_half_is(self):
         for name, value in (("الاجمالي", 199), ("صافي السعر", 99.5)):
             self.assertEqual(discounts(HEAD + [name], ["Zantab 20 tab", 2, 100, 0.5, value]), [Decimal("0.5")], name)

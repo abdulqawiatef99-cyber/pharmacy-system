@@ -17,7 +17,7 @@ class TestTheThreeScreensShareOneReader(unittest.TestCase):
 
     def test_no_screen_builds_a_detector_of_its_own(self):
         self.assertNotIn("new BarcodeDetector(", self.js)
-        self.assertEqual(self.js.count("globalThis.PharmBarcode.watch("), 2)   # the count's inline camera + the card
+        self.assertEqual(self.js.count("globalThis.PharmBarcode.watch("), 1)   # one card for the three screens
 
     def test_the_sale_screen_feeds_the_same_scan_the_scanner_feeds(self):
         self.assertIn('$("#posCam")', self.js)
@@ -28,16 +28,16 @@ class TestTheThreeScreensShareOneReader(unittest.TestCase):
         self.assertIn('new CustomEvent("purchase-scan", { detail: v })', self.js)
 
     def test_the_stock_count_puts_the_code_in_the_same_search_box(self):
-        block = self.js[self.js.index('$("#cntCam")'):]
-        block = block[:block.index("let zeroNoteTimer")]
-        self.assertIn("globalThis.PharmBarcode.watch(", block)
-        self.assertIn("q.value = v; lookup();", block)
+        block = self.js[:self.js.index("let zeroNoteTimer")]
+        block = block[block.rindex("const camera = {"):]
+        self.assertIn("q.value = v; lookup()", block)
+        self.assertIn('$("#cntCam")?.addEventListener("click", () => openCameraScan(camera))', block)
 
     def test_a_camera_code_is_checked_before_anything_is_searched_for_it(self):
         self.assertIn("function takeCameraCode(", self.js)
         self.assertIn("globalThis.PharmBarcode.plausible(v, format)", self.js)
         # all three screens go through it, so a half-read number never reaches a search
-        self.assertIn("close(); takeCameraCode(code", self.js)                       # the stock count
+        self.assertIn("=> takeCameraCode(code, format, (v) => { if (!current()) return; q.value = v;", self.js)      # the stock count
         self.assertIn("=> takeCameraCode(code, format, (v) => POS.scan(v))", self.js)        # the sale screen
         self.assertIn("=> takeCameraCode(code, format, (v) => picker.dispatchEvent", self.js)  # the purchase invoice
 

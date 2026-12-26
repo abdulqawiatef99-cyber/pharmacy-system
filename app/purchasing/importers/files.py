@@ -9,7 +9,7 @@ import zipfile
 from ...core import uploads
 from ...core.errors import ValidationFailed
 from ...core.messages import msg
-from ..model import ExtractedInvoice
+from ..model import ExtractedInvoice, PercentCell
 from .supplier_pdf import SupplierPdf
 from .table import grid_to_invoice
 
@@ -79,21 +79,36 @@ def check_xlsx_size(data: bytes) -> None:
         raise ValidationFailed(TOO_BIG, code="too_large")
 
 
-def sheet_rows(ws, budget: list[int]) -> list[list]:
+_LITERAL = re.compile(r'"[^"]*"|\\.')          # what a number format writes as it stands: 0"%" shows 25 as 25%, and scales nothing
+
+
+def _as_seen(cell):
+    """The cell's value; a fraction that Excel shows as a per cent stays marked as one."""
+    v = cell.value
+    if type(v) not in (int, float) or not 0 < v <= 1:
+        return v
+    try:
+        shown = cell.number_format or ""
+    except (IndexError, KeyError):                 # a style that the file names and does not hold: read as a plain number, as before
+        return v
+    return PercentCell(v) if "%" in _LITERAL.sub("", shown) else v
+
+
+def sheet_rows(ws, budget: list[int], *, percents: bool = False) -> list[list]:
     """All rows of a sheet; ``budget[0]`` is the cells left for the whole workbook. A row without cells
     costs one cell, and a sheet may hold MAX_XLSX_EMPTY_ROWS of them."""
     rows, empty = [], 0
-    for r in ws.iter_rows(values_only=True):
+    for r in ws.iter_rows(values_only=not percents):
         budget[0] -= len(r) or 1
         if not r:
             empty += 1
         if budget[0] < 0 or empty > MAX_XLSX_EMPTY_ROWS:
             raise ValidationFailed(TOO_BIG, code="too_large")
-        rows.append(list(r))
+        rows.append([_as_seen(c) for c in r] if percents else list(r))
     return rows
 
 
-def read_excel_sheets(data: bytes) -> list[tuple[str, list[list]]]:
+def read_excel_sheets(data: bytes, *, percents: bool = False) -> list[tuple[str, list[list]]]:
     """All non-empty sheets, instruction sheets excluded, a sheet named 'data'
     first, then by number of filled rows."""
     from openpyxl import load_workbook
@@ -108,7 +123,7 @@ def read_excel_sheets(data: bytes) -> list[tuple[str, list[list]]]:
         if ws.title.strip().lower() in INSTRUCTION_SHEETS:
             continue
         try:
-            rows = sheet_rows(ws, budget)
+            rows = sheet_rows(ws, budget, percents=percents)
         except ValidationFailed:
             wb.close()
             raise
@@ -121,7 +136,7 @@ def read_excel_sheets(data: bytes) -> list[tuple[str, list[list]]]:
 
 
 def read_excel(data: bytes) -> list[list]:
-    sheets = read_excel_sheets(data)
+    sheets = read_excel_sheets(data, percents=True)
     return sheets[0][1] if sheets else []
 
 

@@ -15,6 +15,7 @@ from datetime import date
 
 from ..core import audit
 from ..core.errors import Conflict, NotFound, ValidationFailed
+from ..core.messages import msg
 from ..core.numbers import whole_number
 from ..core.permissions import Context
 from ..db import Database, new_id
@@ -80,6 +81,12 @@ def post_adjustment(db: Database, ctx: Context, party: str, party_id: str, amoun
     with db.transaction():
         name = _name(db, ctx, party, party_id)
         before = party_balance(db, ctx.org_id, party, party_id) if program_balance is None else program_balance
+        if adj_type in TYPE_PARTY and -amount > max(before, 0):
+            # as on a payment's own discount (`supplier_discount`), under the same lock: 1,000 owed and his paper typed as -9,000 wrote
+            # a discount of 10,000, all of it profit
+            from ..sales.service import egp
+            raise Conflict(msg("money.discount_above_owed", discount=egp(-amount), owed=egp(max(before, 0))),
+                           code="discount_above_balance", details={"discount": -amount, "balance": before})
         lid = new_id()
         kind = "discount" if adj_type in TYPE_PARTY else "adjustment"
         db.execute(f"INSERT INTO {table} (id, org_id, {col}, amount, kind, ref_id, note, created_by)"

@@ -8,10 +8,11 @@ marked 'inferred' by the validation step.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Any, Iterable
 
 from ...catalog.normalize import normalize_text
-from ..model import (ExtractedInvoice, ExtractedLine, normalize_percent_column, parse_date,
+from ..model import (DISCOUNT_UNSAID, ExtractedInvoice, ExtractedLine, PercentCell, normalize_percent_column, parse_date,
                      parse_decimal, parse_file_expiry, parse_int, parse_percent, parse_qty_bonus)
 
 # field -> synonyms (already normalized: lowercase, Arabic letters unified)
@@ -51,7 +52,11 @@ _PUBLIC_TOTAL_HEADERS = {normalize_text(s) for s in (
 _TOTAL_WORD_SET = {normalize_text(w) for w in _TOTAL_WORDS}
 _COUNT_FOOTERS = ("عدد الاصناف", "عدد البنود", "item count")
 _ITEM_VALUES = ("qty", "bonus_qty", "public_price", "unit_net_price", "line_total")
-_EMPTY_ITEM_VALUES = {"", "-", "—", "–"}
+
+
+def _empty(raw: Any) -> bool:
+    """Is nothing written in this cell? A dash is how a sheet says so."""
+    return raw is None or re.fullmatch(r"[\s–—-]*", str(raw)) is not None
 
 
 def _starts_with_label(text: str, labels: tuple[str, ...]) -> bool:
@@ -166,7 +171,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
         # name is the footer only when the row is not a real line. A name that IS a total word is the footer
         # even when it carries numbers (a merged cell puts the total under the quantity and the price too).
         def _filled(field: str) -> bool:
-            return str(vals.get(field) or "").strip() not in _EMPTY_ITEM_VALUES
+            return not _empty(vals.get(field) or None)
 
         real_line = _filled("qty") and any(_filled(f) for f in ("unit_net_price", "public_price", "line_total"))
         if (label in _TOTAL_WORD_SET or (_starts_with_label(label, _TOTAL_WORDS) and not real_line)) or (
@@ -186,21 +191,15 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
             continue
         if no_name or re.fullmatch(r"[+-]?\d+(?:[.,٫]\d+)?", name):
             continue
-        if not any(vals.get(field) is not None and str(vals[field]).strip() not in _EMPTY_ITEM_VALUES
-                   for field in _ITEM_VALUES):
+        if all(_empty(vals.get(field)) for field in _ITEM_VALUES):
             continue
         raw_lines.append(vals)
 
-    # a value written with "%" is a percent as it stands ("0.5%" is half a percent): a column holding one is
-    # never read as fractions (it became 50%, #324 S21)
-    signed = any(_has_percent_sign(v.get("discount_pct")) for v in raw_lines)
-    values = [parse_percent(v.get("discount_pct")) if not _is_fraction_text(v.get("discount_pct"))
-              else parse_decimal(v.get("discount_pct")) for v in raw_lines]
-    discounts, converted = (values, False) if signed or _percent_by_its_sums(raw_lines, values) else normalize_percent_column(values)
+    discounts, unsaid, converted = _read_discounts(raw_lines, inv.declared_total)
     if converted:
         inv.warnings.append("discount_fraction_converted")
 
-    for vals, disc in zip(raw_lines, discounts):
+    for vals, disc, written in zip(raw_lines, discounts, unsaid):
         line = ExtractedLine(raw_name=str(vals["raw_name"]).strip())
         for f, raw in vals.items():
             if f == "raw_name":
@@ -214,7 +213,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
                 if f == "bonus_qty" and not val and line.sources.get("bonus_qty") == "read":
                     continue        # "10+2" already gave the bonus: an empty or 0 bonus cell must not erase it (#324 S20)
                 qb = parse_qty_bonus(raw) if f == "qty" and val is None else None
-                if qb and vals.get("bonus_qty") in (None, "", 0):
+                if qb and (_empty(vals.get("bonus_qty")) or parse_int(vals["bonus_qty"]) == 0):
                     val = qb[0]
                     line.bonus_qty = qb[1]
                     line.sources["bonus_qty"], line.confidence["bonus_qty"] = "read", 1.0
@@ -225,7 +224,7 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
                 line.expiry_precision = prec
             else:
                 val = parse_decimal(raw)
-            if raw not in (None, "") and val is None:
+            if val is None and not _empty(raw):
                 line.confidence[f] = 0.0           # present but unreadable -> must review
                 line.sources[f] = "read"
                 inv.warnings.append(f"unparsed:{f}")
@@ -234,6 +233,8 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
                 setattr(line, f, val)
                 line.sources[f] = "read"
                 line.confidence[f] = 1.0
+        if written is not None:
+            line.sources[DISCOUNT_UNSAID], line.confidence["discount_pct"] = str(written), 0.5
         line.sources["raw_name"] = "read"
         line.confidence["raw_name"] = 1.0
         inv.lines.append(line)
@@ -243,20 +244,65 @@ def grid_to_invoice(rows: list[list[Any]], method: str = "structured",
     return inv
 
 
-def _percent_by_its_sums(raw_lines: list[dict[str, Any]], discounts: list) -> bool:
-    """Do the sheet's own net prices or line totals say that its small discounts are per cents as written (0.5 is half a
-    per cent, #284)? Each line that fits one of the two readings votes; without such a line the column is read as before."""
-    votes = 0
+def _read_discounts(raw_lines: list[dict[str, Any]], declared: Decimal | None) -> tuple[list, list, bool]:
+    """(the discounts in per cents, the figure as it is written for each one that is a guess, were fractions converted).
+
+    0.25 is 25% in one sheet and a quarter of one per cent in another. A «%» says which, written beside the figure or in the format
+    of its cell; then the sheet's own net prices and totals. When nothing says it, the column is read as fractions and each of its
+    lines waits for a person: half of an invoice's value went by that guess with no word to anybody (26/12/2026)."""
+    cells = [v.get("discount_pct") for v in raw_lines]
+    shown = [parse_decimal(c) * 100 if isinstance(c, PercentCell) else None for c in cells]        # its own cell says it, whatever the others hold
+    bare = [None if isinstance(c, PercentCell) else parse_decimal(c) if _is_fraction_text(c) else parse_percent(c) for c in cells]
+    # a value written with "%" is a percent as it stands ("0.5%" is half a percent): a column holding one is
+    # never read as fractions (it became 50%, #324 S21)
+    signed = any(_has_percent_sign(c) for c in cells)
+    votes = _votes_of_its_sums(raw_lines, bare)
+    read, converted = (bare, False) if signed or votes > 0 else normalize_percent_column(bare, sure=votes < 0)
+    out = [s if s is not None else r for s, r in zip(shown, read)]
+    guess = converted and not votes and not _total_says_fractions(raw_lines, out, declared)
+    return out, [b if guess and b else None for b in bare], converted
+
+
+def _price_and_qty(vals: dict[str, Any]) -> tuple[Decimal | None, int]:
+    return parse_decimal(vals.get("public_price")), parse_int(vals.get("qty")) or (parse_qty_bonus(vals.get("qty")) or (0,))[0]
+
+
+def _votes_of_its_sums(raw_lines: list[dict[str, Any]], discounts: list) -> int:
+    """What the sheet's own net prices or line totals say its small discounts are: above zero per cents as written (0.5 is half a
+    per cent, #284), below zero fractions, zero nothing. Each line whose figure fits one of the two readings votes.
+
+    Next to a quarter of one per cent stand two figures that say nothing of the discount: one printed before it, and one with a 14% tax
+    on 12.4% off. So per cents are believed to the piaster, and only where more lines fit them than fit nothing at all."""
+    votes = strangers = 0
     for vals, disc in zip(raw_lines, discounts):
-        price, net, total = (parse_decimal(vals.get(f)) for f in ("public_price", "unit_net_price", "line_total"))
-        qty = parse_int(vals.get("qty")) or (parse_qty_bonus(vals.get("qty")) or (0,))[0]
+        net, total = (parse_decimal(vals.get(f)) for f in ("unit_net_price", "line_total"))
+        price, qty = _price_and_qty(vals)
         if net is None and total is not None and qty > 0:
             net = total / qty
         if disc and 0 < disc <= 1 and price and price > 0 and net is not None:
             as_fraction, as_percent = (abs(price * (1 - disc / part) - net) for part in (1, 100))
-            if min(as_fraction, as_percent) * 200 <= price:           # within half a per cent of the price: rounding, not a tax
-                votes += 1 if as_percent < as_fraction else -1
-    return votes > 0
+            if as_fraction * 200 <= price and as_fraction <= as_percent:             # 0.18 may stand for 17.86%: half a per cent of the price
+                votes -= 1
+            elif as_percent <= Decimal("0.01") and as_percent < abs(price - net):
+                votes += 1
+            elif as_percent * 200 > price:
+                strangers += 1
+    return votes if votes <= 0 or votes > strangers else 0
+
+
+def _total_says_fractions(raw_lines: list[dict[str, Any]], discounts: list, declared: Decimal | None) -> bool:
+    """Is the total printed under the invoice what its lines come to with these discounts, read as fractions? It is asked about that
+    reading alone: a total printed before the discounts is as near to a quarter of one per cent as to none."""
+    if declared is None:
+        return False
+    gross = paid = Decimal(0)
+    for vals, disc in zip(raw_lines, discounts):
+        price, qty = _price_and_qty(vals)
+        if not price or price < 0 or qty <= 0:
+            return False
+        gross += price * qty
+        paid += price * qty * (100 - (disc or 0)) / 100
+    return abs(paid - declared) * 200 <= gross and 2 * abs(paid - declared) < gross - paid
 
 
 def _has_percent_sign(v) -> bool:
@@ -269,9 +315,8 @@ def _is_fraction_text(v) -> bool:
 
 
 def _text(v) -> str | None:
-    if v is None:
+    if _empty(v):
         return None
     if isinstance(v, float) and v == int(v):
         v = int(v)
-    s = str(v).strip()
-    return s or None
+    return str(v).strip()

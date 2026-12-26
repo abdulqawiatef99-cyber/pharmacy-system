@@ -519,6 +519,16 @@ def split_problems(problems: list[str]) -> tuple[list[str], list[str]]:
     return ([p for p in problems if not attachment_source(p)], [p for p in problems if attachment_source(p)])
 
 
+def attachment_names(db: Database, problems: list[str]) -> dict[str, list[str]]:
+    """Per pharmacy, the names its owner knows (as uploaded) for the attachments these problems are about."""
+    names: dict[str, list[str]] = {}
+    for sid in filter(None, map(attachment_source, problems)):
+        row = db.one("SELECT org_id, filename FROM source_files WHERE id=?", (sid,))
+        if row:
+            names.setdefault(row["org_id"], []).append(row["filename"] or sid)
+    return names
+
+
 def _attachment_problems(db: Database, z: zipfile.ZipFile) -> list[str]:
     names = z.namelist()
     if len(names) != len(set(names)):
