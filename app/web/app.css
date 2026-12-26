@@ -1106,7 +1106,7 @@ th[data-sort]::after { content: " " attr(data-dir); }
   /* one column: the title, the invoice's own boxes, the entry row, then the lines */
   .purchase-workspace :is(.invoice-main, .purchase-side) { display: contents; }
   .purchase-workspace :is(.purchase-top, .purchase-header, #qa, .purchase-lines-panel) { margin-block: 0; }
-  .purchase-top, .purchase-header { order: 1; }
+  .purchase-top, .purchase-header, .reading-ask { order: 1; }
   .purchase-workspace :is(#qa, #qaSlot) { order: 2; }
   .purchase-body { order: 3; min-inline-size: 0; }
   .purchase-summary {

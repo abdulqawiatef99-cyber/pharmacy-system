@@ -3556,6 +3556,7 @@ function renderInvoice(keepPicker = true, line = false) {
   else if (fileUrl && inv.source_type === "pdf") doc = `<iframe src="${fileUrl}" title="ملف الفاتورة"></iframe>`;
   const beside = !!doc;                                  // a picture or a PDF is read beside the lines; another file is one link above them
   const reading = draft && issues.find((i) => i.code === "discount_reading" && i.level === "error");       // it is of every line: asked over them too, where his eyes are
+  const asks = reading ? `<ul class="issues reading-ask"><li class="err">${esc(reading.message)}${readingAsked(reading)}</li></ul>` : "", oneColumn = matchMedia("(max-width: 760px)").matches;      // on a phone the lines are far down: under the title
 
   const diff = inv.declared_total != null && inv.computed_total != null ? inv.declared_total - inv.computed_total : null;
   const totalErr = issues.some((i) => i.code === "total_mismatch" && !i.acknowledged);
@@ -3568,12 +3569,12 @@ function renderInvoice(keepPicker = true, line = false) {
         ${inv.extraction_method === "ai_vision" ? `<span class="badge b-ai">قراءة آلية — راجع كل القيم</span>` : ""}</h1>
       <nav class="tabs" id="pTabs" aria-label="فواتير الشراء المفتوحة"></nav>
       <a href="#/purchases">رجوع للفواتير</a>
-    </div>`;
+    </div>${oneColumn ? asks : ""}`;
   const table = `
   <div class="purchase-body ${beside ? "review" : ""}">
     ${beside ? `<section class="panel doc">${doc}</section>` : ""}
     <section class="panel purchase-lines-panel">
-      ${reading ? `<ul class="issues reading-ask"><li class="err">${esc(reading.message)}${readingAsked(reading)}</li></ul>` : ""}
+      ${oneColumn ? "" : asks}
       ${inv.source_type === "manual" ? "" : `<div class="legend"><span>الحقول المنقطة: قيمة غير مؤكدة تحتاج إلى مراجعة</span>
         <span>المائل: قيمة محسوبة</span><span>مرّر المؤشر على أي خانة لمعرفة مصدرها</span>
         ${fileUrl && !beside ? `<span>ملف ${esc(inv.source_type)} — <a href="${fileUrl}">تحميل الملف الأصلي</a></span>` : ""}</div>`}

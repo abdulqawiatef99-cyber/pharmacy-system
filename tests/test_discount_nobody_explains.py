@@ -287,11 +287,14 @@ const { chromium } = require('playwright');
   const ask = p.locator('.purchase-summary li', { has: p.locator('[data-reading]') });
   const state = async () => ({ kind: await ask.getAttribute('class'), says: (await ask.innerText()).replace(/\s+/g, ' ').trim(), discounts: await p.locator('.lines input[data-field="discount_bp"]').evaluateAll((x) => x.map((i) => i.value)),
     confirm: await p.locator('[data-confirm]').count(), approve: await p.locator('#approve').isEnabled() });
-  await p.goto('about:blank'); await p.goto(base + '/#/purchases/' + invoice); await ask.waitFor();
-  const over = p.locator('.reading-ask'), inSight = () => over.evaluate((x) => { const r = x.getBoundingClientRect(), at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return r.top >= 0 && r.bottom <= innerHeight && x.contains(at); });
-  const out = { asked: await state(), over: [await over.count(), await inSight(), await over.locator('[data-reading]').count()] };
+  const over = p.locator('.reading-ask'), inSight = () => over.evaluate((x) => { const whole = (e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+    && [r.top + 1, (r.top + r.bottom) / 2, r.bottom - 1].every((y) => e.contains(document.elementFromPoint((r.left + r.right) / 2, y))); }; return [x, ...x.querySelectorAll('[data-reading]')].every(whole); });
+  const opened = async () => { await p.goto('about:blank'); await p.goto(base + '/#/purchases/' + invoice); await ask.waitFor({ state: 'attached' }); await p.waitForTimeout(300); return [await over.count(), await inSight(), await over.locator('[data-reading]').count()]; };
+  const onPhone = [];
+  for (const [w, h] of [[390, 844], [360, 800]]) { await p.setViewportSize({ width: w, height: h }); onPhone.push(await opened()); if (shot) await p.screenshot({ path: `${shot}-asks-${w}.png` }); }
+  await p.setViewportSize({ width: 1366, height: 768 });
+  const out = { onPhone, over: await opened(), asked: await state() };
   if (shot) await p.screenshot({ path: shot + '-asks-1366.png' });
-  if (shot) { await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(300); await p.screenshot({ path: shot + '-asks-390.png' }); await p.setViewportSize({ width: 1366, height: 768 }); }
   const answered = (n) => p.waitForFunction((v) => document.querySelector('.lines input[data-field="discount_bp"]')?.value === v, n);
   await over.locator('[data-reading="percent"]').click(); await answered('0.25'); out.percent = await state(); out.gone = await over.count();
   if (shot) await p.screenshot({ path: shot + '-answered-1366.png' });
@@ -320,7 +323,7 @@ class TestOnTheScreen(APICase):
         self.assertEqual((out["asked"]["kind"], out["asked"]["discounts"], out["asked"]["approve"], out["asked"]["confirm"]), ("err", ["25", "50"], False, 0))
         self.assertRegex(out["asked"]["says"], r"بدون علامة %.*واختر الخصم الصحيح الخصم 25% الخصم 0\.25%$")
         self.assertEqual((out["percent"]["kind"], out["percent"]["discounts"], out["percent"]["approve"]), ("muted", ["0.25", "0.5"], True))
-        self.assertEqual((out["over"], out["gone"]), ([1, True, 2], 0))                                              # over the lines, in sight without a scroll
+        self.assertEqual((out["over"], out["gone"], out["onPhone"]), ([1, True, 2], 0, [[1, True, 2]] * 2))          # over the lines, in sight without a scroll; under the title on a phone
         self.assertRegex(out["percent"]["says"], r": 0\.25% غيّرها إلى 25%$")
         self.assertEqual((out["fraction"]["discounts"], out["fraction"]["approve"], out["phone"]), (["25", "50"], True, [True]))
 
