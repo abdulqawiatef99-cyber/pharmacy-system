@@ -32,7 +32,7 @@ const { chromium } = require('playwright');
     await p.evaluate(([name, args]) => { window.__pages[name](...args); }, [name, args]); await p.waitForTimeout(250);
     const now = await sale(); if (now.join() !== '#/pos,zz') { out.over[name] = now; await p.goto(base + '/#/home'); await atSale(); }
   }
-  for (const [name, [at]] of Object.entries(pages)) {
+  for (const [name, [at]] of [...Object.entries(pages), ['a new return to a supplier', ['#/supplier-returns/new']]]) {      // one page, two addresses
     if (!at) continue;
     await p.goto(base + '/#/pos'); await p.waitForSelector('#posQ'); await p.goto(base + '/' + at);
     out.opens[name] = await p.waitForFunction((at) => location.hash === at && !document.querySelector('#posQ') && document.querySelector('#app h1, #app h2'), at, { timeout: 8000 }).then(() => true).catch(() => false);

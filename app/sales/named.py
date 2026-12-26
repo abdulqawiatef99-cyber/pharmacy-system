@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from ..catalog.normalize import normalize_text
+from ..catalog.normalize import normalize_text, parse_name
 from ..core.numbers import normalize_digits
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -61,16 +61,18 @@ class Typed:
         self.pieces = [p.removeprefix("0.") for p in re.split(r"[\s%]+", normalize_text(said)) if p]      # «.5» and «0.5» by their figures: a card of 5 is near, never another road to it
         text = as_written(said)
         self.words = _words(text)
+        self.name = parse_name(said).core_tokens if len(text) > 2 else []      # without its strength and its shape: «حقن» and «حقنه» are one. A letter or two alone: still typing
         self.numbers = [Decimal(n) for n in (w.strip("%") for w in self.words) if _NUMBER.fullmatch(n)]
         self.phrase = re.compile(r"(?:^|[\s/])" + re.escape(text) + (r"(?!\.?\d)" if text[-1:].isdigit() else ""))
 
     def rank(self, item: dict) -> int:
         """0: a guess. More: he named it, and the more the better: his words as he typed them (4) before the same words apart (2), at the
         beginning of the name (6: «valsan» is VALSAN before CO-VALSAN), and a long word that is a whole word there (+1: CORBAC before
-        CORBACMOL). What came by its code, its barcode or its label is named (2). Of two that are named alike, the one whose own first word he
-        typed whole (the half step): ZOKA before ZOKAHEL, though a short word may still be the beginning of another."""
+        CORBACMOL). What came by its code, its barcode or its label is named (2). Of two that are named alike, the one in which more of the
+        words of his name stand whole, however short: ZOKA before ZOKAHEL, CREAM ZOKA before CREAM ZOKAHEL, ZOKA K before ZOKA KIDS."""
         if self.guess or item.get("match") == "spelling":
             return 0
+        step = len(self.name) + 1                          # all his words whole are less than any other step
         found = [(name, norm or normalize_text(name)) for name, norm in ((item.get("name_en") or item.get("name_ar"), item.get("name_norm")),
                                                                          (item.get("name_ar"), item.get("name_ar_norm")))]      # as the search reads them
         names = [as_written(name) if name and _ODD.search(name) else norm for name, norm in found if norm]
@@ -80,9 +82,9 @@ class Typed:
             if self.numbers and self.numbers[0] not in strength:
                 return 0
             at = [m.start() for m in map(self.phrase.search, names) if m]
-            better = (2 if not at else 6 if 0 in at else 4) + all(w in have for w in self.words if len(w) >= WHOLE_WORD)
-            return 2 * better + any(len(w) > 2 and w in self.words for w in (name.partition(" ")[0] for name in names))
+            better = (2 if not at else 6 if 0 in at else 4) + all(w in have for w in self.name if len(w) >= WHOLE_WORD)
+            return better * step + sum(w in have for w in self.name)
         code = (item.get("code") or "").lower()
         if self.code in (code, code.removeprefix("e"), str(item.get("id"))[-12:]):
-            return 4
-        return 0 if all(any(p in norm for _, norm in found) for p in self.pieces) else 4      # not one of its words: no name brought it
+            return 2 * step
+        return 0 if all(any(p in norm for _, norm in found) for p in self.pieces) else 2 * step      # not one of its words: no name brought it

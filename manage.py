@@ -122,6 +122,15 @@ def _db(s: config.Settings, create: bool = False) -> Database:
     return db
 
 
+# An older one cannot read the program's own files (app/inventory/adjust.py). It is tested, packaged and updated on 3.13.
+OLDEST_PYTHON = (3, 12)
+
+
+def _python_gate(version=sys.version_info) -> None:
+    if tuple(version[:2]) < OLDEST_PYTHON:
+        raise RuntimeError("old python")
+
+
 SKIP_RECORD = "migrate_without_backup.json"     # in the data folder until the audit log holds it
 
 
@@ -489,7 +498,7 @@ def cmd_selftest(a, s):
         except Exception as e:  # report every failure, keep going
             ok = False
             report[name] = f"FAIL: {type(e).__name__}: {e}"
-    check("python>=3.11", lambda: None if sys.version_info >= (3, 11) else (_ for _ in ()).throw(RuntimeError("old python")))
+    check("python>=%d.%d" % OLDEST_PYTHON, _python_gate)
     def libs():
         import openpyxl, pdfplumber, PIL, starlette, uvicorn, multipart  # noqa: F401
     check("libraries", libs)
