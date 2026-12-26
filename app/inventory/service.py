@@ -150,8 +150,11 @@ def post_movement(db: Database, ctx: Context, *, item_id: str, qty_delta: int,
         raise ValidationFailed(msg("sale.branch_required"))
     if not isinstance(qty_delta, int) or isinstance(qty_delta, bool) or qty_delta == 0:     # true is not 1 unit
         raise ValidationFailed(msg("inventory.qty_invalid"))
-    if not db.one("SELECT 1 FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id)):
+    item = db.one("SELECT coalesce(is_service,0) is_service FROM items WHERE id=? AND org_id=?", (item_id, ctx.org_id))
+    if not item:
         raise NotFound(msg("inventory.item_not_found"))
+    if item["is_service"] and qty_delta > 0:           # it is sold without the shelf, so what came in would never leave; taking such units out stays open
+        raise ValidationFailed(msg("inventory.service_no_stock"), code="service_no_stock")
     if not db.one("SELECT 1 FROM branches WHERE id=? AND org_id=?", (branch_id, ctx.org_id)):
         raise NotFound(msg("inventory.branch_not_found"))
     if batch_id and not db.one("SELECT 1 FROM batches WHERE id=? AND org_id=? AND item_id=?",

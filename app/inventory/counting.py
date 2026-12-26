@@ -26,7 +26,7 @@ from ..core import audit, notify
 from ..core.expiry_rules import (EXPIRED_STOCK_REASON, LAST_DAY, TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach, is_expired, last_day,
                                  month_stops_first)
 from ..core.errors import Conflict, NotFound, ValidationFailed
-from ..core.messages import day_read
+from ..core.messages import day_read, msg
 from ..core.permissions import Context
 from ..db import Database, new_id
 from ..sales.service import cost_piasters, local_today
@@ -434,6 +434,8 @@ class Counting:
                 raise NotFound("الصنف غير موجود")
             if not self._in_scope(s, dict(item)):
                 raise ValidationFailed("الصنف خارج نطاق هذا الجرد", code="out_of_scope")
+            if item["is_service"] and qty > 0:                # counted as 0 it gives up what an older release let in
+                raise ValidationFailed(msg("inventory.service_no_stock"), code="service_no_stock")
             if new_batch:
                 batch_id = inventory.get_or_create_batch(self.db, ctx, item_id, new_batch[0], new_batch[1], new_batch[2])
                 mode = "set"
@@ -916,6 +918,8 @@ class Counting:
                                   " وبعدها اعتمد الجرد")
             if expected_now < 0:
                 self._problem(r, "negative_after_sales")
+            if item_row["is_service"] and r["difference"] > 0:            # counted before services were refused above
+                self._problem(r, "service_no_stock", f"«{r['label']}»: خدمة وليس لها مخزون. أعد عدّها بصفر قبل الاعتماد")
             if r["last_seq"] > r["seq"] and self._moved_between(ctx, s["branch_id"], item_id, bk or None,
                                                                  r["seq"], r["last_seq"]):
                 # counted in two places with a sale or receipt in between: which place it touched is unknown,
@@ -988,10 +992,11 @@ class Counting:
         confirmation = hashlib.sha256(json.dumps([sid, reviewed_stock]).encode("ascii")).hexdigest()
         # The counted lines as the approver reads them (Codex audit 10/12/2026 S3): the approval carries this
         # revision back, so a recount or a correction recorded between the report and the press is refused
-        # instead of posted unseen. It covers the counted figures only — a sale after the report is handled by
-        # the ledger position, not by a new count.
+        # instead of posted unseen. It covers what was counted and the difference he read: the same number counted
+        # again after goods came is another difference (2 missing became 12, 26/12/2026). A sale after the report
+        # moves neither — it is handled by the ledger position, not by a new count.
         lines_revision = hashlib.sha256(json.dumps(
-            [sid, [[r["item_id"], r["batch_key"] or "", int(r["counted"])] for r in out
+            [sid, [[r["item_id"], r["batch_key"] or "", int(r["counted"]), r["difference"]] for r in out
                    if not r.get("skipped")]]).encode("ascii")).hexdigest()
         out.sort(key=lambda r: (*r["_order"], abs(r["difference"])), reverse=True)
         for r in out:
