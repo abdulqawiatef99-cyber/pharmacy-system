@@ -241,6 +241,22 @@ class TestTheWayBack(Two):
         self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 8, "stayed": 1})
         self.assertEqual((self.lots(self.kept), sorted(self.lots(self.gone).values())), ({}, [3, 5]))
 
+    def test_each_of_three_merges_takes_its_own_home(self):
+        """Two, three and five came to one lot that held none. The first merge is taken back, three are sold: they are the second one's, and the third has its
+        five. The first one's way back was counted on the newest boxes: the second got two that were sold, and the third three of its five (26/12/2026)."""
+        kept, *three = (self.item(f"80{i}", name_en=f"Zanthree{w} 500mg 24 tab", public_price=4000) for i, w in enumerate("xabc"))
+        for i, n in zip(three, (2, 3, 5)):
+            self.stock(i, "B1", FAR, n, "15")
+        a, b, c = (self.merge(kept, i)["merge"] for i in three)
+        self.assertEqual(mg.undo(self.db, self.ctx, a), {"units": 2, "stayed": 0})
+        sold = self.sell(kept, 3)
+        self.assertEqual(mg.undo(self.db, self.ctx, b), {"units": 0, "stayed": 3})
+        self.assertEqual(mg.undo(self.db, self.ctx, c), {"units": 5, "stayed": 0})
+        self.assertEqual([sum(self.lots(i).values()) for i in (kept, *three)], [0, 2, 0, 5])
+        Sales(self.db).return_items(self.ctx, sold["id"], {sold["lines"][0]["id"]: 3}, refund_method="cash", reason="مرتجع")      # its merge is gone: it stays where it was sold
+        self.assertEqual([sum(self.lots(i).values()) for i in (kept, *three)], [3, 2, 0, 5])
+        self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+
     def test_an_old_sale_returned_comes_to_the_card_that_stayed_with_one_press(self):
         old = self.sell(self.gone, 2)
         run = self.merge()["merge"]

@@ -329,12 +329,13 @@ def _another_pack(kept, gone, moved: dict) -> str | None:
 
 def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str) -> int:
     """How many units of this merge stand on a lot of the card that stayed, told by its movements one after the other: the units of a lot leave it in the
-    order they came; a box that a customer gives back is one of the line it was sold on; and what is cancelled, or found in a count and lost again, takes back its
-    own like. A pack corrected counts every unit anew."""
-    line, out = [], []                                      # [of this merge, what brought it, units]: what stands, the oldest first; and what was sold, with its sale and its line
+    order they came; a box that a customer gives back is one of the line it was sold on; and what is cancelled, found in a count and lost again, or brought by
+    another merge that was taken back since, takes back its own like. A pack corrected counts every unit anew."""
+    line, out = [], []                                      # [the merge or None, what brought it, units]: what stands, the oldest first; and what was sold, with its sale and its line
     for m in db.all("SELECT qty_delta n, movement_type kind, ref_type, ref_id, ref_line_id at FROM stock_movements WHERE org_id=? AND branch_id=? AND item_id=? AND coalesce(batch_id,'')=?"
                     " ORDER BY rowid", (org_id, branch, kept, lot)):
         n, kind, stood = m["n"], m["kind"].replace("_reversal", "").replace("_out", "_in"), sum(x[2] for x in line)
+        of = m["ref_id"] if m["ref_type"] == REF else None
         if m["ref_type"] == "pack_fix":
             for x in (*line, *out) if stood else ():
                 x[2] *= Fraction(stood + n, stood)
@@ -345,15 +346,15 @@ def _left(db: Database, org_id: str, run: str, branch: str, kept: str, lot: str)
                     line.insert(0, [x[0], x[1], k])
                 x[2], n = x[2] - k, n - k
         elif n > 0:
-            line.append([m["ref_type"] == REF and m["ref_id"] == run, kind, n])
+            line.append([of, kind, n])
         else:
-            for x in (*[x for x in reversed(line) if x[1] == kind and not x[0]], *line):
+            for x in (*[x for x in reversed(line) if x[:2] == [of, kind]], *line):
                 k = min(-n, x[2])
                 if k and m["kind"] == "sale":
                     out.append([x[0], x[1], k, m["ref_id"], m["at"]])
                 x[2], n = x[2] - k, n + k
             line = [x for x in line if x[2]]
-    return int(sum(x[2] for x in line if x[0]))
+    return int(sum(x[2] for x in line if x[0] == run))
 
 
 def undo(db: Database, ctx: Context, run) -> dict:
