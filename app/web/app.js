@@ -13875,6 +13875,7 @@ ${warn.join("\n")}`, "warn", 15000);
 async function openDeliveries(host) {
     const can = (p) => ME.permissions.includes(p);      // its own check: the shift screen calls it too (Codex P2 on #757)
     const ds = (await api("/api/deliveries")).deliveries;
+    if (!$(host)) return;                               // he left the page meanwhile: his press is saved, and a red line in English said that it failed
     const ST = { out: ["b-warn", "⚠ خرجت"], delivered: ["b-info", "ℹ تم التسليم — المبلغ لم يصل بعد"] };
     // B2 (owner 22/11): the courier carries CASH only. A delivery paid without cash is never in his hand-in list:
     // it is shown apart, on the road, closed with one press (nothing enters the drawer)

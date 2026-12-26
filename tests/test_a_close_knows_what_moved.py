@@ -94,18 +94,44 @@ const { chromium } = require('playwright');
 })().catch((e) => { console.error(e); process.exit(1); });
 """
 
+LEFT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const [base, user, pw] = process.argv.slice(1);
+""" + LOGIN + r"""
+  await p.goto(base + '/#/shift'); await p.locator('#shDeliv').click(); const settle = p.locator('#dlvCash [data-dst=settled]'); await settle.waitFor();
+  let go; const held = new Promise((f) => { go = f; });
+  await p.route('**/api/sales/*/delivery', async (r) => { await held; await r.continue(); });
+  await p.evaluate(() => { const t = document.querySelector('#toast'); window.said = []; new MutationObserver(() => { if (!t.hidden) window.said.push(`${t.className}|${t.textContent}`); }).observe(t, { attributes: true, childList: true }); });
+  await settle.click(); await p.evaluate(() => { location.hash = '#/home'; }); await p.waitForFunction(() => !document.querySelector('#shClose'));
+  const read = p.waitForResponse((r) => r.url().endsWith('/api/deliveries')); go(); await read; await p.waitForTimeout(300);
+  console.log(JSON.stringify({ said: [...new Set(await p.evaluate(() => window.said))] })); await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
 
 @needs_browser
 class TestItOnTheScreen(APICase):
-    def test_he_is_told_and_what_he_counted_stays(self):
-        d = CashDrawer(self.db)
-        d.open(self.ctx, 50_000)
-        d.movement(self.ctx, 40_000, "deposit", "نقدية تجربة")
+    def order_out(self):
+        """an order with its courier, 50.00 in his hand"""
         s = Sales(self.db)
         order = s.create(self.ctx)
         s.add_line(self.ctx, order, cat.create_item(self.db, self.ctx, {"name_en": "Synthetic service", "pack_size": 1, "public_price": 5000, "is_service": 1}), packs=1)
         s.set_details(self.ctx, order, {"kind": "delivery", "delivery": {"address": "عنوان تجربة", "phone": "01000000000", "fee": 0}})
         s.complete(self.ctx, order, paid_cash=5000)
+
+    def test_he_left_the_page_while_the_couriers_cash_was_saved(self):
+        """it is saved, and nothing says that it failed"""
+        CashDrawer(self.db).open(self.ctx, 50_000)
+        self.order_out()
+        self.assertEqual(run_node(self, LEFT, "owner", OWNER_PW)["said"], ["|تم التسجيل"])
+        self.assertEqual(self.db.one("SELECT status FROM sale_deliveries")["status"], "settled")
+
+    def test_he_is_told_and_what_he_counted_stays(self):
+        d = CashDrawer(self.db)
+        d.open(self.ctx, 50_000)
+        d.movement(self.ctx, 40_000, "deposit", "نقدية تجربة")
+        self.order_out()
         out = run_node(self, SCRIPT, "owner", OWNER_PW)
         self.assertNotIn("error", out)
         self.assertEqual((out["other"], out["expected"]), (200, ["900.00", "1,000.00", "1,050.00"]))
