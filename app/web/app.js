@@ -7618,7 +7618,7 @@ function updatePanelHtml(st) {
     : '<p class="badge b-warn">مفيش تحديث موقّع متاح للجهاز ده</p>'));
 }
 // the pictures of invoices that the backup before the last update could not hold: nothing stops for them, and he reads which they are
-const lostFilesHtml = (names = []) => names.length ? `<p class="badge b-warn">⚠ <span>النسخة الاحتياطية قبل آخر تحديث فيها كل البيانات، وناقصها ملفات فواتير مش موجودة على الجهاز أو اتغيّرت:</span> <bdi data-raw>${esc(names.slice(0, 10).join("، "))}</bdi>${names.length > 10 ? ` <span>وغيرها</span> (${names.length - 10})` : ""}</p>` : "";
+const lostFilesHtml = (names = []) => names.length ? `<p class="badge b-warn">⚠ <span>النسخة الاحتياطية قبل آخر تحديث فيها كل البيانات، وناقصها ملفات فواتير مش موجودة على الجهاز أو اتغيّرت:</span> <bdi data-raw>${esc(names.slice(0, 8).join("، "))}</bdi>${names.length > 8 ? ` <span>وغيرها</span> (${names.length - 8})` : ""}</p>` : "";
 // every update of this PC that is still remembered, with the lines it brought; the newest one open
 function updateHistoryHtml(list = []) {
   return list.length ? `<h2 class="mt">آخر التحديثات</h2>${list.map((u, i) => `<details ${i ? "" : "open"}><summary>${esc(stamp(u.at))}</summary>
