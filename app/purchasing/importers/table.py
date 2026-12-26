@@ -266,9 +266,11 @@ def _price_and_qty(vals: dict[str, Any]) -> tuple[Decimal | None, int]:
 
 def _votes_of_its_sums(raw_lines: list[dict[str, Any]], discounts: list) -> int:
     """What the sheet's own net prices or line totals say its small discounts are: above zero per cents as written (0.5 is half a
-    per cent, #284), below zero fractions, zero nothing. Each line that fits one of the two readings votes. A figure printed before
-    the discount fits a quarter of one per cent as well as none: it says nothing of the discount, and it does not vote."""
-    votes = 0
+    per cent, #284), below zero fractions, zero nothing. Each line whose figure fits one of the two readings votes.
+
+    Next to a quarter of one per cent stand two figures that say nothing of the discount: one printed before it, and one with a 14% tax
+    on 12.4% off. So per cents are believed to the piaster, and only where more lines fit them than fit nothing at all."""
+    votes = strangers = 0
     for vals, disc in zip(raw_lines, discounts):
         net, total = (parse_decimal(vals.get(f)) for f in ("unit_net_price", "line_total"))
         price, qty = _price_and_qty(vals)
@@ -276,9 +278,13 @@ def _votes_of_its_sums(raw_lines: list[dict[str, Any]], discounts: list) -> int:
             net = total / qty
         if disc and 0 < disc <= 1 and price and price > 0 and net is not None:
             as_fraction, as_percent = (abs(price * (1 - disc / part) - net) for part in (1, 100))
-            if min(as_fraction, as_percent) * 200 <= price:           # within half a per cent of the price: rounding, not a tax
-                votes += -1 if as_fraction <= as_percent else 1 if as_percent < abs(price - net) else 0
-    return votes
+            if as_fraction * 200 <= price and as_fraction <= as_percent:             # 0.18 may stand for 17.86%: half a per cent of the price
+                votes -= 1
+            elif as_percent <= Decimal("0.01") and as_percent < abs(price - net):
+                votes += 1
+            elif as_percent * 200 > price:
+                strangers += 1
+    return votes if votes <= 0 or votes > strangers else 0
 
 
 def _total_says_fractions(raw_lines: list[dict[str, Any]], discounts: list, declared: Decimal | None) -> bool:

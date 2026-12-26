@@ -85,7 +85,13 @@ _LITERAL = re.compile(r'"[^"]*"|\\.')          # what a number format writes as 
 def _as_seen(cell):
     """The cell's value; a fraction that Excel shows as a per cent stays marked as one."""
     v = cell.value
-    return PercentCell(v) if type(v) in (int, float) and 0 < v <= 1 and "%" in _LITERAL.sub("", cell.number_format or "") else v
+    if type(v) not in (int, float) or not 0 < v <= 1:
+        return v
+    try:
+        shown = cell.number_format or ""
+    except (IndexError, KeyError):                 # a style that the file names and does not hold: read as a plain number, as before
+        return v
+    return PercentCell(v) if "%" in _LITERAL.sub("", shown) else v
 
 
 def sheet_rows(ws, budget: list[int], *, percents: bool = False) -> list[list]:

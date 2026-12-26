@@ -3,7 +3,9 @@ It was read as 25% with no word to anybody: a sheet of 0.5 entered the stock at 
 It is still read so, and the invoice asks: nothing of it is approved before a person says which. Invented data."""
 import io
 import os
+import re
 import unittest
+import zipfile
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -66,6 +68,18 @@ class TestWhatTheFileSays(unittest.TestCase):
         self.assertEqual(sheet((0.5, '0.0"%"'), (0.25, '0.00\\%')), [(50, "0.5"), (25, "0.25")])       # a sign that is only written beside it scales nothing
         self.assertEqual(sheet((20, "0%"), (0.5, "0.00")), [(20, None), (Decimal("0.5"), None)])
 
+    def test_a_file_that_names_a_style_it_does_not_hold_is_still_read(self):
+        with zipfile.ZipFile(io.BytesIO(workbook([HEAD, ["Zantab 20 tab", 10, 100, 0.25]], [("D2", "0%")]))) as z:
+            parts = {n: z.read(n) for n in z.namelist()}
+        sheet = next(n for n in parts if n.endswith("sheet1.xml"))
+        parts[sheet], n = re.subn(rb'(<c r="D2") s="\d+"', rb'\1 s="99"', parts[sheet])
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for name, data in parts.items():
+                z.writestr(name, data)
+        line = files.extract_structured("excel", out.getvalue()).lines[0]
+        self.assertEqual((n, line.discount_pct, line.sources[DISCOUNT_UNSAID]), (1, 25, "0.25"))
+
     def test_its_nets_and_totals_say_it(self):
         for name, half, quarter in (("الاجمالي", 995, 750), ("صافي السعر", 99.5, 75)):
             self.assertEqual(read(HEAD + [name], ["Zantab 20 tab", 10, 100, 0.5, half]), [(Decimal("0.5"), None)], name)
@@ -75,6 +89,16 @@ class TestWhatTheFileSays(unittest.TestCase):
         """It is as near to a quarter of one per cent as to no discount at all: 0.25 was read so, silently, and the boxes entered at their full price."""
         for name, gross in (("الاجمالي", 1000), ("صافي السعر", 100)):
             self.assertEqual(read(HEAD + [name], ["Zantab 20 tab", 10, 100, 0.25, gross]), [(25, "0.25")], name)
+
+    def test_a_net_with_the_tax_in_it_says_nothing(self):
+        """12.4% off and 14% on top come back to the price less an eighth of one per cent, by chance: 0.124 was read as that, silently."""
+        head = HEAD + ["صافي السعر"]
+        self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.124, 99.86]), [(Decimal("12.400"), "0.124")])
+        self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.1235, 99.92], ["Zancap 20 cap", 5, 60, 0.2, 54.72], ["Zansyr 60 ml", 1, 40, 0.3, 31.92]),
+                         [(Decimal("12.3500"), "0.1235"), (20, "0.2"), (30, "0.3")])
+        # taxed lines beside the others of a sheet of half per cents: more of its lines fit than fit nothing
+        self.assertEqual(read(head, ["Zantab 20 tab", 10, 100, 0.5, 99.5], ["Zancap 20 cap", 5, 60, 0.5, 59.7], ["Zansyr 60 ml", 1, 40, 0.5, 45.37]),
+                         [(Decimal("0.5"), None)] * 3)
 
     def test_the_total_under_the_invoice(self):
         rows = [["Zantab 20 tab", 10, 100, 0.25], ["Zancap 20 cap", 5, 60, 0.3]]
