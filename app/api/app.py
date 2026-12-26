@@ -1407,7 +1407,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         st = await run_in_threadpool(_update_status)
         from ..core import whats_new
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
-        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id),
+        from ..core import smart_update as su
+        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id), "backup_lost": su.lost_files(s.data_dir, ctx.org_id),
                   "history": await run_in_threadpool(whats_new.updates, s.data_dir, upd_root)})
 
     @handler
