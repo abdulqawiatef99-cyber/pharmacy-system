@@ -257,8 +257,7 @@ def _read_discounts(raw_lines: list[dict[str, Any]], declared: Decimal | None) -
     # never read as fractions (it became 50%, #324 S21)
     signed = any(_has_percent_sign(c) for c in cells)
     votes = _votes_of_its_sums(raw_lines, bare)
-    read, converted = (bare, False) if signed or votes > 0 else normalize_percent_column(
-        bare, sure=votes < 0 or any(isinstance(c, PercentCell) for c in cells))
+    read, converted = (bare, False) if signed or votes > 0 else normalize_percent_column(bare, sure=votes < 0)
     out = [s if s is not None else r for s, r in zip(shown, read)]
     guess = converted and not votes and not _total_says_fractions(raw_lines, out, declared)
     return out, [b if guess and b else None for b in bare], converted
