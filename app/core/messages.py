@@ -1230,8 +1230,8 @@ MESSAGES.update({
         "en": "That barcode belongs to another item: open that item, or type a different barcode",
     },
     "inventory.service_no_stock": {
-        "ar": "هذا الصنف خدمة وليس له مخزون، فلا يُسجَّل له رصيد. إذا كان له عبوات على الرف، ألغِ علامة «خدمة» من بطاقته أولًا",
-        "en": "This item is a service and has no stock, so no balance is recorded for it. If it has packs on the shelf, take the Service mark off its card first",
+        "ar": "«{name}» خدمة وليس لها مخزون، فلا يُسجَّل لها رصيد. إذا كانت لها عبوات على الرف، ألغِ علامة «خدمة» من بطاقتها أولًا",
+        "en": "“{name}” is a service and has no stock, so no balance is recorded for it. If it has packs on the shelf, take the Service mark off its card first",
     },
     "inventory.item_not_found": {
         "ar": "الصنف غير موجود: ابحث عنه بالباركود أو الاسم في «الأصناف»",

@@ -70,7 +70,7 @@ class TestAServiceHasNoStock(DBTestCase):
         with self.assertRaises(ValidationFailed) as e:
             f()
         self.assertEqual(e.exception.code, "service_no_stock")
-        self.assertIn("خدمة", e.exception.message)
+        self.assertIn("«Home visit» خدمة", e.exception.message)
 
     def service(self, on: int):
         with self.db.transaction():
@@ -103,6 +103,14 @@ class TestAServiceHasNoStock(DBTestCase):
         self.c.record(self.ctx, sid, item_id=self.visit, qty=0)
         self.c.approve(self.ctx, sid, shortage_reason="lost")
         self.assertEqual(self.stock(), 0)
+
+    def test_what_a_sale_took_from_the_shelf_comes_back_to_it(self):
+        """Sold as a box, its card made a service by an old release, and the customer brings it back: he is not sent away."""
+        self.given_before(3)
+        for n, kind in ((-1, "sale"), (1, "sale_return")):
+            with self.db.transaction():
+                inv.post_movement(self.db, self.ctx, item_id=self.visit, qty_delta=n, movement_type=kind, ref_type="sale", ref_id="1")
+        self.assertEqual(self.stock(), 3)
 
     def test_a_count_begun_before_says_which_line_stops_it(self):
         sid = self.c.create(self.ctx, title="a count")

@@ -435,7 +435,7 @@ class Counting:
             if not self._in_scope(s, dict(item)):
                 raise ValidationFailed("الصنف خارج نطاق هذا الجرد", code="out_of_scope")
             if item["is_service"] and qty > 0:                # counted as 0 it gives up what an older release let in
-                raise ValidationFailed(msg("inventory.service_no_stock"), code="service_no_stock")
+                raise ValidationFailed(msg("inventory.service_no_stock").format(name=item["name_ar"] or item["name_en"]), code="service_no_stock")
             if new_batch:
                 batch_id = inventory.get_or_create_batch(self.db, ctx, item_id, new_batch[0], new_batch[1], new_batch[2])
                 mode = "set"
