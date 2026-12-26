@@ -42,6 +42,18 @@ class ExtractedLine:
     sources: dict = field(default_factory=dict)
     confidence: dict = field(default_factory=dict)
 
+    def paper_total(self) -> int | None:
+        """What a line with no total of its own comes to by its figures as they are written, in piasters, rounded once. None where the program keeps
+        those figures whole, and works it out itself. A box is kept to the piaster and a discount to the hundredth of one per cent: 10.005 a box, kept
+        as 10.01, made ten thousand boxes fifty pounds dearer. A total that stands there and could not be read is no total to put in place: a person says it."""
+        if self.line_total is not None or "line_total" in self.confidence or not self.qty or self.qty <= 0:
+            return None
+        if self.unit_net_price is not None:
+            return None if (self.unit_net_price * 100) % 1 == 0 else to_piasters(self.unit_net_price * self.qty)
+        if self.public_price is None or self.discount_pct is None or (self.public_price * 100) % 1 == 0 and (self.discount_pct * 100) % 1 == 0:
+            return None
+        return to_piasters(self.public_price * self.qty * (100 - self.discount_pct) / 100)
+
 
 @dataclass
 class ExtractedInvoice:
