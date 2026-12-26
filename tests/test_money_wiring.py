@@ -1,7 +1,8 @@
 """F105/F106/F108 phase 2: the money accounts wired into the program, through the API. Synthetic data only."""
 from app.catalog import service as cat
 from app.core import people
-from app.finance import money
+from app.core.clock import local_today
+from app.finance import money, payroll, schedules
 from app.finance import expenses as fin
 from tests.test_owner_plan_priority_1_2 import PlanCase
 
@@ -117,6 +118,28 @@ class TestPayouts(WiringCase):
         self.assertEqual((s["paid_from"], s["account_id"]), ("outside", self.t))
         schedules.pay(self.db, self.ctx, s["id"], period=s["start_month"])
         self.assertEqual(self.bal(self.t), 35000)
+
+
+class TestOneNameForAPayout(WiringCase):
+    """«الفلوس راحت فين» called a salary, a rent and a tax «مصروف» when the drawer paid them and by their own names when an account did: one rent stood
+    in two lines of the report."""
+
+    def test_whichever_place_paid_it(self):
+        money.owner_movement(self.db, self.ctx, self.t, 100000, "owner_deposit", "رصيد تجربة")
+        month, cats = local_today().isoformat()[:7], {c["name"].split()[0]: c["id"] for c in fin.categories(self.db, self.ctx)}
+        for place in (money.DRAWER, self.t):
+            uid = people.add_user(self.db, self.ctx, username=f"user{len(place)}", full_name="Synthetic", password=PW, role_code="assistant")
+            payroll.add_advance(self.db, self.ctx, uid, 100, month, "سلفة", place)
+            payroll.approve(self.db, self.ctx, uid, month, bonus=1100)
+            payroll.pay(self.db, self.ctx, uid, month, place)
+            rent = schedules.save(self.db, self.ctx, {"name": "إيجار تجربة", "category_id": cats["إيجار"], "amount": 500, "day_of_month": 1, "paid_from": place})
+            schedules.pay(self.db, self.ctx, rent["id"])
+            fin.record(self.db, self.ctx, category_id=cats["ضرائب"], amount=300, paid_from=place)
+            fin.record(self.db, self.ctx, category_id=cats["نظافة"], amount=200, paid_from=place)
+        r = self.call("GET", "/api/money/summary")
+        self.assertEqual({k["label"]: k["out"] for p in r["periods"] for k in p["by_kind"] if k["out"]},
+                         {"رواتب وسلف": 2 * 1100, "مصروف دوري (إيجار وغيره)": 2 * 500, "ضرائب ورسوم": 2 * 300, "مصروف": 2 * 200})
+        self.assertEqual({p["place"]: p["out"] for x in r["periods"] for p in x["by_place"]}, {money.DRAWER_NAME: 2100, money.TREASURY_NAME: 2100})
 
 
 class TestScreensApi(WiringCase):

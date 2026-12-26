@@ -1140,12 +1140,20 @@ def _external_amount(amount, meta):
     return amount + meta.get("exchange_offset_amount", 0)
 
 
+# an expense that the drawer paid, by the name that `pay_out` writes when an account pays it: a salary, a rent and a tax stood as «مصروف» or under
+# their own name by the place that they came from, and the same rent was in two lines of one report
+_EXPENSE_KIND = ("(SELECT CASE WHEN e.schedule_id IS NOT NULL THEN 'schedule'"
+                 " WHEN EXISTS(SELECT 1 FROM payroll y WHERE y.org_id=e.org_id AND y.expense_id=e.id) THEN 'payroll'"
+                 " WHEN c.name LIKE 'ضرائب%' THEN 'tax' ELSE 'expense' END"
+                 " FROM expenses e JOIN expense_categories c ON c.id=e.category_id WHERE e.id=m.ref_id AND e.org_id=m.org_id)")
+
+
 def _drawer_kind(r) -> str:
     """What a drawer payout / deposit was for, from the row it belongs to (primary-key lookups only)."""
     if r["kind"] != "payout" and r["kind"] != "deposit":
         return {"sale": "sale", "customer_payment": "customer_payment", "refund": "refund", "void": "void"}[r["kind"]]
-    if r["is_expense"]:
-        return "expense"
+    if r["expense_kind"]:
+        return r["expense_kind"]
     if r["is_supplier"]:
         return "supplier_payment"
     if r["is_advance"]:
@@ -1211,7 +1219,7 @@ def summary(db: Database, ctx: Context, date_from: str | None = None, date_to: s
             add(at, DRAWER_NAME, _drawer_kind(r), r["amount"])
     for r in db.all(
             "SELECT m.kind, m.amount, m.created_at, m.note,"
-            " EXISTS(SELECT 1 FROM expenses e WHERE e.id=m.ref_id AND e.org_id=m.org_id) is_expense,"
+            f" {_EXPENSE_KIND} expense_kind,"
             " EXISTS(SELECT 1 FROM supplier_ledger l WHERE l.id=m.ref_id AND l.org_id=m.org_id) is_supplier,"
             " EXISTS(SELECT 1 FROM staff_advances v WHERE v.id=m.ref_id AND v.org_id=m.org_id) is_advance,"
             " EXISTS(SELECT 1 FROM money_movements t WHERE t.org_id=m.org_id AND t.ref_id=m.ref_id"
