@@ -110,6 +110,11 @@ input.ai { border-color: var(--ai); }
 .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 .totals div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .totals b { display: block; font-size: 1.125rem; direction: ltr; text-align: right; }
+/* a figure with an Arabic word goes from the right: «29 علبة + 2 وحدة», an item's balance on its card, was read «علبة + 2 وحدة 29», and on a phone
+   «29 2 + علبة» over «وحدة» (25/12/2026). A figure alone stays from the left, its minus before it */
+:is(.totals, td.num) b { unicode-bidi: plaintext; }
+/* and what stands beside a name is not a part of it: after a name in Latin letters an hour stood before its date, and its «ص» behind the name */
+b + .muted { unicode-bidi: isolate; }
 .list a { color: var(--brand); }
 #toast { position: fixed; bottom: calc(16px + var(--alertbar-h, 0px)); inset-inline: 16px; max-width: 520px; margin: auto; padding: 12px 16px;
   border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 20; white-space: pre-line; }
@@ -729,7 +734,7 @@ fieldset.lblp legend { padding: 0 6px; font-weight: 700; } fieldset.lblp p { gri
 .panel.sub { box-shadow: none; border: 1px solid var(--line, #ddd); margin-top: .5rem; }
 
 /* part 3 C: the cart line chosen with the arrow keys */
-.cart tbody tr.sel, #exList tr.sel { outline: 2px solid var(--brand, #0a7); outline-offset: -2px; }
+.cart tbody tr.sel, #exList tr.sel, #shHist tr.sel { outline: 2px solid var(--brand, #0a7); outline-offset: -2px; }
 th[data-sort] { cursor: pointer; user-select: none; }
 th[data-sort]::after { content: " " attr(data-dir); }
 
@@ -1244,19 +1249,17 @@ th[data-sort]::after { content: " " attr(data-dir); }
   #posCart .cart tbody tr:nth-child(even) { background: var(--zebra); }
   #posCart .cart tbody tr:nth-child(even) > td { background: none; }
   #posCart .cart tbody tr > td { display: block; min-inline-size: 0; padding: 0; border: 0; vertical-align: top; }
-  /* the name band is one 44px row: the line's name (clamped to two lines) and the stock figure beside it, never on a
-     line of its own - that second line was what made a long Arabic name's card 157px instead of 137px. */
-  #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 6px; }
-  #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 auto; min-inline-size: 0; }
-  #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: none; white-space: nowrap; }
+  /* the name band: the line's name has the whole width beside its number, and the stock figure stands under it. Side by side the name had 124px, and
+     three lines of a name of 30 letters were cut to two: under it, a name, its Arabic and the figure are the same 45px (a card of 138px) */
+  #posCart .cart tbody tr > td.c-name { grid-area: name; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 6px; }
+  #posCart .cart tbody tr > td.c-name .name-line { flex: 1 1 calc(100% - 3rem); min-inline-size: 0; }
+  #posCart .cart tbody tr > td.c-name .line-more > .muted.small { flex: 1 1 100%; line-height: 1.15; }
   /* the marks and notes of a line stand under its name, never beside it: they took the width, and the dots covered the strength («2.5 mg» was
      read «…5 mg», 24/12/2026) */
   #posCart .cart .other-price { display: inline-block; }              /* said here in words; the price's own cell has no room for a second one */
   #posCart .cart .price-or { display: none; }
-  #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price)) { flex-wrap: wrap; }
   #posCart .cart tbody tr > td.c-name:has(:is(.nline, .line-more) > :is(.badge:not(.strip-only), .chip:not(.strip-only), .other-price))::after { content: ""; flex-basis: 100%; order: 1; }
   #posCart .cart tbody tr > td.c-name :is(.nline, .line-more) > :is(.badge, .chip) { order: 2; }
-  #posCart .cart tbody tr > td.c-name .name-line { flex-basis: 8rem; }
   #posCart .cart tbody tr > td.c-qty { grid-area: qty; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   #posCart .cart tbody tr > td.c-price { grid-area: price; }
   #posCart .cart tbody tr > td.c-exp { grid-area: exp; }
@@ -1286,11 +1289,15 @@ th[data-sort]::after { content: " " attr(data-dir); }
      dotted underline is the hint; the press itself asks for the width (app.js renderCart). */
   #posCart .cart td button[data-pos-card] { display: none; }
   #posCart .cart .name-line[data-name-card] {
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-    min-block-size: 44px; max-block-size: 44px; cursor: pointer;
-    font-size: var(--table-small); line-height: 1.2;
-    text-decoration: underline dotted; text-underline-offset: 3px;
+    position: relative; display: block; cursor: pointer;
+    font-size: var(--table-small); line-height: 1.15; overflow-wrap: anywhere;
+    text-decoration: underline dotted; text-underline-offset: 2px;
   }
+  #posCart .cart .name-line[data-name-card]::after { content: ""; position: absolute; inset-inline: 0; inset-block-start: 0; block-size: max(100%, 44px); }      /* the thumb's 44px, over the figure under it */
+  /* a medicine's name is read whole, whatever its length: a longer one makes its own card longer. The words of a discount stood before it in the same
+     narrow box, and «IBUPROFEN 600» was read «OFEN 600» (25/12/2026): the discount has its own boxes on the card */
+  #posCart .cart .name-line .line-disc { display: none; }
+  #posCart .cart .name-line .iname-ar { font-size: inherit; }
   /* the two rows above the cart that the phone does not need: the sort note (the tab above already says how many
      lines the invoice has) and the tabs' own padding. Measured at 390x650, they cost a whole line its room. */
   #posCart > p.muted.small { display: none; }
@@ -1785,6 +1792,61 @@ body:has(#stm) #msgBellN { display: inline-block !important; min-inline-size: 3.
 
 /* a hidden supplier select in a wide table is cut off with the table: it used to widen the whole page on a phone */
 .tablewrap td:has(> .spHide) { position: relative; }
+
+/* the weekly order (the owner's second day, 24/12/2026: 428 items of 126 px, the approval 55,000 px down): one row for each item, and the total
+   with the buttons on a strip that never leaves the glass */
+#prStrip { position: sticky; inset-block-end: var(--alertbar-h, 0px); z-index: 4; margin-block: 0 12px; padding-block: 8px; box-shadow: 0 -4px 12px rgb(0 0 0 / .08); align-items: center; }
+html:has(#prStrip) { scroll-padding-block: 150px 130px; }      /* a box that Tab reaches is never under the strip or the heads */
+#prSum { font-weight: 700; }
+.prGroup { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding-block: 6px; border-block-end: 1px solid var(--line-soft); }
+.prGroup > h3 { margin: 0; flex: 1 1 260px; }
+.prGroup > details[open] { flex-basis: 100%; }
+.prGroup > .row { margin: 0; }
+.prGroup summary, .prMore summary { cursor: pointer; color: var(--brand); }
+.prMore { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; font-size: .8125rem; line-height: 1.35; color: var(--muted); }
+.prMore details[open] { flex-basis: 100%; }
+@media (min-width: 1200px) {              /* the whole table is on the glass: the heads of its columns stay in sight too */
+  .prPlan { overflow: visible; }
+  #app .prPlan th { inset-block-start: calc(var(--invoice-header, 0px) + var(--dhikr-h, 0px)); z-index: 3; }
+}
+@media (min-width: 701px) {
+  .prGroup ul { margin: 0; padding: 0; list-style: none; }
+  .prGroup li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding-block: 3px; border-block-start: 1px solid var(--line-soft); }
+  .prGroup li > label.f { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; margin-inline-start: auto; }
+  #app .prGroup li input { width: 20em; min-height: 32px; }
+  .prPlan table { font-size: .875rem; }
+  #app .prPlan :is(th, td) { padding: 4px 5px; vertical-align: middle; }
+  .prPlan td:first-child { min-width: 230px; font-size: .9375rem; line-height: 1.25; }
+  #app .prPlan .prPrice { min-height: 0; padding: 0; border: 0; background: none; color: var(--brand); font-size: inherit; line-height: inherit; }
+  #app .prMore summary { min-height: 0; padding: 0; }
+  .prMore:not(:has([open])) { display: inline-flex; margin-inline-start: 6px; }
+  .prPlan .prKeepSel { width: auto; min-height: 24px; padding: 0 4px; font-size: inherit; }
+  .prSide { font-size: .8125rem; line-height: 1.35; min-width: 165px; }
+  .prSide > :nth-child(2) { display: inline; }
+  .prFlags .badge { display: block; width: max-content; padding-block: 0; font-size: .75rem; line-height: 1.45; }
+  .prPlan .prQty { width: 64px; min-height: 32px; }
+  .prPlan .sp { min-width: 0; width: 9.5em; }
+  .prPlan .spIn { min-height: 32px; }
+  #app .prPlan .prAdd { white-space: nowrap; }
+}
+/* the phone: the name, three figures, the supplier's discount with the button beside it, and the quantity beside a supplier's name that is not cut */
+@media (max-width: 700px) {
+  #prStrip { gap: 6px; padding-inline: 8px; }
+  #prSum { flex-basis: 100%; text-align: center; }
+  #app #prStrip .btn { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 4px; font-size: .8125rem; line-height: 1.25; }
+  /* over the rules of every table read as cards, whichever they are (the class is said three times for that) */
+  #app .prPlan.prPlan.prPlan table.cards tr { grid-template-columns: 5.5em minmax(0, 1fr) auto; }
+  #app .prPlan.prPlan.prPlan table.cards td { order: 2; grid-column: auto; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(1) { order: 1; grid-column: 1 / -1; display: block; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(9) { order: 3; grid-column: 1 / 3; align-self: center; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(13) { order: 4; grid-column: 3; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(10) { order: 5; grid-column: 1 / -1; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(11) { order: 6; grid-column: 1; }
+  #app .prPlan.prPlan.prPlan table.cards td:nth-child(12) { order: 7; grid-column: 2 / -1; }
+  #app .prPlan.prPlan.prPlan table.cards td:is(.prNil, .prP.muted, .prFlags:empty) { display: none; }
+  #app .prPlan.prPlan.prPlan table.cards td:is(:nth-child(n + 9), :nth-child(1), :nth-child(2))::before { content: none; }
+  .prPlan .sp { min-width: 0; flex: 1; }
+}
 
 /* «أصناف خلصت ووقف بيعها»: the twelve months as small figures; on a phone one block for each item, not a wide table */
 .prMon { display: grid; grid-template-columns: repeat(12, minmax(1.5em, 1fr)); gap: 2px; text-align: center; }
