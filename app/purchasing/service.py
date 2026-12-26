@@ -1006,7 +1006,8 @@ class Purchasing:
                     upd[dep] = None
                     new_total = new_total or dep == "line_total"
                     src.pop(dep, None)
-                    conf.pop(dep, None)
+                    if conf.get(dep, 1.0) >= validation.LOW_CONFIDENCE:      # worked out again, and still not what the paper was read to say
+                        conf.pop(dep, None)
             if by_rate:
                 # the net of this quantity first (a net worked out from the public price has just been cleared above)
                 now = validation.derive_line({**line, **upd, "field_sources": {**src}, "field_confidence": {**conf}})
