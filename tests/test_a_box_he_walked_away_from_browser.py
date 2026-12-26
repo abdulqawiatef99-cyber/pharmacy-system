@@ -95,6 +95,8 @@ OPENING = HEAD + r"""
   { await filled(); const h = hold('make'); await p.keyboard.press('Insert'); await told('new', h); }
   { const first = await filled(); await filled(); const h = hold('open'); await p.click(`[data-tab="${first}"]`); await told('tab', h); }
   { await filled(); const h = hold('drafts'); await p.keyboard.press('Control+Delete'); await told('closed', h); }
+  { // the sale is opened again from the search of the bar, at its own address, while that invoice was on its way
+    const first = await filled(); await filled(); const h = hold('open'); await p.click(`[data-tab="${first}"]`); await h.came; await scan(PLAIN); await p.focus('#gsQ'); await p.keyboard.type('البيع', { delay: 40 }); await p.click('#gsBox a[href="#/pos"]'); await p.waitForFunction(() => !document.querySelector('#toast').hidden, null, { timeout: 5000 }).catch(() => {}); out.again = await said(); h.go(); await quiet(); }
   { // closed at another device, and he scans as the screen finds that out
     const sale = await filled(); await home(); await p.evaluate(async (id) => (await fetch(`/api/sales/${id}/discard`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'pharm' }, body: '{}' })).text(), sale);
     const h = hold('drafts'); await go('#/pos'); await h.came; const k = hold('drafts'); h.go(); await k.came; await p.focus('#posQ'); await scan(PLAIN); out.elsewhere = await said(); await p.fill('#posQ', 'corvanol'); await p.keyboard.press('Enter'); k.go(); await quiet(); }
@@ -189,7 +191,7 @@ class TestABoxHeWalkedAwayFrom(APICase):
         self.assertEqual(out["middle"]["cursor"], "q")                                               # and the box he works in on the other screen keeps the cursor
 
     def test_the_invoice_it_was_for_was_not_open_yet(self):
-        self.assertEqual(self.play(OPENING), dict.fromkeys(("new", "tab", "closed", "elsewhere"), NOT_OPEN))
+        self.assertEqual(self.play(OPENING), dict.fromkeys(("new", "tab", "closed", "again", "elsewhere"), NOT_OPEN))
         self.assertEqual(self.db.one("SELECT count(*) c FROM sale_lines WHERE item_id=?", (self.items["Corvanol"],))["c"], 0)
 
     def test_nothing_is_written_in_the_name_of_the_one_after_him(self):

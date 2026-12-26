@@ -1089,7 +1089,7 @@ function onceKey(method, apiPath, bodyText) {
 }
 onceKey.applies = (method, apiPath, bodyText) => method === "POST" && bodyText !== undefined && ONCE_PATHS.some((re) => re.test(apiPath));
 let navigation = 0;
-const LEAVING = new Set();                      // whileHere
+const LEAVING = new Set();                      // whileHere, moveOn
 const routeHash = () => location.hash || "#/home";
 function onThisScreen() {
   const id = navigation, hash = routeHash();
@@ -11566,19 +11566,20 @@ async function openDraft(id) {
 // He leaves this invoice: for another by its tab, Insert or Ctrl+Tab, or by closing it. The invoice a box is for is settled by the scan itself: from this press on
 // it is the one that comes, though the last one is still on the screen while the server answers. A box scanned in that moment went on the last customer's (24/12/2026)
 function moveOn(work, fresh = false) {
-  const mine = POS.opening = { here: onThisScreen(), fresh, left: new Promise((ok) => window.addEventListener("hashchange", () => ok(null), { once: true })) };
+  let go;
+  const mine = POS.opening = { here: onThisScreen(), fresh, left: new Promise((ok) => LEAVING.add(go = () => ok(null))).finally(() => LEAVING.delete(go)) };
   mine.done = (async () => {
     try {
       const done = work(), box = $("#posQ");       // what he was typing in a box of the invoice he leaves is saved first (openDraft)
       if (box) { box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true })); if (!MY_PHONE()) box.focus(); }
       return await done ? SALE?.id || null : null;
     } catch (er) { toast(er.message, true); return null; }
-    finally { if (POS.opening === mine) POS.opening = null; }
+    finally { LEAVING.delete(go); if (POS.opening === mine) POS.opening = null; }
   })();
   return mine.done;
 }
-// the answer for a screen he has left never comes (api): what waits for this invoice hears that he left (a box he had scanned was on none, with no word: 25/12/2026),
-// and back on the sale nothing waits for it
+// the answer for a screen he has left never comes (api): what waits for this invoice hears it where the reads of a screen are given up (route), the sale drawn again at its own
+// address among them (a box he had scanned was on none, with no word: 25/12/2026), and back on the sale nothing waits for it
 const movingOn = () => (POS.opening?.here() ? Promise.race([POS.opening.done, POS.opening.left]) : null);
 const openTab = (id) => moveOn(async () => { if (!await openDraft(id)) return false; await viewPos(); return true; }, !id);
 // a barcode of 8, 12, 13 or 14 digits whose last one is the sum the others give (GS1)
