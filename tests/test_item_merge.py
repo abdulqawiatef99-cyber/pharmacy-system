@@ -184,6 +184,12 @@ class TestTheWayBack(Two):
         self.assertEqual((list(self.lots(self.kept).values()), sorted(self.lots(self.gone).values())), ([5], [3, 3]))
         self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
 
+    def test_what_is_sold_after_a_new_purchase_is_still_the_oldest(self):
+        run = self.merge()["merge"]
+        self.stock(self.kept, "B1", FAR, 5, "20")
+        self.sell(self.kept, 13)                                                         # the ten of its own, and three of the six
+        self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 6, "stayed": 3})
+
     def test_boxes_brought_later_are_counted_by_their_own_arrival(self):
         """All that came with the merge was sold, five were bought and sold after it, and then two of an old sale were given back and brought: those two are the merge's."""
         run = self.merge()["merge"]
@@ -236,7 +242,7 @@ class TestTheWayBack(Two):
         lot = self.db.one("SELECT id FROM batches WHERE item_id=? AND batch_no='B1'", (self.kept,))["id"]
         for found in (2, -2):
             with self.db.transaction():
-                inv.post_movement(self.db, self.ctx, item_id=self.kept, qty_delta=found, batch_id=lot, movement_type="adjustment", unit_cost=Decimal(15))
+                inv.post_movement(self.db, self.ctx, item_id=self.kept, qty_delta=found, batch_id=lot, movement_type="adjustment", unit_cost=Decimal(15), ref_type="count", ref_id=f"count {found}")
         Sales(self.db).return_items(self.ctx, sold["id"], {sold["lines"][0]["id"]: 2}, refund_method="cash", reason="مرتجع")
         self.assertEqual(mg.undo(self.db, self.ctx, run), {"units": 8, "stayed": 1})
         self.assertEqual((self.lots(self.kept), sorted(self.lots(self.gone).values())), ({}, [3, 5]))

@@ -243,6 +243,24 @@ class TestWhatWasLinkedBefore(Lines):
                 self.db.execute("UPDATE supplier_lists SET status='replaced'")
         self.assertTrue(cap)
 
+    def test_a_link_by_the_name_stands_while_no_other_card_is_as_near(self):
+        """«0.5 mg» and «500 mcg» are one strength since, and here are two cards of it. A line read today is asked about, and so is one that an earlier release
+        had linked by itself; and so where the brand is one letter otherwise on this card, and to the letter on another that leaves its count out."""
+        cards = {n: self.card(n) for n in ("Zanpin 0.5 mg 20 tab", "Zanpin 500 mcg 20 tab", "Zanrox 0.5 mg 20 tab", "Zanlorentinopramol 10 mg 20 tab", "Zanlorentinopramo 10 mg tab", "Zanbrosil 10 mg 20 tab", "Zanbrosil 10 mg tab")}
+        lines = [("ZANPIN 0.5MG 20TAB", "Zanpin 0.5 mg 20 tab", "suggested"), ("ZANROX 500MCG 20TAB", "Zanrox 0.5 mg 20 tab", "auto"),
+                 ("ZANLORENTINOPRAMO 10MG 20TAB", "Zanlorentinopramol 10 mg 20 tab", "suggested"), ("ZANBROSIL 10MG 20TAB", "Zanbrosil 10 mg 20 tab", "auto")]
+        self.assertEqual([(m.item_id, m.status) for m in (self.match(raw) for raw, _card, _status in lines)], [(cards[card], status) for _raw, card, status in lines])
+        lst = self.kept("current", *((raw, "auto", "fuzzy", cards[card]) for raw, card, _status in lines))
+        self.start()
+        self.assertEqual(self.states(lst), [("auto", cards[card]) if status == "auto" else ("new", None) for _raw, card, status in lines])
+
+    def test_of_two_that_are_as_near_the_one_in_his_unit_is_first_and_then_one_order_at_every_start(self):
+        """It was another one at each start of the program: the order of a set."""
+        half, micro = self.card("Zanpin 0.5 mg 20 tab"), self.card("Zanpin 500 mcg 20 tab")
+        for raw, first in (("ZANPIN 0.5MG 20TAB", half), ("ZANPIN 500 MCG 20TAB", micro), ("ZANPIN 20TAB", min(half, micro))):
+            m = self.match(raw)
+            self.assertEqual((m.status, [c.item_id for c in m.candidates[:2]]), ("suggested", [first, micro if first == half else half]), raw)
+
     def test_an_invoice_that_is_not_approved_yet_waits_for_his_word(self):
         """The boxes would have gone on the card of the wrong barcode with one press on «اعتمد», though the program knows better since the update."""
         five, ten = self.card("Zanpin 5 mg 20 tab", BARCODE), self.card("Zanpin 10 mg 20 tab")

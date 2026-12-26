@@ -661,8 +661,9 @@ def fuzzy_candidates(db: Database, org_id: str, raw_name: str, limit: int = 5, *
         scored = [score_item(q, it) for it in short]
         if sure_from is not None and len(ids) > len(short):
             scored += _complete(idx, q, ids.difference(it.item_id for it in short), sure_from)
-        shape = lambda c: getattr(idx.items.get(c.item_id), "form", None)      # noqa: E731
-        scored.sort(key=lambda c: (-c.score, shape(c) != q.form))               # a tablet and a capsule of one brand are equally near: the shape he wrote is first
+        says = lambda c, what: getattr(idx.items.get(c.item_id), what, None) != getattr(q, what)      # noqa: E731
+        # equally near: the shape he wrote is first (a tablet and a capsule of one brand), then the strength in his unit, and then the older card, at every start
+        scored.sort(key=lambda c: (-c.score, says(c, "form"), says(c, "strength"), c.item_id))
         hit = [c for c in scored if c.score >= SUGGEST_MIN * 0.6][:limit]
         if idx.changes == changes:                 # an item changed while this was worked out: not remembered
             if len(memo) >= MEMO_MAX:              # bounded: a long import of new names must not grow it forever
@@ -807,8 +808,9 @@ def _named(c: Candidate, form: str | None, *, paper: float, shape: str | None, o
 
 def still_linked(db: Database, org_id: str, *, raw_name: str, item_id: str, method: str | None, supplier_id: str | None) -> bool:
     """Would the program link this line to this card by itself today? Asked of what an earlier release linked, thousands of lines at one start: the ointment
-    that went to the cream, a box that went to the card of its wrong barcode. Of the other cards it weighs those alone that say the same strength, shape and
-    count as the paper and begin like it: only such a one can be the very name (`_named`)."""
+    that went to the cream, a box that went to the card of its wrong barcode. A name alone is linked while no other card is as near, as in `match_line`:
+    «0.5 mg» and «500 mcg» are one strength since, and two cards. Beside a code it weighs those alone that say the same strength, shape and count as the
+    paper and begin like it: only such a one can be the very name (`_named`)."""
     said = _said(db, org_id, raw_name, supplier_id)
     if said:
         return said["item_id"] == item_id
@@ -819,7 +821,8 @@ def still_linked(db: Database, org_id: str, *, raw_name: str, item_id: str, meth
     q = parse_name(raw_name)
     card = score_item(q, it)
     if not code:
-        return card.score >= AUTO_FUZZY_MIN and not card.reasons and _point_agrees(raw_name, it)
+        return (card.score >= AUTO_FUZZY_MIN and not card.reasons and _point_agrees(raw_name, it)
+                and not any(card.score - c.score < 0.05 for c in _complete(idx, q, idx.candidates(q) - {item_id}, card.score - 0.05)))
     others = (idx.items[i] for i in idx.by_attr.get(_attrs(q), set()) & idx.candidates(q) if i != item_id)
     return not _denied(db, org_id, raw_name, item_id, supplier_id) and not any(
         _named(score_item(q, o), o.form, paper=card.score, shape=q.form, own=it.form) for o in others)
