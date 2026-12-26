@@ -244,7 +244,7 @@ def profit(db: Database, ctx: Context, date_from: str, date_to: str) -> dict:
             cost += Decimal(a["unit_cost"]) * a["q"] * 100
     late = cancelled_later(db, *p)
     for x in late:                                         # and so does an order that came back on a later day
-        for k, of in (("n", 1), ("sales", x["total"] - x["delivery_fee"]), ("fees", x["delivery_fee"]), ("discount", x["discount_total"]), ("rounding", x["rounding"])):
+        for k, of in (("n", x["one"]), ("sales", x["total"] - x["delivery_fee"]), ("fees", x["delivery_fee"]), ("discount", x["discount_total"]), ("rounding", x["rounding"])):
             s[k] += x["sign"] * of
         cost += x["sign"] * x["cost"] * 100
         unknown += x["unknown"] if x["sign"] > 0 else 0

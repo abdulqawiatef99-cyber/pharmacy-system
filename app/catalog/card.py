@@ -178,7 +178,9 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
             " WHERE sb.org_id=? AND sb.branch_id=? AND sb.item_id=? AND sb.qty<>0"
             " AND coalesce(b.owner,'pharmacy')='pharmacy'",
             (local_today().isoformat(), local_today().isoformat(), ctx.org_id, branch, item_id))
-        out["stock_qty"], out["expired_qty"] = q["q"], q["x"]
+        from ..recalls.service import held_back
+        out["recalled_qty"] = held_back(db, ctx, branch, [item_id]).get(item_id, {"units": 0})["units"]
+        out["stock_qty"], out["expired_qty"] = q["q"] - out["recalled_qty"], q["x"]
         out["on_hand_qty"] = q["q"] + q["x"]
         # owner 04/12/2026: the Hikma hospital's store shown on its own line, never added to the pharmacy's
         from ..inventory import hospital_store
@@ -246,6 +248,8 @@ def card(db: Database, ctx: Context, item_id: str, today: date | None = None, *,
         # has run out or has no price of its own)
         from .last_price import last_price
         out["last_price"] = last_price(db, ctx.org_id, item_id, it["public_price"])
+        from .merge_items import of_card
+        out.update(of_card(db, ctx, item_id))
     out["price_history"] = [dict(r) for r in db.all(
         "SELECT public_price, previous_price, source, observed_at FROM item_price_history WHERE org_id=? AND item_id=?"
         " ORDER BY observed_at DESC LIMIT 5", (ctx.org_id, item_id))]

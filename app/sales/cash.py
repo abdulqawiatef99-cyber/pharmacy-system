@@ -744,15 +744,18 @@ class CashDrawer:
         full.update(shift_tools.report_extras(self.db, ctx, dict(s)))
         return full
 
-    def recent(self, ctx: Context, limit: int = 30, register_id: int | None = None) -> list[dict]:
+    def recent(self, ctx: Context, limit: int = 30, register_id: int | None = None, closing: str | None = None) -> list[dict]:
+        """The last shifts, the newest first; and the one that is asked for by its id (the door of a notice), however old it is."""
         ctx.require("cash.see_expected")
         if not registers.can_manage(ctx):
             register_id = registers.require_current(self.db, ctx)["id"]
-        return [dict(r) for r in self.db.all(
-            "SELECT s.id, s.status, s.opened_at, s.closed_at, s.opening_cash, s.expected_cash, s.counted_cash,"
-            " s.difference, s.close_note, u.full_name closed_by_name, s.register_id, r.name register_name"
-            " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by JOIN registers r"
-            " ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
-            " WHERE s.org_id=? AND s.branch_id=?" + (" AND s.register_id=?" if register_id is not None else "")
-            + " ORDER BY s.opened_at DESC LIMIT ?",
-            (ctx.org_id, ctx.branch_id) + ((register_id,) if register_id is not None else ()) + (min(limit, 200),))]
+        read = ("SELECT s.id, s.status, s.opened_at, s.closed_at, s.opening_cash, s.expected_cash, s.counted_cash,"
+                " s.difference, s.close_note, u.full_name closed_by_name, s.register_id, r.name register_name"
+                " FROM cash_shifts s LEFT JOIN users u ON u.id=s.closed_by JOIN registers r"
+                " ON r.org_id=s.org_id AND r.branch_id=s.branch_id AND r.id=s.register_id"
+                " WHERE s.org_id=? AND s.branch_id=?" + (" AND s.register_id=?" if register_id is not None else ""))
+        mine = (ctx.org_id, ctx.branch_id) + ((register_id,) if register_id is not None else ())
+        rows = [dict(r) for r in self.db.all(read + " ORDER BY s.opened_at DESC LIMIT ?", mine + (min(limit, 200),))]
+        if closing and all(r["id"] != closing for r in rows):
+            rows += [dict(r) for r in self.db.all(read + " AND s.id=?", mine + (closing,))]
+        return rows

@@ -13,6 +13,7 @@ Rules:
 - Shift close moves the counted cash minus the float left for the next shift to the treasury, once per shift.
 - A payout names its source: the drawer, an account, or (owner only) "outside the program's accounts".
 - Card / transfer money goes to the account the owner routed that payment channel to.
+- A customer's cash goes into the open drawer, or straight into the treasury when it never was in a drawer (collect).
 - Every write is audited in the same transaction; callers pass their Idempotency-Key at the API.
 """
 from __future__ import annotations
@@ -508,6 +509,7 @@ def adjust_opening(db: Database, ctx: Context, account: str, correct_balance: in
     if not is_owner(ctx):
         raise Forbidden(msg("money.opening_adjust_owner_only"), code="approval_required",
                         details={"permission": OWNER_DECISION, "label": "تسوية الرصيد الافتتاحي"})
+    ctx.require("cash.see_expected")         # the answer shows the balance: refused before anything is written, as in create_account and count
     target = _amount(correct_balance, allow_zero=True, signed=True)
     why = _note(reason, required=True, what="اكتب سبب التسوية")
     with db.transaction():
@@ -759,7 +761,7 @@ def receive(db: Database, ctx: Context, method: str, channel_id: str | None, amo
             ref_type: str, ref_id: str | None, note: str | None = None, check: bool = False) -> str | None:
     """Card / transfer money of a sale or a customer collection (amount > 0), or a card refund (kind 'refund',
     amount < 0), on the routed account, inside the caller's transaction. No route = nothing posted (the
-    reports list it as not routed). Cash never comes here: it is the drawer's."""
+    reports list it as not routed). Cash never comes here: it is the drawer's, or the treasury's (`collect`)."""
     if kind not in INCOME_KINDS:
         raise ValueError(f"not an income kind {kind}")
     if not isinstance(amount, int) or isinstance(amount, bool) or amount == 0:
@@ -771,6 +773,12 @@ def receive(db: Database, ctx: Context, method: str, channel_id: str | None, amo
     # takes the account below zero (never blocks a customer's return); the count then shows the truth
     return _post(db, ctx, acc, amount, kind, ref_type=ref_type, ref_id=ref_id, note=note, check=check,
                  meta={"method": method, "channel_id": channel_id})
+
+
+def collect(db: Database, ctx: Context, account_id: str, amount: int, *, ref_id: str, note: str) -> str:
+    """Cash a customer paid of his account, put straight into the main treasury, inside the caller's transaction (`customer_payment`
+    asks for the rights). It never was in a drawer, so no shift counts it."""
+    return _post(db, ctx, account_id, _amount(amount), "customer_payment", ref_type="customer_ledger", ref_id=ref_id, note=note)
 
 
 def _card_refund_account(db: Database, ctx: Context, sale_id: str) -> str | None:

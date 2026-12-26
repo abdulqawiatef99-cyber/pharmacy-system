@@ -29,7 +29,7 @@ from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..catalog import repack
+from ..catalog import merge_items, repack
 from ..core.permissions import Context
 from ..db import Database
 from ..core.clock import local_month_sql, local_today, pharmacy_tz
@@ -300,6 +300,19 @@ def monthly(db: Database, ctx: Context, *, months: int = 12, today: date | None 
         c = acc.setdefault(r["item_id"], {}).setdefault(mo, [Fraction(0), 0])
         c[0] += r["qty_base"]
         c[1] += max(1, -(-r["qty_base"] // pack.get(r["item_id"], 1))) if r["qty_base"] > 0 else 0
+    for gone, kept in merge_items.pairs(db, ctx.org_id).items():      # two cards made one: what the old card sold is the item's own demand
+        if item_id == kept:
+            old = monthly(db, ctx, months=months, today=today, item_id=gone)["items"].get(gone, {})
+            per = {mo: [Fraction(c["units"]), c["events"]] for mo, c in old.items()}
+            share = Fraction(pack[kept], (db.one("SELECT pack_size p FROM items WHERE id=? AND org_id=?", (gone, ctx.org_id))["p"] or 1))
+        elif item_id is None:
+            per, share = acc.pop(gone, {}), Fraction(pack[kept], pack[gone])
+        else:
+            continue
+        for mo, c in per.items():
+            k = acc.setdefault(kept, {}).setdefault(mo, [Fraction(0), 0])
+            k[0] += c[0] * share
+            k[1] += c[1]
     items = {iid: {mo: {"units": _whole(c[0]), "events": int(c[1])} for mo, c in per.items()} for iid, per in acc.items()}
     return {"months": ms, "items": items, "cutoff": cut, "archive_from": first, "estock_units": arch.get("units")}
 
