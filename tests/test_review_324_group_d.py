@@ -10,6 +10,7 @@ from app.core import people
 from app.core.errors import Conflict, DomainError
 from app.inventory import adjust, service as inv
 from app.procurement import returns, suppliers as sup
+from app.purchasing import validation
 from app.purchasing.model import ExtractedInvoice, ExtractedLine
 from app.purchasing.service import Purchasing
 from app.sales.service import local_today
@@ -196,7 +197,8 @@ class TestS28CancelApprovedPurchase(_Base):
         """An already posted return at a manual value must still be reversed on cancellation."""
         from unittest.mock import patch
 
-        iid, v = self.buy(self.a, self.it, 10, 100, total=0, extra_discount=1000)
+        with patch.object(validation, "nothing_left", return_value=False):      # approved so by an older version: refused since 26/12
+            iid, v = self.buy(self.a, self.it, 10, 100, total=0, extra_discount=1000)
         self.assertEqual(self.owed(self.a), 0)
         with patch.object(returns, "_lot_return_rows", return_value=[(4, 90, 0, None, 0)]):
             returns.create(self.db, self.ctx, self.a, [{"item_id": self.it, "batch_id": self.lot(self.it), "qty_base": 4,

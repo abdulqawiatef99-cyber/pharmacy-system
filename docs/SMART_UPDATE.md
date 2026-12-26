@@ -95,7 +95,8 @@ then it is offered nothing. The first update from `main` records `ref = main`, s
    lines from the last 30 min; «بعد القفل» also waits until no shift is open. The last check runs while
    holding the database write lock and with no HTTP request in flight; then `apply-go.json`, exit 75.
 5. **Apply** (stage 0 runs stage 1 once, program stopped, max 30 min). Reverify the publisher proof
-   and exact staged files. Code-only batch: verified backup,
+   and exact staged files. Code-only batch: verified backup (a lost attachment is named on the update's
+   screen and stops nothing; anything else that is wrong in it stops the update, and the screen says why),
    select the pointer (pending), done. Database batch: verified backup of the live DB →
    copy (backup API) to `data/update-candidate/pharmacy.db` → candidate code migrates **the copy** and
    runs the same checks as the rehearsal → journal `update-journal.json` (`ready`: live, candidate,

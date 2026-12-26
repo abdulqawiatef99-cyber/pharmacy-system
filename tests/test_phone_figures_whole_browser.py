@@ -57,7 +57,7 @@ EVERY = ENTER + r"""
     const all = [...document.querySelectorAll('#app :is(.totals, td.num) b')].filter((b) => b.getClientRects().length && /^[-\u2212+]/.test(b.textContent.trim()));
     return [all.filter((b) => /[\u0621-\u064a]/.test(b.textContent)).length, all.filter((b) => { const t = first(b), digit = t.data.search(/\d/); return digit < 0 || left(t, t.data.search(/\S/)) >= left(t, digit); }).map((b) => b.textContent.trim().slice(0, 40))];
   };
-  const out = { cut: {}, turned: {}, signs: {}, signed: 0, figures: 0, errors };
+  const out = { cut: {}, turned: {}, signs: {}, signed: 0, wider: {}, figures: 0, errors };
   for (const width of [1366, 390, 360]) {                   // at the counter only the order is asked: a line that a phone breaks in two stands whole there
     await p.setViewportSize({ width, height: 844 }); await p.goto(base + '/#/home'); await p.reload(); await p.waitForSelector('#app h1, #app h2');
     for (const screen of JSON.parse(list)) {
@@ -66,6 +66,7 @@ EVERY = ENTER + r"""
       const [signed, behind] = await p.evaluate(signs); out.signed += signed; if (behind.length) out.signs[`${width} ${screen}`] = behind.slice(0, 4);
       if (width > 700) continue;
       const [n, cut, some] = await p.evaluate(look); out.figures += n; if (cut) out.cut[`${width} ${screen}`] = [cut, ...some];
+      const wider = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (wider > 0) out.wider[`${width} ${screen}`] = wider;       // a phone draws the whole screen askew for it
     }
   }
 """ + LEAVE
@@ -120,6 +121,7 @@ class TestNoFigureIsCutOnAPhone(DBTestCase):
         self.assertEqual(out["turned"], {}, "a figure and its words are read in another order")
         self.assertEqual(out["signs"], {}, "a sign stands behind its figure")
         self.assertGreaterEqual(out["signed"], 6, "no figure below zero with a word was in sight, at the counter and at the two widths")
+        self.assertEqual(out["wider"], {}, "a screen wider than the glass")
 
     def test_what_a_table_did_the_cards_do(self):
         days.TestEveryScreen.every_screen(self)

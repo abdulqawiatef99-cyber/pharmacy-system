@@ -1278,7 +1278,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         import os as _os
         _own_screen_only(req)
         _auth_screen(req, screen_only=True)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient") and \
+        if not own_pc(req) and \
                 _os.environ.get("PHARM_ALLOW_REMOTE_SETUP") != "1":
             raise Forbidden("الإعداد الأول يتم من جهاز الصيدلية نفسه فقط")
         setup_limiter.check(client_ip(req))
@@ -1407,7 +1407,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         st = await run_in_threadpool(_update_status)
         from ..core import whats_new
         from ..dataimport import estock_party_fix                  # update 1: what the one-time repair brought back
-        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id),
+        from ..core import smart_update as su
+        return J({**st, "parties_reactivated": estock_party_fix.result(db, ctx.org_id), "backup_lost": su.lost_files(s.data_dir, ctx.org_id),
                   "history": await run_in_threadpool(whats_new.updates, s.data_dir, upd_root)})
 
     @handler
@@ -1540,7 +1541,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         restart, when no database connection is open."""
         from ..core import backup as backup_mod
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):
             raise Forbidden(msg("backup.restore_local_only"))
         if not _setup_needed():
             raise Conflict("البرنامج به بيانات بالفعل؛ الاسترجاع صار من «البرنامج والنسخ الاحتياطي»، وهذه الشاشة لأول تشغيل فقط",
@@ -1726,7 +1727,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
 
     # ------------------------------------------------------------- people: PIN, approval, users
     def _local_only(req):
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient") and \
+        if not own_pc(req) and \
                 os.environ.get("PHARM_ALLOW_REMOTE_QUICK") != "1":
             raise Forbidden("الدخول السريع من جهاز الصيدلية فقط", code="local_only")
 
@@ -2366,7 +2367,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
     # ------------------------------------------------------------- E-Stock history (read only) and old-invoice returns
     def estock_move_context(req):
         ctx = ctx_of(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):
             raise Forbidden(msg("api.estock_local_only"), code="local_only")
         return ctx
 
@@ -3000,7 +3001,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         ctx = ctx_of(req)
         if req.method == "POST":
             b = await body(req)
-            src = "pc" if client_ip(req) in ("127.0.0.1", "::1", "testclient") else "phone"
+            src = "pc" if own_pc(req) else "phone"
             return J(pay.check(db, ctx, str(b.get("action", "")), src))
         return J(pay.status(db, ctx))
 
@@ -3216,7 +3217,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         whoever may change the program's settings."""
         ctx_of(req).require("settings.manage")
         _own_screen_only(req)
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):
             raise Forbidden(msg("backup.restore_local_only"))
 
     @handler
@@ -3344,7 +3345,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """What the last restore did (written by manage.py restore after it reopened the new database), and why
         a restore was refused (written by the launcher). POST {dismiss: 'result'|'failure'} clears it once read."""
         ctx_of(req).require("settings.manage")
-        if client_ip(req) not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        if not own_pc(req):
             raise Forbidden(msg("backup.restore_local_only"))   # same device rule as the restore itself
         if req.method == "POST":
             which = str((await body(req)).get("dismiss") or "")
@@ -5975,7 +5976,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         """POST, from a browser tab on this PC only: open the program in its own window (owner 04/12/2026). No
         session needed: it starts a window on this PC and writes nothing. A tab on a phone is never blocked."""
         from ..core import app_window
-        if client_ip(req) not in ("127.0.0.1", "::1", "testclient"):
+        if not own_pc(req):
             return J({"ok": False, "reason": "not_local"}, status_code=403)
         try:
             _auth_screen(req, screen_only=True)          # the program's own screen only, as the keyboard switch
@@ -6012,7 +6013,7 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         from ..core import keyboard_layout
         no = lambda detail, status: J({"ok": False, "reason": "unsupported", "detail": detail}, status_code=status)  # noqa: E731
         try:
-            if client_ip(req) not in ("127.0.0.1", "::1", "testclient"):
+            if not own_pc(req):
                 return no("not_local", 501)
             try:
                 _auth_screen(req, screen_only=True)      # the sign-in screen's own rule, so the two cannot drift

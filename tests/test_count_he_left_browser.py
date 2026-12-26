@@ -20,6 +20,8 @@ const { chromium } = require('playwright');
   await p.goto(base + '/#/counts/' + first); await p.reload(); await p.waitForSelector('#cntQ'); await p.waitForLoadState('networkidle'); await p.focus('#cntQ');
   // ---- he goes to the second count, whose page is late, and scans at once; the item's answer is later still
   page = 600; search = 900; await go(second); await p.keyboard.type(code); await p.keyboard.press('Enter'); out.while = await box();
+  // the second door behind that one: a box left open by mistake still takes nothing for the count he left
+  out.door = await p.evaluate((code) => { const q = document.querySelector('#cntQ'); q.disabled = false; q.value = code; q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); return q.value; }, code);
   await p.waitForFunction(() => document.querySelector('#cntQ') && !document.querySelector('#cntQ').disabled && document.querySelector('#cntQ').value === ''); await p.waitForTimeout(1200);
   out.fields = await p.evaluate(() => !!document.querySelector('#cntSave'));
   if (out.fields) { await p.fill('#cntQty', '4'); await p.keyboard.press('Enter'); await p.waitForTimeout(500); }     // what he would do
@@ -45,6 +47,7 @@ class TestACountHeLeft(APICase):
         self.assertEqual(rows, [(second, 7)], "a quantity was written in the count he left")
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["while"], [False, 0], "the screen he left still takes what he types")
+        self.assertEqual(out["door"], "6221043010397")
         self.assertFalse(out["fields"], "the item of the count he left is drawn on the new one")
         self.assertEqual(out["saved"], [200, True])
         self.assertTrue(out["after"][0])
