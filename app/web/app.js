@@ -9313,6 +9313,7 @@ async function viewExchange() {
     add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     let burst = "", burstAt = -Infinity;
+    const own = globalThis.PharmScan?.codeBehind(add.q) ?? ((all) => all);      // without what a hand had typed there before it
     add.q.addEventListener("keydown", (e) => {
       const quick = e.timeStamp - burstAt <= (globalThis.PharmScan?.SCAN_GAP_MS ?? 35), text = e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
       if (text) burst = quick ? burst + e.key : e.key;
@@ -9326,7 +9327,7 @@ async function viewExchange() {
         strip = false;
       } else if (e.key === "Enter") {
         // a scanned code frees the box at once for the next one, as on the sale screen: a barcode, the square code, the shop's own short one, and its label, which holds letters too
-        const all = add.q.value.trim(), code = quick ? scanOf(all, burst) : all;
+        const all = add.q.value.trim(), code = quick ? scanOf(own(all, e), burst) : all;
         if (!/^\d{8,}$|^01\d{14}/.test(code) && !(quick && (/^\d{3,}$/.test(code) || (code === burst && /^(?=\S*\d)\S{3,}$/.test(code))))) return;
         e.preventDefault(); if (!e.repeat) EX_SCAN(code, strip); strip = false;
       }
@@ -11773,6 +11774,7 @@ function drawPos(tabs) {
     q.focus();
   });
   const pace = globalThis.PharmScan?.SCAN_GAP_MS ?? 35;                 // the longest pause between two keys of a scanner
+  const own = globalThis.PharmScan?.codeBehind(q, POS.typed ||= {}) ?? ((all) => all);      // a code without what a hand had typed there before it
   const FEW = 8, ALL = 60, MOST = 200;                                   // how many answers are asked for; sixty more each time he asks for them, up to what the server gives
   let shown = [], few = FEW, liveSeq = 0, liveT = null, { burst = "", burstAt = 0 } = POS.keys || {};      // a code that was half typed when the invoice he asked for opened goes on in the new box
   // the answer Enter takes: the first that can be sold, then wherever ↑ and ↓ take him. The arrows used to move among the
@@ -11924,7 +11926,7 @@ function drawPos(tabs) {
     e.preventDefault();
     // a box scanned right after letters he had typed: the code stood glued to them and was found nowhere («panadol6223…»).
     // The keys that came at a scanner's pace are the code; what he had typed before them is dropped (23/12/2026)
-    const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
+    const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(own(all, e), burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
     if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim()))) return;

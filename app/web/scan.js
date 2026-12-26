@@ -196,6 +196,25 @@ function installScanDetector(opts, target = window) {
   return stop;
 }
 
+// A box that reads its own scans (the search of the sale, of the exchange): the code that came behind what a hand had typed there. «7» left in the search and the label «0044» stood as
+// «70044», another item's own code, and that medicine went on the bill with no word (26/12/2026). A hand holds its key down for longer than a scanner takes for a whole key, and has let it
+// go before the code comes: what stands there then is his. A scanner's own stop inside a code is not that, and the code stays whole. `kept` outlives the box, which is drawn again
+function codeBehind(el, kept = {}) {
+  el.addEventListener("keydown", (e) => {
+    if (e.key?.length !== 1 || e.ctrlKey || e.altKey || e.metaKey) return;
+    const { at = -Infinity, up = -Infinity, his = "", worst = 0 } = kept, now = e.timeStamp, there = el.value.slice(0, el.selectionStart), byHand = up - at > SCAN_GAP_MS && now - up > SCAN_GAP_MS;
+    if (byHand || !there || !there.startsWith(his)) Object.assign(kept, { his: byHand && el.selectionEnd === el.value.length ? there : "", worst: 0 });
+    else if (now - at <= SCAN_GAP_MS) kept.worst = Math.max(worst, now - at);
+    Object.assign(kept, { at: now, key: e.key });
+  }, true);
+  el.addEventListener("keyup", (e) => { if (e.key === kept.key) kept.up = e.timeStamp; }, true);
+  // what stands in the box when Enter comes, without what is his, if the rest came at a scanner's pace, its Enter too (as isScan has it): a number that a hand ends quickly is his whole
+  return (all, enter) => {
+    const his = (kept.his || "").trimStart(), code = his && all.startsWith(his) ? all.slice(his.length) : all, slowest = Math.max(kept.worst || 0, enter.timeStamp - kept.at);
+    return code.length >= SCAN_MIN_LENGTH && slowest <= (code.length >= SCAN_LONG_LENGTH ? SCAN_GAP_MS : SCAN_SHORT_GAP_MS) ? code : all;
+  };
+}
+
 // a classic script (the screen's CSP allows no inline import map): app.js reads it from here
-globalThis.PharmScan = { SCAN_GAP_MS, SCAN_SHORT_GAP_MS, SCAN_LONG_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, SCAN_SURE_PAUSE_MS, createScanDetector, installScanDetector };
+globalThis.PharmScan = { SCAN_GAP_MS, SCAN_SHORT_GAP_MS, SCAN_LONG_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, SCAN_SURE_PAUSE_MS, createScanDetector, installScanDetector, codeBehind };
 })();
