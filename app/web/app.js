@@ -13882,7 +13882,7 @@ async function openDeliveries(host) {
             shiftSeen = dt.shift_id;
           }
         }
-        toast("تم التسجيل"); await openDeliveries(host);
+        toast("تم التسجيل"); await $(host)?.redraw?.(); await openDeliveries(host);
       } catch (er) { toast(er.message, true); }
     }));
 }
@@ -14192,6 +14192,21 @@ async function viewShift(opts = {}) {
     });
   }
   $("#shDeliv")?.addEventListener("click", async (e) => { e.preventDefault(); await openDeliveries("#shDelivBox"); });
+  $("#shDelivBox").redraw = redraw;
+  // money moved in this drawer after the page was drawn (a sale from another device, the courier's cash from the box above): the page is drawn again with
+  // the figures of now, and what he counted and typed goes back into its boxes
+  async function redraw() {
+    const f = $("#shClose"), counted = [...document.querySelectorAll("[data-d]")].map((i) => i.value);
+    const was = f && { note: f.note.value, fl: f.fl.dataset.touched ? f.fl.value : null, ho: f.ho.checked, to: f.to?.value };
+    await viewShift(opts);
+    const g = $("#shClose");
+    if (!g || !was) return;
+    document.querySelectorAll("[data-d]").forEach((i, n) => { i.value = counted[n]; });
+    g.note.value = was.note; g.ho.checked = was.ho;
+    if (g.to && was.to) g.to.value = was.to;
+    if (was.fl != null) { g.fl.value = was.fl; g.fl.dataset.touched = "1"; }
+    g.querySelector("[data-d]").dispatchEvent(new Event("input", { bubbles: true }));
+  }
 
   wireHunt();
   document.querySelectorAll("[data-d]").forEach((inp) => inp.addEventListener("input", recalc));
@@ -14260,7 +14275,7 @@ async function viewShift(opts = {}) {
       if (ME.permissions.includes("cash.see_expected")) printDoc("shift", r.id);   // straight to the receipt printer
       else printDoc("shift-slip", r.id);
     };
-    const body = { shift_id: sh.id, denominations: den, note: f.note.value || null };
+    const body = { shift_id: sh.id, denominations: den, note: f.note.value || null, moves_seen: sh.moves };
     if (floatAck) body.float_ack = true;
     if (keeps || f.ho.checked) Object.assign(body, { float_left: toPiasters(f.fl.value) ?? null, to_account: f.to?.value || null, handover: f.ho.checked });
     const sendClose = async (b) => showClosed(await api("/api/cash/close", { method: "POST", body: b }));
@@ -14285,11 +14300,13 @@ async function viewShift(opts = {}) {
         if (!here()) { toast(err.message, true); return; }
         const why = await askFloatReason(err.details, err.code === "float_short_needs_ack" ? body.note : "");
         if (!why) return;
-        try { await sendClose({ ...body, note: why, float_ack: true }); } catch (again) { toast(again.message, true); }
+        try { await sendClose({ ...body, note: why, float_ack: true }); }
+        catch (again) { toast(again.message, true); if (again.code === "shift_moved" && here()) await redraw(); }
         return;
       }
-      toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true);
+      toast(err.code === "difference_note_required" ? `${err.message} (الفرق ${money(err.details.difference)})` : err.message, true, err.code === "shift_moved" ? 20000 : 0);
       if (err.code === "difference_note_required") f.note.focus();
+      if (err.code === "shift_moved" && here()) await redraw();
     }
   });
 }

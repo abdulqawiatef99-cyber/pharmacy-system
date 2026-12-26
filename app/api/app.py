@@ -4956,7 +4956,8 @@ def create_app(db: Database | None = None, settings: config_mod.Settings | None 
         more = {"float_left": _int(b["float_left"], "float_left") if b.get("float_left") not in (None, "") else None,
                 "to_account": b.get("to_account") or None,
                 "handover": b["handover"] if isinstance(b.get("handover"), bool) else None,
-                "float_ack": b["float_ack"] if isinstance(b.get("float_ack"), bool) else None}
+                "float_ack": b["float_ack"] if isinstance(b.get("float_ack"), bool) else None,
+                "moves_seen": _int(b["moves_seen"], "moves_seen") if b.get("moves_seen") is not None else None}
         shift = b.get("shift_id")
         if shift is not None and not isinstance(shift, str):
             raise ValidationFailed(msg("api.shift_invalid"))

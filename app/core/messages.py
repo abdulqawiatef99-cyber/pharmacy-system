@@ -643,6 +643,10 @@ MESSAGES.update({
         "ar": "أُغلق الشيفت أو تغيّر أثناء العدّ: حدّث الشاشة وعدّ الخزينة من جديد",
         "en": "The shift was closed or changed during the count: refresh the screen and count the drawer again",
     },
+    "cash.moved_while_counting": {
+        "ar": "سُجّلت حركة نقدية في هذه الخزينة بعد أن فُتحت الشاشة، ولم يُغلق الشيفت: راجع النقدية المعدودة، ثم اضغط «إغلاق الشيفت وطباعة التقرير» مرة أخرى",
+        "en": "Cash moved in this drawer after the screen was opened, and the shift was not closed: check the cash counted, then press the closing button again",
+    },
     "cash.amount_too_large": {
         "ar": "المبلغ أكبر من {limit} ج، وهو أكبر مما تحمله أي خزينة: راجع الرقم (قد يكون باركود قُرئ في خانة المبلغ) ثم اكتبه من جديد",
         "en": "The amount is more than {limit} EGP, more than any drawer holds: check the number (a barcode may have been read into the amount box) and enter it again",
