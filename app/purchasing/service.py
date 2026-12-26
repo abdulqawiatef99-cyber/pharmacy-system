@@ -1006,7 +1006,8 @@ class Purchasing:
                     upd[dep] = None
                     new_total = new_total or dep == "line_total"
                     src.pop(dep, None)
-                    conf.pop(dep, None)
+                    if conf.get(dep, 1.0) >= validation.LOW_CONFIDENCE:      # worked out again, and still not what the paper was read to say
+                        conf.pop(dep, None)
             if by_rate:
                 # the net of this quantity first (a net worked out from the public price has just been cleared above)
                 now = validation.derive_line({**line, **upd, "field_sources": {**src}, "field_confidence": {**conf}})
@@ -1883,6 +1884,8 @@ class Purchasing:
                 item = self.db.one("SELECT * FROM items WHERE id=? AND org_id=?", (l["item_id"], ctx.org_id))
                 base_qty = units[l["id"]]                       # bonus is free stock
                 unit_cost = validation.allocated_unit_cost(amount, gross, net_total, base_qty, all_units)
+                if validation.nothing_left(amount, unit_cost):      # second line of defence, and a piaster shared out over thousands of units
+                    raise Conflict(validation.MESSAGES["discount_takes_all"], code="discount_takes_all")
                 price = l["public_price"] if may_price else None     # #448: no authority, stated price ignored
                 if not may_price and l["public_price"] is not None and item["public_price"] is not None \
                         and l["public_price"] != item["public_price"]:

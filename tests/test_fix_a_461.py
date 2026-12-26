@@ -1,11 +1,13 @@
 """Synthetic regressions for the stock and supplier credit findings in #461."""
 from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from app.core.errors import Conflict, ValidationFailed
 from app.inventory import service as inv
 from app.inventory.counting import Counting
 from app.procurement import returns
+from app.purchasing import validation
 from app.recalls.service import Recalls
 from app.sales.service import Sales, local_today
 from tests.test_api import APICase, H
@@ -222,7 +224,8 @@ class TestSupplierLotReturn(_Base):
         draft = self.p.acknowledge(self.ctx, invoice, "unusual_last_cost",
                                    "Synthetic fully discounted receipt", draft["lines"][0]["id"],
                                    draft["invoice"]["version"])
-        self.p.approve(self.ctx, invoice, draft["invoice"]["version"])
+        with mock.patch.object(validation, "nothing_left", return_value=False):      # approved so by an older version: refused since 26/12
+            self.p.approve(self.ctx, invoice, draft["invoice"]["version"])
         self.assertEqual(returns.suggest_value(self.db, self.ctx, self.product, self.batch, self.vendor), 0)
         # the oldest box goes first and it was paid 20.00: a zero gives that away, so it says why (independent review of 922)
         with self.assertRaises(ValidationFailed) as refused:

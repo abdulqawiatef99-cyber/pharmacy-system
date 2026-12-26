@@ -1361,6 +1361,10 @@ MESSAGES.update({
         "ar": "خصم تحت التكلفة على {name}",
         "en": "Discount below cost on {name}",
     },
+    "money.discount_above_owed": {
+        "ar": "الخصم ({discount} ج) أكبر من المستحق على الحساب ({owed} ج): راجع الرصيد المكتوب وإشارته. وما زاد على المستحق يُسجَّل مع الفاتورة التالية",
+        "en": "The discount ({discount} EGP) is larger than what is owed on the account ({owed} EGP): check the balance typed and its sign. What is above it is recorded with the next invoice",
+    },
     "money.drawer_empty": {
         "ar": "النقدية في الخزينة لا تكفي للصرف: سجّل إيداعًا في الخزينة من «الشيفت» قبل الصرف",
         "en": "The drawer does not hold enough cash for this payout: record a deposit into the drawer from the Shift screen first",
@@ -2643,6 +2647,18 @@ MESSAGES.update({
     "payroll.far_month": {
         "ar": "شهر الراتب بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",
         "en": "The month of the salary is far off: choose one between a year ago and a year from now",
+    },
+    "payroll.net_below_zero": {
+        "ar": "صافي الراتب أقل من صفر بمبلغ {short} ج، فلا يُعتمد ولا يُصرف. راجع أيام الحضور والخصم. وإن كانت السلف أكبر من الراتب: زِد «مكافأة» هذا الشهر بهذا المبلغ ليصبح الصافي صفرًا، وزِد «خصم» الشهر التالي بمثله",
+        "en": "The net salary is {short} EGP below zero, so it is not approved and not paid. Check the days present and the deduction. If the advances are larger than the salary: raise this month's bonus by this amount so that the net becomes zero, and next month's deduction by the same",
+    },
+    "payroll.advance_twice": {
+        "ar": "سُجّلت لهذا الموظف سلفة بالمبلغ نفسه ({amount} ج) قبل ثوانٍ. راجع «سلف الشهر» قبل أن تسجلها مرة أخرى",
+        "en": "An advance of the same amount ({amount} EGP) was recorded for this employee seconds ago. Look at the month's advances before recording it again",
+    },
+    "expenses.day_future": {
+        "ar": "تاريخ المصروف بعد اليوم: راجع التاريخ. وما لم يُدفع بعد يُسجَّل يوم دفعه",
+        "en": "The date of the expense is after today: check the date. What has not been paid yet is recorded on the day it is paid",
     },
     "expenses.schedule_far_start": {
         "ar": "أول شهر بعيد: اختر شهرًا من آخر سنة إلى سنة قادمة",

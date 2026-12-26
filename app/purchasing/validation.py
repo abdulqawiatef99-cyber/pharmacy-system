@@ -7,7 +7,8 @@ Two jobs:
                   integers only, rounded half up; with an inferred net the total
                   is qty x public x (1 - discount) rounded once),
                   tagging them source='inferred'. Never invents a quantity,
-                  batch or expiry.
+                  batch or expiry, and never hides that the paper's own figure
+                  could not be read: the value stays in doubt until confirmed.
   validate()      list issues. level 'error' blocks approval; 'warning' is
                   shown but does not block; some errors can be acknowledged
                   with a written reason by a user allowed to approve.
@@ -23,6 +24,7 @@ from ..core.expiry_rules import TOO_FAR_MESSAGE, UNUSUAL_MESSAGE, expiry_reach
 from ..core.numbers import MAX_SAFE
 
 LOW_CONFIDENCE = 0.8
+NOT_READ = 0.5                    # worked out in place of a figure that stands on the paper and could not be read: a person says it is that one
 VERY_SHORT_EXPIRY_DAYS = 90       # under 3 months: a warning, a written reason, and a notice to the owner and managers
 ACKNOWLEDGEABLE = {"total_mismatch", "line_total_mismatch", "net_price_mismatch",
                   "short_expiry", "very_short_expiry", "slow_before_expiry",
@@ -83,12 +85,15 @@ MESSAGES = {
     "unusual_expiry": UNUSUAL_MESSAGE,
     "unusual_no_expiry": "دواء من غير تاريخ صلاحية. اكتب التاريخ من على العلبة، أو اكتب سبب استلامه من غيره",
     "low_confidence": "قيمة غير مؤكدة من القراءة — راجعها",
+    "discount_not_read": "الخصم المكتوب في الورقة لم يُقرأ، والمعروض محسوب من سعر الجمهور والسعر الصافي",
     "unreadable": "قيمة موجودة في المستند لكن لم تُقرأ — أدخلها يدويًا",
     "duplicate_line": "الصنف مكرر في الفاتورة بنفس التشغيلة والصلاحية",
     "duplicate_line_no_batch": "الصنف مكرر في الفاتورة بنفس الصلاحية (من غير تشغيلة)",
     "same_item_other_expiry": "الصنف موجود في سطر تاني بصلاحية مختلفة (عادي: تشغيلتين)",
     "extra_discount_too_large": "الخصم الإضافي على الفاتورة أكبر من إجمالي الأصناف",
     "negative_total": "إجمالي الفاتورة بالسالب — راجع الخصم الإضافي وإجماليات الأسطر",
+    "discount_takes_all": "الخصم الإضافي أخذ ثمن الأصناف كله، فتدخل العلب المدفوعة المخزون بتكلفة صفر. راجع الخصم."
+                          " والمجاني فعلًا يُكتب في «البونص» بجوار المدفوع من الصنف نفسه، أو يُضاف من «تسوية الرصيد» في بطاقة الصنف",
     "tax_above_total": "الضريبة المشمولة أكبر من إجمالي السطر",
     "negative_amount": "قيمة بالسالب (سعر أو ضريبة أو إجمالي) — صحّحها، ومرتجع المورد يُسجَّل من شاشة المرتجعات",
     "positive_cost": "تكلفة السطر المدفوع لازم تكون أكبر من صفر؛ سجّل الكمية المجانية في البونص",
@@ -157,7 +162,7 @@ def derive_line(line: dict) -> dict:
     def put(k, v):
         line[k] = v
         src[k] = "inferred"
-        conf[k] = 1.0
+        conf[k] = NOT_READ if conf.get(k, 1.0) < LOW_CONFIDENCE else 1.0
 
     if base is not None and base < 0:
         base = None             # a margin above half the public price: refused by validate(), nothing derived
@@ -333,6 +338,13 @@ def allocated_unit_cost(amount: int, gross: int, total: int, units: int, all_uni
     return (share / 100 / units).quantize(Decimal("0.000001"), ROUND_HALF_UP)
 
 
+def nothing_left(paid: int, cost: Decimal | int) -> bool:
+    """Packs that were paid for and would stand at no cost, because the invoice's own discount took all of their price. They pull the
+    average cost of the packs on the shelf down with them, and what is sold after it shows a profit nobody made; a line at no price is
+    refused for the same (`positive_cost`)."""
+    return paid > 0 and cost == 0
+
+
 def qty_ceiling_message(qty: int | None = None) -> str:
     if qty is None:
         return ("إجمالي كمية الصنف في الفاتورة أكبر من 100,000 علبة ومش مقبول."
@@ -432,6 +444,8 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
                 continue
             if c == 0.0:
                 add("error", "unreadable", lid, f)
+            elif c < LOW_CONFIDENCE and f == "discount_bp" and src.get(f) == "inferred":
+                add("warning", "discount_not_read", lid, f)      # no money stands on it: the cost is the paper's net price
             elif c < LOW_CONFIDENCE:
                 add("error", "low_confidence", lid, f, confidence=c)
         if not l.get("item_id"):
@@ -536,6 +550,8 @@ def validate(invoice: dict, lines: list[dict], *, items: dict[str, dict], today:
                 extra_discount=invoice.get("extra_discount"), lines_amount=lines_amount)
         elif comp < 0:
             add("error", "negative_total", None, None, computed=comp)
+        elif draft and nothing_left(lines_amount, comp):
+            add("error", "discount_takes_all", None, "extra_discount", extra_discount=invoice.get("extra_discount"), lines_amount=lines_amount)
     declared = invoice.get("declared_total")
     if declared is None:
         add("warning", "total_missing")

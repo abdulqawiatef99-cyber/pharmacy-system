@@ -13,10 +13,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..core import audit
 from ..core.days import read_day_required
 from ..core.errors import Conflict, NotFound, ValidationFailed, Forbidden
+from ..core.idempotency import AUTO_KEY_SECONDS
 from ..core.messages import month_read, msg
 from ..core.permissions import OWNER_DECISION, Context
 from ..db import Database, new_id
-from ..sales.service import local_today
+from ..sales.service import egp, local_today
 from ..core.clock import months_ahead, pharmacy_tz
 
 
@@ -120,6 +121,13 @@ def compute(base: int, work_days: int, present: int, advances: int, bonus: int =
             "net": base - absence - advances + bonus - deduction, "missing_days": missing}
 
 
+def _payable(net: int) -> None:
+    """No month is paid less than nothing. It was: «صُرف» closed the month, and what he still owed was written nowhere and taken off no
+    other month. The words say the way there is: what is short goes on this month's bonus, and off the next month as a deduction."""
+    if net < 0:
+        raise Conflict(msg("payroll.net_below_zero", short=egp(-net)), code="net_below_zero", details={"net": net})
+
+
 def set_pay(db: Database, ctx: Context, uid: str, monthly_salary: int, work_days: int) -> None:
     ctx.require("payroll.manage")
     _member(db, ctx, uid)
@@ -151,6 +159,10 @@ def add_advance(db: Database, ctx: Context, uid: str, amount: int, month: str, n
         if db.one("SELECT 1 FROM payroll WHERE org_id=? AND user_id=? AND month=? AND status='paid'",
                   (ctx.org_id, uid, month)):
             raise Conflict("راتب هذا الشهر صُرف بالفعل؛ سجّل السلفة على الشهر التالي", code="payroll_paid")
+        # the same press that came twice, whatever key each brought and whichever place he chose: an advance has no way back
+        if db.one("SELECT 1 FROM staff_advances WHERE org_id=? AND user_id=? AND month=? AND amount=?"
+                  " AND created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now',?)", (ctx.org_id, uid, month, amount, f"-{AUTO_KEY_SECONDS} seconds")):
+            raise Conflict(msg("payroll.advance_twice", amount=egp(amount)), code="advance_twice")
         aid = new_id()
         acc = None if src in (money.DRAWER, money.OUTSIDE) else src
         db.execute("INSERT INTO staff_advances (id, org_id, user_id, amount, month, note, created_by, account_id)"
@@ -201,6 +213,7 @@ def approve(db: Database, ctx: Context, uid: str, month: str, bonus: int = 0, de
     if not isinstance(bonus, int) or not isinstance(deduction, int) or bonus < 0 or deduction < 0:
         raise ValidationFailed("المبالغ غير صحيحة")
     c = compute(p["monthly_salary"], p["work_days"], p["days_present"], p["advances"], bonus, deduction)
+    _payable(c["net"])
     with db.transaction():
         # a salary paid meanwhile from another screen keeps the figures it was paid with
         if db.one("SELECT 1 FROM payroll WHERE org_id=? AND user_id=? AND month=? AND status='paid'",
@@ -252,6 +265,7 @@ def pay(db: Database, ctx: Context, uid: str, month: str, paid_from: str, expect
                          (ctx.org_id, uid, month))["d"]
         if cur and (cur["s"], cur["w"], present) != (pr["base"], pr["work_days"], pr["days_present"]):
             raise Conflict("الحضور أو المرتب اتغير بعد الاعتماد؛ اعتمد الراتب مرة أخرى قبل الصرف", code="payroll_changed")
+        _payable(pr["net"])                 # approved so before this was refused
         # the salary expense must be approved now: never pay out cash for an expense left pending (M2-13)
         for amount in (pr["net"], pr["advances"]):
             if amount > 0 and not fin._can_approve(db, ctx, amount):
