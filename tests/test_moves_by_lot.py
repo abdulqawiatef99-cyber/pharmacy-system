@@ -44,6 +44,15 @@ class TestALotByItsOwnIndex(Base):
             self.assertEqual(hs.lot_cost(self.db, self.ctx.org_id, lot), "12.000000")
         self.assertEqual([s for steps in self.plans(rec) for s in steps], ["SEARCH stock_movements USING INDEX ix_moves_lot (org_id=? AND batch_id=?)"])
 
+    def test_a_question_about_the_whole_ledger_keeps_its_plan(self):
+        """Walked lot by lot the ledger is read out of its order, and the check of the balances after each backup took a third longer."""
+        with QueryRecorder(self.db) as rec:
+            self.assertEqual(inv.verify_balances(self.db, self.ctx.org_id), [])
+        asked = [s for s in dict.fromkeys(rec.selects()) if "FROM stock_movements" in s]
+        self.assertTrue(asked)
+        for s in asked:
+            self.assertNotIn("ix_moves_lot", " ".join(r[3] for r in self.db.conn.execute("EXPLAIN QUERY PLAN " + s)), s)
+
     def test_the_answer_is_the_newest_receipt_of_that_lot(self):
         lot = self.db.one("SELECT batch_id FROM stock_movements WHERE ref_id='first-load'")["batch_id"]
         with self.db.transaction():
