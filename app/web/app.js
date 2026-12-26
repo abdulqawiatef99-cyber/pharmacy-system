@@ -29,6 +29,8 @@ const fmtStock = (q, it) => {
 };
 // the same reading for a signed quantity: «−77 علبة + 4 شريط» for a shortage, «3 شريط» for a surplus
 const fmtStockSigned = (q, it) => `${q < 0 ? "−" : ""}${fmtStock(Math.abs(q), it) || "0"}`;
+// in a box that is read from the right, a figure and its word: the sign stays at the left of the digits, as it does on a figure alone
+const signLeft = (t) => t.replace(/^[-−+] ?[\d.,]+/, '<bdi dir="ltr">$&</bdi>');
 // Arabic-Indic (٠-٩) and Persian (۰-۹) digits as ASCII, and the one place a number box is allowed to see them:
 // a type=number input drops a «١» keystroke and stays EMPTY, so a cashier typing ١٠٠٠٠ opened the shift on 0.
 const AR_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/;
@@ -309,6 +311,7 @@ const I18N_FULL_TEXT = [
   [/بعد زر المؤكد: (\d+) \(([\d.]+%?)\)\./g, "After the button for what is sure: $1 ($2)."],
   [/رسائلك إلى (.+) لم تُرسل \((\d+)\): افتح المحادثة لإعادة الإرسال/g, "Your messages to $1 were not sent ($2): open the conversation to send them again"],
   [/لا توجد علبة كاملة على الرف \(الباقي (\d+) وحدة\): علبة لمن يطلب علبة/g, "No whole box on the shelf ($1 units left): one box for whoever asks for a box"],
+  [/هذا باقي اسم «(.+?)»، وقد اخترته قبل أن تكمله\. لإضافة «(.+?)» اضغط Enter مرة أخرى/g, "This is the rest of the name of «$1», which you chose before you had finished it. To add «$2» press Enter again"],
   [/أتضع الباقي \((.+)\) في سطر ثانٍ من أقرب صلاحية؟/g, "Put the rest ($1) on a second line from the nearest expiry?"],
   [/لم يتم البيع — لم يُضف إلى الفاتورة: (.+)\. راجع الفاتورة واضغط تاني/g, "The sale was not completed — not added to the invoice: $1. Check the invoice and press again"],
   [/سعر الـ(\S+) \(ج\)/g, "Price of the $1 (EGP)"],
@@ -1661,7 +1664,7 @@ const routes = [
   [/^#\/items\/([\w-]+)$/, async (id) => { await viewItem(id); estockPanel("item", id); }],
   [/^#\/categories$/, viewCategories],
   [/^#\/groups$/, viewGroups],
-  [/^#\/shift$/, viewShift],
+  [/^#\/shift(?:\/([\w-]+))?$/, viewShiftAt],
   [/^#\/change-count$/, viewChangeCount],
   [/^#\/money$/, viewMoney],
   [/^#\/money\/([\w-]+)$/, viewMoneyAccount],
@@ -5618,7 +5621,7 @@ async function viewItem(id) {
     const expTxt = (r) => dmy(expRaw(r));
     const drawMoves = () => {
       $("#mvBox").innerHTML = `<div class="totals"><div>الرصيد أول المدة<b>${esc(q(mv.opening))}</b></div>
-        ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${x.qty < 0 ? "" : "+ "}${esc(q(x.qty))}</b></div>`).join("")}
+        ${mv.totals.map((x) => `<div>${esc(x.label)}<b>${signLeft((x.qty < 0 ? "" : "+ ") + esc(q(x.qty)))}</b></div>`).join("")}
         <div>الرصيد آخر المدة<b>${esc(q(mv.closing))}</b></div></div>
         <div class="tablewrap mt"><table><thead><tr><th>اليوم والوقت</th><th>الحركة</th><th>رقم الفاتورة</th><th>البيان</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>الرصيد قبل</th><th>الرصيد بعد</th><th>بواسطة</th></tr></thead><tbody>
         ${mv.rows.map((r) => `<tr><td>${esc(dayDmy(r.created_at))} ${hhmm(r.created_at)}</td><td>${esc(r.label)}${r.store === "hospital" ? ` <span class="badge b-info">مخزن المستشفى</span>` : ""}</td>
@@ -10381,7 +10384,7 @@ async function viewDayReview(day) {
     if (!v) setDmy($("#drDay"), r.day);
     const row = (t, m) => `<tr><td>${t}</td><td class="num">${m == null ? "—" : money(m)}</td></tr>`, s = r.sales, mth = r.by_method;
     $("#drOut").className = "";
-    $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.n}</b></div>
+    $("#drOut").innerHTML = `<div class="totals"><div>صافي المبيعات<b>${money(r.net_sales)}</b></div><div>عدد الفواتير<b>${s.standing}</b>${s.voided_count ? `<span>وملغاة <bdi>${s.voided_count}</bdi></span>` : ""}</div>
         <div>الشراء<b>${r.purchases.total == null ? "—" : money(r.purchases.total)}</b></div><div class="${!r.drawer.difference || r.drawer.shifts.every((x) => drawerFits(x.difference)) ? "t-ok" : r.drawer.difference < 0 ? "t-err" : "t-warn"}">فرق الخزينة<b>${money(r.drawer.difference)}</b></div></div>
       <div class="grid2"><table><tbody>
         ${row("المبيعات", s.total)}${row("الخصومات", s.discount)}${s.rounding ? row("تقريب النقدي (مش مبيعات ولا خصم)", s.rounding) : ""}${row("المرتجعات", r.returns.total)}
@@ -11807,8 +11810,9 @@ function drawPos(tabs) {
     : ME.permissions.includes("items.write") ? `<button type="button" class="btn small secondary" data-short="${i}">سجّله ناقصًا</button>` : "");
   // live = while typing: only lists results, never adds; a live answer that arrives after newer typing or an Enter
   // is dropped. A search submitted with Enter (a scan) always completes: rapid scans must all reach the sale.
-  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id) => {
-    const v = given ?? q.value.trim(); if (!v || !saleId) return;
+  const search = async (unit, live = false, given = null, saleId = SALE?.id, who = ME?.user?.id, press = null) => {
+    const v = given ?? q.value.trim(), was = q.value; if (!v || !saleId) return;
+    if (given != null) q.begun = null;
     const mine = live ? ++liveSeq : null;
     const isScan = /^\d{3,}$/.test(v) || /^01\d{14}/.test(v);
     const short = /^\d{3,5}$/.test(v), current = onThisScreen();
@@ -11843,7 +11847,12 @@ function drawPos(tabs) {
     if (!live && res.length === 1 && refuseSuspended(res[0])) { if (given != null) scanMissed(v, res, "الصنف موقوف", saleId); return false; }
     if (!live && res.length === 1 && sellable(res[0]) && !res[0].guess && exactShort && (scanned || !found.hint)) {
       const [packs, units, partial] = scanAddQty(res[0], unit);
-      const work = addItem({ ...res[0], scan: v }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
+      asked.delete(press);                                   // its words are used up now: the same name written again is another box
+      if (press) {
+        if (restOfName(res[0], press.words)) return;
+        q.begun = press.over ? null : { item: res[0], words: press.words };
+      }
+      const work = addItem({ ...res[0], scan: v, was, press }, packs, units, given != null, partial ? `مفيش علبة كاملة، اتنزل ${unitName(res[0])}` : "",
         found.hint?.kind === "gs1" ? found.hint : null, saleId);
       return given == null ? work : work.then((r) => { if (r === false) scanMissed(v, res, POS.addWhy, saleId); return r; });
     }
@@ -11897,6 +11906,7 @@ function drawPos(tabs) {
   };
   q.addEventListener("input", () => {
     if (!q.isConnected) return;                                         // he left in the middle of a code: its first keys are taken out of a box that has gone (scan.js)
+    typedOver(false);
     clearTimeout(liveT); walked = false;                                // the marked answer was an answer to other text
     liveSeq++; few = FEW;                                               // any suggestion still on its way is for other text
     const v = q.value.trim();
@@ -11905,10 +11915,23 @@ function drawPos(tabs) {
     }
     liveT = setTimeout(() => search(false, true).catch(() => {}), 250);
   });
-  // doing: the words whose search, or whose box, is on its way. Enter again on them is the same press: each one used to add a box of its
-  // own, two for a double press and twelve for a held key when the answer came late (24/12/2026)
-  let lastEnter = -Infinity, doing = null;
-  const once = (words, work) => { doing = words; Promise.resolve(work).finally(() => { if (doing === words) doing = null; }); };
+  // asked: the Enters whose search is on its way, each with its words. Enter again on them is the same press, and so is Enter on the box that they have left (wordsUsed):
+  // each one used to add a box of its own, two for a double press and twelve for a held key when the answer came late (24/12/2026). over: he has written over them since
+  let lastEnter = -Infinity;
+  const asked = new Set();
+  // q.begun: the box that an Enter put on the invoice by itself before the list had come, and its words. They may be the middle of a name («Kol», which one item alone is named by): he
+  // goes on to its end, the rest («zeta») is another medicine's own name, and its Enter put that one on the bill too, with no word (26/12/2026). It may be the next name as well, so it
+  // is said, and taken by an Enter once more, when he has had the time to read it. The next name is written over it
+  const restOfName = (item, text) => {
+    const b = q.begun;
+    if (!b || b.item.id === item.id || !isNamed(b.item, b.words + text) || Date.now() - (b.said || Infinity) > 900) { q.begun = null; return false; }
+    b.said ||= Date.now();
+    toast(`هذا باقي اسم «${itemText(b.item)}»، وقد اخترته قبل أن تكمله. لإضافة «${itemText(item)}» اضغط Enter مرة أخرى`, "warn");
+    if (q.value === text) q.setSelectionRange(0, text.length);
+    return true;
+  };
+  const typedOver = (all) => asked.forEach((p) => { if (all || !q.value.startsWith(p.words)) p.over = true; });
+  q.addEventListener("beforeinput", () => typedOver(q.selectionEnd - q.selectionStart === q.value.length));
   q.addEventListener("keydown", (e) => {
     if (e.key.length === 1) { burst = e.timeStamp - burstAt <= pace ? burst + e.key : e.key; burstAt = e.timeStamp; POS.keys = { burst, burstAt }; }
     if (e.key === "Escape" && (q.value || $("#posRes").children.length)) {       // the first Esc empties the box and closes the answers
@@ -11921,21 +11944,21 @@ function drawPos(tabs) {
     const all = q.value.trim(), code = e.timeStamp - burstAt <= pace ? scanOf(all, burst) : all;
     if (code !== all) q.value = code;
     const prevEnter = lastEnter; lastEnter = e.timeStamp;
-    if (q.value && (e.repeat || q.value.trim() === doing)) return;
+    if (q.value && (e.repeat || [...asked].some((p) => p.words.trim() === q.value.trim()))) return;
     clearTimeout(liveT); liveSeq++;
     const first = $(`#posRes [data-add="${pick}"]`);
     // second Enter on the same text: add the answer that is marked (the first, or the one he walked to)
     if (first && q.value.trim() === shownFor && (walked || (!/^\d{3,5}$/.test(shownFor) && shownFor === q.dataset.searched))) {
       const r = shown[+first.dataset.add];
       if (r && e.altKey && r.pack_size > 1 && !r.is_service) { addMixed(r); return; }       // UX-27: boxes + strips
-      if (r) once(shownFor, addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0)); return;
+      if (r && !restOfName(r, q.value)) addItem(r, e.shiftKey ? 0 : 1, e.shiftKey ? 1 : 0); return;
     }
     const v = q.value.trim();
     // U4-17: Enter on the empty search line goes to the payment («العميل دفع», or the done button);
     // Enter there finishes the sale. Scan, Enter, Enter = sold at the exact amount.
     // Not on a held key, nor on the second Enter of a scanner that sends two (CR+LF) right after the code.
     if (!v) {
-      if (e.repeat || e.timeStamp - prevEnter < 150 || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
+      if (e.repeat || q.sent || e.timeStamp - prevEnter < 150 || e.timeStamp - (POS.scanAt || -Infinity) < 150) return;
       if (SALE?.lines.length || pendingPosAdds(SALE?.id).length) ($("#payGiven:not([disabled])") || $("#posDone:not([disabled])"))?.focus();
       return;
     }
@@ -11946,7 +11969,9 @@ function drawPos(tabs) {
     }
     if (movingOn() || !SALE) return;                                    // the name waits in the box, and is asked for on the invoice that opens
     q.dataset.searched = v;
-    once(v, trackPosAdd(search(e.shiftKey)));
+    const press = { q, words: q.value, over: false };
+    asked.add(press);
+    trackPosAdd(search(e.shiftKey, false, null, SALE.id, ME?.user?.id, press)).finally(() => asked.delete(press));
   });
   POS.scan = (code, unit = false) => {
     if (movingOn()) return nextInvoice().then((id) => id && POS.scan(code, unit));
@@ -12270,7 +12295,7 @@ document.addEventListener("keydown", async (e) => {
   if (act === "cancel_sale") return go(() => document.querySelector(`[data-close="${SALE?.id}"]`)?.click());
   if (typing) return;
   if ((k === "ArrowUp" || k === "ArrowDown") && POS.walkAnswers?.(k === "ArrowDown" ? 1 : -1)) { e.preventDefault(); return; }      // the answers first
-  const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !q.value;
+  const q = $("#posQ"), onEmptySearch = !q || document.activeElement !== q || !(q.value || q.sent);
   if ((k === "ArrowUp" || k === "ArrowDown") && onEmptySearch && SALE?.lines.length) {
     return go(() => {
       const n = SALE.lines.length;
@@ -12387,7 +12412,7 @@ function scanAddQty(r, unit) {
   return [0, 1, true];
 }
 
-// scanned = the field was already freed for the next scan: clearing it now would cut a barcode being typed
+// scanned = off a barcode: the search was freed at the scan, and what stands in it (item.was) is no word of this box
 // note = a line for the cashier once the add succeeded (UX-26: a unit instead of a box), shown with any warning
 // UX-27: boxes and strips of one item in one add (one line, one request)
 async function addMixed(item) {
@@ -12412,9 +12437,37 @@ function refuseSuspended(item) {
 // sid = the invoice a scan was made on; a press of a button in the moment another invoice is opening is for that one (openTab)
 function addItem(item, packs, units, scanned = false, note = "", box = null, sid = null) {
   if (refuseSuspended(item)) return;
-  if (!sid && movingOn()) return nextInvoice().then((id) => id && addItem(item, packs, units, scanned, note, box, id));
-  const on = sid || SALE.id;
-  return trackPosAdd(Object.assign(addPosLine({ ...item, box, sid: on }, packs, units, scanned, note), { sid: on }));
+  const next = !sid && movingOn(), on = sid || (next ? null : SALE.id), words = scanned || (sid && !item.press) ? null : wordsUsed(item.press);
+  if (next) return nextInvoice().then((id) => { if (id) return addItem(item, packs, units, scanned, note, box, id); words?.back(); });
+  let work = addPosLine({ ...item, box, sid: on }, packs, units, scanned, note);
+  if (words) work = work.then(words.gone, (er) => { if (!words.back()) er.message = `«${itemText(item)}»: ${er.message}`; throw er; });
+  return trackPosAdd(Object.assign(work, { sid: on }));
+}
+
+// what is written names this item, or is on its way to it: each word of it begins a word of the item's name
+const wordsOf = (t) => gsNorm(t).split(/[^\p{L}\p{N}.]+/u).filter(Boolean);
+const isNamed = (item, text) => [item.name_en, item.name_ar].some((n) => { const has = wordsOf(n); return wordsOf(text).every((w) => has.some((h) => h.startsWith(w))); });
+
+// The words he found a box by are used up at its press, as the digits of a scan are, and the search is free for the next name. The answer used to empty it: one
+// that came in the middle of the next name took its first letters, what was left («zeta» of «Kolzeta») found another medicine, and Enter sold it (25/12/2026).
+// press: an Enter whose search was on its way until now. Its words stand in the box still, and what he has typed behind them, or over them, is the next name.
+// q.sent: until the answer, or his next letter, the box is no empty one: Enter there is the same press again, and Delete takes no other line out.
+// back: the box was refused. Its words return, or it says false when he has typed since, and then the refusal has to say which box it speaks of
+function wordsUsed(press) {
+  const q = press ? press.q : $("#posQ"), all = q?.value || "", words = !press ? all : press.over || !all.startsWith(press.words) ? "" : press.words;
+  if (!press && q) q.begun = null;
+  if (!words) return { gone: (r) => r, back: () => !press };      // none were there, or he has written over them
+  const searched = q.dataset.searched, mine = q.sent = {}, end = () => { if (q.sent === mine) q.sent = null; };
+  let since = false;
+  q.addEventListener("input", () => { since = true; end(); }, { once: true });
+  q.value = all.slice(words.length); delete q.dataset.searched;
+  if (q.value) q.dispatchEvent(new Event("input", { bubbles: true }));      // the next name, looked up by itself
+  return { gone: (r) => { end(); return r; }, back: () => {
+    end();
+    if (since || q.value) return false;
+    q.value = words; if (searched) q.dataset.searched = searched;
+    return true;
+  } };
 }
 
 async function addPosLine(item, packs, units, scanned, note = "") {
@@ -12450,9 +12503,9 @@ async function addPosLine(item, packs, units, scanned, note = "") {
   saleDoneClose();                        // the previous sale's panel goes; this invoice is a new one
   const mine = SALE.lines.filter((l) => l.item_id === item.id), added = mine.find((l) => had.get(l.id) !== l.qty_base) || mine[0];
   say();
-  $("#posRes").innerHTML = "";
-  if (!scanned) { $("#posQ").value = ""; delete $("#posQ").dataset.searched; }
-  $("#posQ").focus();
+  const q = $("#posQ");
+  if (q.value === (scanned ? item.was : "")) $("#posRes").innerHTML = "";      // the answers go with their words; those of the next name stay
+  q.focus();
   renderSale();
   if (added) posChoose(added.id);
   return added;
@@ -13982,6 +14035,14 @@ function walkCount(form, count) {
     next?.focus(); next?.select?.();
   });
 }
+// the door of a shortage: the shift's page at that closing, not at the shift that is open now
+async function viewShiftAt(id) {
+  await viewShift({ closing: id });
+  const row = id && $(`#shHist tr[data-closing="${id}"]`);
+  if (!row) return;
+  row.classList.add("sel");
+  keepInSight(row, "center");
+}
 async function viewShift(opts = {}) {
   if (!routeHash().startsWith("#/shift")) return;
   let sh = null, unbound = "";
@@ -13992,16 +14053,16 @@ async function viewShift(opts = {}) {
   }
   const seeAll = ME.permissions.includes("cash.see_expected"), keeps = ME.permissions.includes("cash.manage");
   const management = ["owner", "manager"].includes(ME.role);
-  const shiftList = seeAll && (!unbound || management) ? await api("/api/cash/shifts") : { shifts: [] };
+  const shiftList = seeAll && (!unbound || management) ? await api(`/api/cash/shifts${opts.closing ? `?closing=${encodeURIComponent(opts.closing)}` : ""}`) : { shifts: [] };
   const recent = shiftList.shifts;
   const accs = await moneyAccounts(true), drawer = accs.find((a) => a.id === "drawer");
   const lastFloat = opts.float ?? drawer?.balance;
   const deviceLink = `<a href="#/registers">هذا الجهاز</a>`;
   const totals = shiftList.drawer_totals?.registers?.length > 1
-    ? `<div class="totals"><div>إجمالي الأدراج<b>${money(shiftList.drawer_totals.balance)} ج</b></div>
-      ${shiftList.drawer_totals.registers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : "";
+    ? `<div class="totals"><div>إجمالي الأدراج<b>${signLeft(money(shiftList.drawer_totals.balance))} ج</b></div>
+      ${shiftList.drawer_totals.registers.map((r) => `<div>${esc(r.register_name)}<b>${signLeft(money(r.balance))} ج</b></div>`).join("")}</div>` : "";
   const hist = recent.length ? `<section class="panel" id="shHist"><div class="row between"><h2>آخر الشيفتات</h2>${reportTools("shifts")}</div>${totals}<table><thead><tr><th>الخزينة</th><th>من</th><th>إلى</th><th>أغلقها</th><th>المتوقع</th><th>المعدود</th><th>النتيجة</th><th></th></tr></thead><tbody>
-    ${recent.map((r) => `<tr><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
+    ${recent.map((r) => `<tr data-closing="${esc(r.id)}"><td>${esc(r.register_name)}</td><td>${esc(stamp(r.opened_at))}</td><td>${r.closed_at ? esc(stamp(r.closed_at)) : `<span class="badge b-info">مفتوح</span>`}</td>
       <td>${esc(r.closed_by_name || "")}</td><td class="num">${r.status === "closed" ? money(r.expected_cash) : ""}</td><td class="num">${r.status === "closed" ? money(r.counted_cash) : ""}</td>
       <td>${r.status !== "closed" ? "" : drawerFits(r.difference) ? `<span class="badge b-ok">✓ مطابق</span>${drawerOdd(r.difference)}` : r.difference < 0 ? `<span class="badge b-err">✕ عجز ${money(-r.difference)}</span>` : `<span class="badge b-warn">⚠ زيادة ${money(r.difference)}</span>`}</td>
       <td>${r.status === "closed" ? `<button type="button" class="btn small secondary" data-print="shift" data-id="${esc(r.id)}">التقرير</button>${!drawerFits(r.difference) ? ` <button type="button" class="btn small secondary shHunt" data-id="${esc(r.id)}">دوّر على الفرق</button>` : ""} <button type="button" class="btn small secondary" data-slip="${esc(r.id)}">إيصال التسليم</button> <button type="button" class="btn small secondary shSum" data-id="${esc(r.id)}">ملخص للمالك</button>` : management && !unbound && r.id !== sh?.id ? `<button type="button" class="btn small secondary" data-count-shift="${esc(r.id)}">عدّ الخزينة</button>` : ""}</td></tr>`).join("")}</tbody></table><div id="shHuntOut"></div></section>` : "";
@@ -14539,15 +14600,15 @@ async function viewMoney() {
   const drawers = MONEY.drawer_totals?.registers;
   const total = accs.reduce((x, a) => x + (a.id === "drawer" && drawers ? MONEY.drawer_totals.balance : a.balance || 0), 0);
   app.innerHTML = `<section class="panel"><div class="row between"><h1>الخزينة الرئيسية والحسابات</h1><a href="#/reconcile">مطابقة أرصدة الموردين والعملاء</a>${ME.permissions.includes("balances.correct") ? ` · <a href="#/opening-fix">تصحيح الأرصدة بعد النقل</a>` : ""}</div>
-    <div class="totals"><div>كل الفلوس في البرنامج<b>${money(total)} ج</b><span>عدد الأماكن: ${accs.length}</span></div></div>
+    <div class="totals"><div>كل الفلوس في البرنامج<b>${signLeft(money(total))} ج</b><span>عدد الأماكن: ${accs.length}</span></div></div>
     <table><thead><tr><th>المكان</th><th>النوع</th><th>الرصيد</th><th></th></tr></thead><tbody>
     ${accs.map((a) => `<tr><td><b>${esc(drawers?.length > 1 ? a.register_name || a.name : a.name)}</b>${a.is_active ? "" : ` <span class="badge b-plain">موقوف</span>`}${a.allow_negative ? ` <span class="chip">مسموح بالسالب</span>` : ""}</td>
       <td>${a.id === "drawer" ? (a.shift_open ? "الشيفت مفتوح" : "الفكة من آخر شيفت") : esc(a.kind_label || "")}</td>
       <td class="num"><b>${money(a.balance)}</b></td>
       <td class="row">${a.id === "drawer" ? `<a href="#/shift">الشيفت</a>` : `<a class="btn small secondary" href="#/money/${esc(a.id)}">كشف الحساب</a>
         ${canM && a.is_active ? `<button class="btn small secondary" data-count="${esc(a.id)}" data-name="${esc(a.name)}" data-bal="${a.balance}">جرد الحساب</button>` : ""}`}</td></tr>`).join("")}</tbody></table>
-    ${drawers?.length > 1 ? `<div class="totals"><div>إجمالي الأدراج<b>${money(MONEY.drawer_totals.balance)} ج</b></div>
-      ${drawers.map((r) => `<div>${esc(r.register_name)}<b>${money(r.balance)} ج</b></div>`).join("")}</div>` : ""}
+    ${drawers?.length > 1 ? `<div class="totals"><div>إجمالي الأدراج<b>${signLeft(money(MONEY.drawer_totals.balance))} ج</b></div>
+      ${drawers.map((r) => `<div>${esc(r.register_name)}<b>${signLeft(money(r.balance))} ج</b></div>`).join("")}</div>` : ""}
     <div id="mCount"></div></section>
   ${canM ? `<div class="grid2"><form class="panel" id="mTr"><h2>تحويل بين الحسابات</h2>
       <label class="f">من <select name="from">${srcOptions(accs, "drawer", { outside: false })}</select></label>
@@ -16941,7 +17002,10 @@ function firstCards(h, diff) {
     ${backupCard(h.backup)}</section>`;
 }
 const noticePlace = (n) => ({ sale: `#/sales/${n.entity_id}`, purchase_invoice: `#/purchases/${n.entity_id}`, item: `#/items/${n.entity_id}`,
-  supplier: `#/suppliers/${n.entity_id}`, cash_shift: "#/shift" })[n.entity_id && n.entity_type] || "#/notifications";
+  supplier: `#/suppliers/${n.entity_id}`, cash_shift: `#/shift/${n.entity_id}`, money_account: `#/money/${n.entity_id}`, expense: "#/expenses" })[n.entity_id && n.entity_type] || "#/notifications";
+// what he opened is read: its line leaves the first screen by itself, and he has no need to mark all the rest with it
+const readNotice = (id) => api("/api/notifications/read", { method: "POST", body: { ids: [id] } }).then((x) => setBell(x.unread)).catch(() => { /* it stays, and is opened again */ });
+document.addEventListener("click", (e) => { const told = e.target?.closest?.("a[href]")?.closest("[data-told]"); if (told) readNotice(told.dataset.told); });
 async function viewHome() {
   if (!isAt("#/home")) return;
   const [h, att] = await Promise.all([api("/api/home"), api("/api/attendance")]);
@@ -16969,7 +17033,7 @@ async function viewHome() {
   const line = (level, html) => `<li><span class="badge ${lvl[level][0]}">${lvl[level][1]}</span><div>${html}</div></li>`;
   const open = (a) => (a.link ? `<a href="${a.link}" ${a.at === "expiry" ? "data-to-expiry" : ""}>افتح</a>` : "");
   const attention = `<section class="panel mt"><h2>يحتاج إلى انتباهك${waits.length + told.length && h.first ? ` (${waits.length + told.length})` : ""}</h2>
-    <ul class="notes">${told.map((n) => line(n.level, `${esc(n.text)} <span class="muted">· ${n.who ? `<bdi>${esc(n.who)}</bdi> · ` : ""}<bdi>${esc(stamp(n.at))}</bdi>${n.more ? ` · <a href="#/notifications">${n.more} من النوع نفسه</a>` : ""}</span> <a href="${noticePlace(n)}">افتح</a>`)).join("")}
+    <ul class="notes">${told.map((n) => line(n.level, `${esc(n.text)} <span class="muted">· ${n.who ? `<bdi>${esc(n.who)}</bdi> · ` : ""}<bdi>${esc(stamp(n.at))}</bdi>${n.more ? ` · <a href="#/notifications">${n.more} من النوع نفسه</a>` : ""}</span> <a href="${noticePlace(n)}" data-told="${esc(n.id)}">افتح</a>`)).join("")}
       ${waits.map((a) => line(a.level, `${esc(a.text)}${a.amount ? `<span>: <bdi>${money(a.amount)}</bdi> ج · أقدمها <bdi>${esc(dmy(a.oldest))}</bdi></span>` : ""} ${open(a)}`)).join("")}
       ${waits.length + told.length ? "" : `<li><span class="badge b-ok">✓</span><div>كل شيء سليم</div></li>`}</ul>
     ${know.length || h.first?.prices ? `<p class="mt know"><b>للعلم:</b> ${[h.first.prices ? `<a href="#/owner-reports/prices">${h.first.prices} صنف تغيّر سعره اليوم</a>` : "",
@@ -17651,9 +17715,9 @@ async function viewExpiredReturns() {
 
 // a place in a page whose other parts are still on their way: the reports above it, filled after it, pushed it down out of sight. It is brought back
 // until he moves the page himself, or ten seconds
-function keepInSight(el) {
+function keepInSight(el, block = "start") {
   if (!el) return;
-  const go = () => el.scrollIntoView({ block: "start" }), ro = new ResizeObserver(go), off = new AbortController(), stop = () => { ro.disconnect(); off.abort(); };
+  const go = () => el.scrollIntoView({ block }), ro = new ResizeObserver(go), off = new AbortController(), stop = () => { ro.disconnect(); off.abort(); };
   for (const ev of ["wheel", "touchstart", "pointerdown", "keydown", "hashchange"]) window.addEventListener(ev, stop, { passive: true, signal: off.signal });
   setTimeout(stop, 10000);
   ro.observe(app); go();
@@ -17878,17 +17942,22 @@ async function viewNotifications() {
     ${t ? `<p id="nToday" class="${t.voids || t.cash_refunds ? "" : "muted"}"><b>النهاردة:</b> إلغاء ${t.voids} فاتورة بـ ${money(t.voids_total)} ج · مرتجع نقدي ${t.cash_refunds} بـ ${money(t.cash_refunds_total)} ج</p>` : ""}
     <ul class="notes">${r.items.map((n) => {
       const [cls, ic] = NSEV[n.severity] || NSEV.info;
-      return `<li class="${n.seen ? "" : "new"}"><span class="badge ${cls}">${ic}</span>
+      return `<li ${n.seen ? "" : `class="new" data-told="${esc(n.id)}"`}><span class="badge ${cls}">${ic}</span>
         <div><b>${esc(n.title)}</b>${n.body ? `<div>${esc(n.body)}</div>` : ""}
         <div class="muted">${esc(n.actor || "")}${n.approver ? ` · بموافقة ${esc(n.approver)}` : ""} · ${esc(stamp(n.created_at))}
         ${n.entity_type === "sale" ? ` · <a href="#/sales/${esc(n.entity_id)}">الفاتورة</a>` : ""}
         ${n.entity_type === "purchase_invoice" ? ` · <a href="#/purchases/${esc(n.entity_id)}">الفاتورة</a>` : ""}
         ${n.entity_type === "item" ? ` · <a href="#/items/${esc(n.entity_id)}">بطاقة الصنف</a>` : ""}
+        ${n.entity_type === "cash_shift" ? ` · <a href="#/shift/${esc(n.entity_id)}">الشيفت</a>` : ""}
+        ${n.entity_type === "money_account" && canScreen("money") ? ` · <a href="#/money/${esc(n.entity_id)}">كشف الحساب</a>` : ""}
+        ${n.entity_type === "supplier" && canScreen("suppliers") ? ` · <a href="#/suppliers/${esc(n.entity_id)}">المورد</a>` : ""}
         ${n.entity_type === "report" ? ` · <a href="#/reports" ${n.entity_id === "expiry" ? "data-to-expiry" : ""}>التقارير</a>` : ""}
         ${n.entity_type === "screen" && canScreen(n.entity_id) ? ` · <a href="#/${esc(n.entity_id)}">${esc(SCREENS[n.entity_id][0])}</a>` : ""}
         ${n.entity_type === "expense_schedule" || n.entity_type === "expense" ? ` · <a href="#/expenses">المصروفات</a>` : ""}</div></div></li>`;
     }).join("") || `<li class="muted">لا توجد إشعارات</li>`}</ul></section>`;
-  $("#nRead").addEventListener("click", async () => {
+  $("#nRead").addEventListener("click", async (e) => {
+    const red = r.money_red || [];              // they would leave his first screen unopened: he is told which, and presses again
+    if (red.length && !confirmInline(e.currentTarget)) { toast(`إشعارات عن الفلوس لم تُفتح بعد (${red.length}): ${red.slice(0, 3).join("، ")}`, "warn", 8000); return; }
     const x = await api("/api/notifications/read", { method: "POST", body: {} });
     setBell(x.unread); viewNotifications();
   });

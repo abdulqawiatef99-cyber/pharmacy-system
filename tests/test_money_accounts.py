@@ -3,6 +3,7 @@ card/transfer routing, owner withdrawals, counts, opening balances, reports. Syn
 import shutil
 import sqlite3
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from app.core import people
@@ -159,6 +160,15 @@ class TestOpening(MoneyCase):
         self.assertEqual([(m["amount"], m["note"]) for m in mv], [(-1000000, "رقم إي ستوك كان غلط")])
         p = money.summary(self.db, self.m, today(), today())["periods"][0]
         self.assertEqual((p["in"], p["out"]), (0, 0))
+
+    def test_an_opening_is_not_corrected_for_whoever_may_not_read_the_answer(self):
+        """The balance was corrected and the answer, which shows it, was then refused: it read as if nothing had been done."""
+        money.post_opening(self.db, self.ctx, "treasury", 70000000, source_ref="run-1")
+        rows = lambda: [self.db.one(f"SELECT count(*) n FROM {t}")["n"] for t in ("money_movements", "audit_log")]      # noqa: E731
+        before = rows()
+        with self.assertRaises(Forbidden) as e:
+            money.adjust_opening(self.db, replace(self.ctx, permissions=self.ctx.permissions - {"cash.see_expected"}), "treasury", 69000000, "رقم إي ستوك كان غلط")
+        self.assertEqual((e.exception.details["permission"], self.bal(self.t), rows()), ("cash.see_expected", 70000000, before))
 
 
 class TestImportAccounts(MoneyCase):
