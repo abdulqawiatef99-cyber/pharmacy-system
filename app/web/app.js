@@ -9288,7 +9288,10 @@ async function viewExchange() {
       rows.forEach((r) => r.classList.toggle("on", r === on));
       on?.scrollIntoView({ block: "nearest" });
     };
-    const put = async (it, strip, n, text) => {                // true: it is on the exchange
+    // typed: how often he has written in the search. What he has typed since a press is the next name: the answer that came as he had written its first letters again, over the old
+    // words («Kol», and then «Kolzeta»), emptied the box, and what was left («zeta») was another medicine's name (26/12/2026)
+    let typed = 0;
+    const put = async (it, strip, n, text, at) => {            // true: it is on the exchange. at: `typed` at the press of a name; none for a scan, whose box was free at once
       if (refuseSuspended(it)) return;
       let [packs, units, partial] = scanAddQty({ ...it, available_qty: it.available_qty ?? it.stock_qty }, strip);
       if (partial && n > 1) [packs, units, partial] = [1, 0, false];               // two boxes asked for are never two strips
@@ -9299,7 +9302,7 @@ async function viewExchange() {
       }
       if (!await change(`/api/sales/${draft.id}/lines`, { method: "POST", body: { item_id: it.id, packs: packs * n, units: units * n, client_ref: newKey() } })) { toast(EX_LEFT, "warn"); return; }
       if (partial) toast(`مفيش علبة كاملة، اتنزل ${unitName(it)}`, "warn");
-      if (add.q.value.trim() === text) add.q.value = "";       // never what he has typed or scanned since
+      if (typed === at) add.q.value = "";                      // never what he has typed or scanned since
       if (asked === text) { res.innerHTML = ""; found = []; }    // the names he chose it from, and not those that another box waits with
       drawDraft(); if (!counting || document.activeElement !== add.n) add.q.focus();
       await totals();                                            // «سجّل» waits for the figures too: two questions for them at once, and one is refused
@@ -9307,10 +9310,10 @@ async function viewExchange() {
     };
     const putSafe = async (it, strip) => {
       if (doing != null) return;
-      const text = doing = asked;
-      try { await inTurn((n) => put(it, strip, n, text)); } finally { doing = null; }
+      const text = doing = asked, at = typed;
+      try { await inTurn((n) => put(it, strip, n, text, at)); } finally { doing = null; }
     };
-    add.q.addEventListener("input", () => { res.innerHTML = ""; found = []; });
+    add.q.addEventListener("input", () => { typed += 1; res.innerHTML = ""; found = []; });
     let strip = false;                                         // Shift+Enter is a strip from the first Enter on: the search itself goes by the form, which knows no Shift
     let burst = "", burstAt = -Infinity;
     add.q.addEventListener("keydown", (e) => {
@@ -9331,11 +9334,12 @@ async function viewExchange() {
         e.preventDefault(); if (!e.repeat) EX_SCAN(code, strip); strip = false;
       }
     });
-    const ask = async (q, asStrip, n, scan = false) => {
+    const ask = async (q, asStrip, n, scan = false, at = null) => {
       const r = await findItems(q, 8, "first", false, scan || /^\d{8,}$/.test(q)), items = r.gone ? [r.gone, ...r.items] : onlyNamed(r);      // gone: the item he named, with nothing left to sell
-      if (!add.isConnected || (!scan && add.q.value.trim() !== q)) return;
+      if (!add.isConnected) return;
       const near = !r.gone && items[0]?.guess;                  // nothing among them is what he named: shown, and he chooses
-      if (items.length === 1 && !r.gone && !near) return put(items[0], asStrip, n, scan ? null : q);      // a scan has freed the box already: the same code there is of the next one, still being read
+      if (items.length === 1 && !r.gone && !near) return put(items[0], asStrip, n, scan ? null : q, at);      // a scan has freed the box already: the same code there is of the next one, still being read
+      if (!scan && typed !== at) return;                        // he is typing on, and Enter asks again. The one he named is on the exchange all the same: it was on none, with no word
       if (scan && !add.q.value) { add.q.value = q; add.q.focus(); add.q.select(); }      // the code in sight, for he has to look; the next one is typed over it
       if (!items.length) { toast("الصنف غير موجود: امسح الباركود مرة أخرى أو ابحث بالاسم", true); return; }
       [found, asked] = [items, q];
@@ -9351,7 +9355,8 @@ async function viewExchange() {
       strip = false;
       if (!q || q === doing) return;
       doing = q;
-      await inTurn((n) => ask(q, asStrip, n));
+      const at = typed;
+      await inTurn((n) => ask(q, asStrip, n, false, at));
       if (doing === q) doing = null;
     });
     EX_SCAN = (code, asStrip = false) => { add.q.value = ""; res.innerHTML = ""; found = []; inTurn((n) => ask(code, asStrip, n, true)); };      // the box is free for the next one at once
