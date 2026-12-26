@@ -965,6 +965,8 @@ th[data-sort]::after { content: " " attr(data-dir); }
 .purchase-summary .invoice-actions { gap: 6px; }
 .purchase-summary .invoice-actions .btn { padding-block: 4px; padding-inline: 8px; min-height: 32px; }
 .purchase-workspace .legend { margin-block: 0 5px; font-size: var(--table-small); }
+.reading-ask { margin: 0 0 6px; padding: 2px 10px; list-style: none; background: var(--err-bg); color: var(--err-ink); border-radius: 8px; }
+.reading-two { display: inline-flex; gap: 6px; }          /* the two answers side by side, never one under the sentence */
 .purchase-workspace .doc { top: var(--invoice-sticky-top); max-block-size: var(--invoice-space); }
 .lines [data-taxmode] { max-inline-size: 9rem; }
 .lines td[data-label]::before { font-size: var(--table-small); }

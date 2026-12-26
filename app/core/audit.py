@@ -169,7 +169,7 @@ ACTION_LABELS = {
     "payment_channel.save": "جهاز / محفظة", "payroll.advance": "سلفة", "payroll.approve": "اعتماد مرتب", "payroll.pay": "صرف مرتب",
     "payroll.set_pay": "إعداد مرتب", "print.labels": "طباعة ملصقات", "print.receipt": "طباعة إيصال", "print.test": "تجربة طابعة",
     "procurement.consumption_import": "رفع مبيعات للطلبية", "procurement.offer_eval": "تقييم عرض", "purchase.approve": "اعتماد فاتورة شراء",
-    "purchase.cancel": "إلغاء فاتورة شراء", "purchase.header_edit": "تعديل رأس فاتورة شراء", "purchase.import": "رفع فاتورة شراء",
+    "purchase.cancel": "إلغاء فاتورة شراء", "purchase.header_edit": "تعديل رأس فاتورة شراء", "purchase.import": "رفع فاتورة شراء", "purchase.discount_reading": "تحديد قراءة الخصم في فاتورة شراء",
     "purchase.issue_ack": "قبول فرق في فاتورة شراء", "purchase.line_add": "إضافة سطر شراء", "purchase.line_delete": "حذف سطر شراء",
     "purchase.line_edit": "تعديل سطر شراء", "recall.decide": "قرار سحب", "recall.matched": "مطابقة سحب", "recall.notice_add": "منشور سحب",
     "role.discount_limit": "حد خصم نوع", "roles.sync": "تحديث الأدوار", "safety.ingredients_set": "مواد فعالة",
